@@ -83,6 +83,7 @@ jobs:
           path: xian-js
 
       - name: Use matching dependency branches when available
+        if: steps.branch-ref.outputs.ref != github.event.repository.default_branch && github.ref_type != 'tag'
         shell: bash
         env:
           REF_NAME: ${{ steps.branch-ref.outputs.ref }}
