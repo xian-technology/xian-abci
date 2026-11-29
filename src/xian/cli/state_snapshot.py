@@ -54,6 +54,7 @@ def _build_manager(overrides: dict | None = None) -> StateSnapshotManager:
     return StateSnapshotManager.from_config(
         storage_home=constants.STORAGE_HOME,
         chain_id=genesis["chain_id"],
+        reference_genesis=genesis,
         config={**load_xian_config(constants), **(overrides or {})},
     )
 

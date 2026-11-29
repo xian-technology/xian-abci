@@ -16,6 +16,7 @@ from loguru import logger
 
 from xian.execution_policy import current_execution_policy, validate_execution_policy
 from xian.log_safety import error_fields
+from xian.matrict import validate_checkpoint_identity
 from xian.services.snapshot_limits import SnapshotArchiveReader, SnapshotLimits
 from xian.state_export import (
     export_state,
@@ -126,19 +127,24 @@ class StateSnapshotManager:
         chain_id: str,
         chunk_size: int = DEFAULT_CHUNK_SIZE,
         limits: SnapshotLimits | None = None,
+        reference_genesis: dict | None = None,
     ) -> None:
         self.storage_home = Path(storage_home)
         self.chain_id = chain_id
+        self.reference_genesis = reference_genesis
         self.chunk_size = chunk_size
         self.limits = limits or SnapshotLimits()
         self.snapshot_dir = self.storage_home / "snapshots"
         self.snapshot_dir.mkdir(parents=True, exist_ok=True)
 
     @classmethod
-    def from_config(cls, *, storage_home: Path, chain_id: str, config: dict):
+    def from_config(
+        cls, *, storage_home: Path, chain_id: str, config: dict, reference_genesis=None
+    ):
         return cls(
             storage_home=storage_home,
             chain_id=chain_id,
+            reference_genesis=reference_genesis,
             limits=SnapshotLimits.from_config(config),
         )
 
@@ -393,6 +399,8 @@ class StateSnapshotManager:
                 exported_state, height=expected_height, app_hash_hex=expected_app_hash_hex
             )
             prepared = prepare_state_import(exported_state)
+            if self.reference_genesis is not None:
+                validate_checkpoint_identity(prepared.writes.get, self.reference_genesis)
             state_root_hex = prepared.state_root.hex()
             if state_root_hex != str(exported_state["hash"]):
                 raise ValueError("snapshot state root mismatch")

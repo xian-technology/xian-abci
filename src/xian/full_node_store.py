@@ -40,6 +40,7 @@ from xian.evidence_policy import (
 )
 from xian.execution_policy import EXECUTION_POLICY_KEY, validate_execution_policy
 from xian.full_node_store_limits import FullNodeStoreLimits  # noqa: F401 - public policy API
+from xian.matrict import validate_stored_checkpoint
 from xian.node_setup import genesis_sha256, load_genesis
 from xian.snapshot_attestation import (
     PQ_DOMAIN,
@@ -250,8 +251,18 @@ class _ReadonlyState:
         raw = self.environment.get(key.encode())
         return None if raw is None else decode(raw, vm_profile="xian_vm_v2")
 
+    def keys(self, prefix):
+        raw_prefix = prefix.encode()
+        after = None
+        while True:
+            page, more = self.environment.key_page(raw_prefix, after or raw_prefix, after, 1024)
+            yield from (key.decode() for key in page)
+            if not more:
+                return
+            after = page[-1]
 
-def _application_checkpoint(home: Path) -> dict:
+
+def _application_checkpoint(home: Path, genesis: dict) -> dict:
     lmdb = home / "xian/lmdb"
     if not (lmdb / "data.mdb").is_file():
         raise ValueError("full-node-store checkpoint is missing its Xian LMDB")
@@ -260,6 +271,7 @@ def _application_checkpoint(home: Path) -> dict:
         validate_execution_policy(state.value_from_disk(EXECUTION_POLICY_KEY))
         validate_committed_evidence_policy(state)
         point = committed_evidence_policy_response(state)
+        validate_stored_checkpoint(state, genesis)
         root = StateRootTree.from_storage(
             environment, list(HASHED_NODE_KEYS), list(HASHED_NODE_PREFIXES)
         )
@@ -392,7 +404,7 @@ def read_full_node_store_checkpoint(
     reference_home = Path(reference_home or store_home).resolve()
     validate_snapshot_restore_complete(store_home)
     config, genesis, genesis_path = _reference_config(reference_home)
-    point = _application_checkpoint(store_home)
+    point = _application_checkpoint(store_home, genesis)
     inspect = native_store_inspector or inspect_native_store
     native = _native_checkpoint(
         inspect(

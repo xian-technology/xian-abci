@@ -76,6 +76,12 @@ Before replacing either root, the verifier:
   layouts, and excludes configured/default recipient identities;
 - recomputes the actual LMDB consensus root and compares it with the atomic
   committed height/hash/time marker and signed application hash;
+- compares the native XIAN pool capability and pool ID with the recipient
+  genesis. For an enabled pool, it verifies the canonical currency and pool
+  programs, account and validator suites, paid metering, note and spent-serial
+  indexes, unique keys, delivery order and absence of pool spending approvals.
+  The committed currency balance must cover every escrow atom. Key pagination
+  and individual record reads keep note bodies out of the verifier’s working set;
 - runs `xian-node-store-inspect` against existing read-only `goleveldb` stores,
   binding native state, block checkpoint, application root, exact time and full
   evidence limits to the same height;
@@ -156,8 +162,11 @@ a rebuild reads committed LMDB bytes in Rust with the GIL released and does not
 decode values. Exported state is hashed by encoding each value as the node
 stores it. V1 state keeps the rules of its pinned archival runtime.
 
-On offline import, exported state is fully verified before LMDB, nonces and the
-committed block marker are replaced. Restart the application after import; this
+The offline CLI compares the selected genesis pool capability and pool ID with
+the validated application archive before publishing it to the catalog or
+replacing LMDB, nonces and the committed block marker. For standalone archival
+work without a configured genesis, supply an independently obtained height and
+application hash to `StateSnapshotManager.import_snapshot_archive`. Restart the application after import; this
 does not provide matching native Comet stores.
 
 Offline application exports retain their separate default limits: 256 MiB
