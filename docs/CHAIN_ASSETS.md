@@ -17,3 +17,9 @@ Active network assets live in `xian-configs`:
   network metadata to `xian-abci`.
 - Keep genesis resolution and contract loading pointed at canonical paths in
   `xian-configs`.
+
+## Native private XIAN genesis
+
+The native pool is disabled in ordinary local and public templates. To rehearse it on a fresh network, use the `local-matrict` bundle with strict version-two accounts, ML-DSA-65 validators, paid metering, and a unique nonzero 32-byte `matrict_pool_id` in lowercase hex. Set `runtime_features={"matrict":true,"zk":false}` in the public genesis builder inputs. The node verifies the canonical source and executable for both native currency and the pool. The escrow, public note index and spent-serial index must start empty.
+
+The capability and scoped pool identifier are fixed by that genesis. Restore a running pool from its original genesis and a verified snapshot. Existing pairing-enabled chains require their pinned historical release for replay. New nodes reject an enabled historical pairing policy at startup. This release provides no state-patch mechanism to confer private balances or reinterpret earlier notes.

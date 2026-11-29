@@ -80,6 +80,6 @@
  },
  "simulate/zk_registry": {
   "type": "dict",
-  "value": "{\"chi_used\":31,\"events\":[],\"payload\":{\"contract\":\"con_zk\",\"function\":\"has_vk\",\"kwargs\":{\"vk_id\":\"demo\"},\"sender\":\"alice\"},\"result\":true,\"state\":[{\"key\":\"currency.balances:alice\",\"value\":{\"__fixed__\":\"99998.45\"}}],\"status\":0}"
+  "value": "{\"chi_used\":5,\"events\":[],\"payload\":{\"contract\":\"con_zk\",\"function\":\"has_vk\",\"kwargs\":{\"vk_id\":\"demo\"},\"sender\":\"alice\"},\"result\":\"ValueError(\\\"xian_vm_v2 requires persisted __xian_ir_v1__ for contract 'con_zk'; stored source is inspection-only\\\")\",\"state\":[{\"key\":\"currency.balances:alice\",\"value\":{\"__fixed__\":\"99999.75\"}}],\"status\":1}"
  }
 }

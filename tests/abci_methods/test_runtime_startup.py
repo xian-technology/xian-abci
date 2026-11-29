@@ -29,14 +29,11 @@ class AbciSocketPathTests(unittest.TestCase):
             resolve_abci_socket_path("tcp://127.0.0.1:26658")
 
     def test_zk_verifier_gate_noops_when_feature_disabled(self):
-        is_available = Mock(side_effect=AssertionError("should not be called"))
-        with patch("contracting.stdlib.bridge.zk.is_available", is_available):
-            _require_runtime_feature_support({"zk": False})
+        _require_runtime_feature_support({"zk": False})
 
-    def test_zk_verifier_gate_exits_when_enabled_and_unavailable(self):
-        with patch("contracting.stdlib.bridge.zk.is_available", return_value=False):
-            with self.assertRaises(SystemExit):
-                _require_runtime_feature_support({"zk": True})
+    def test_zk_verifier_gate_exits_for_retired_profile(self):
+        with self.assertRaises(SystemExit):
+            _require_runtime_feature_support({"zk": True})
 
 
 @pytest.mark.usefixtures("node_fixture")
@@ -82,13 +79,9 @@ class RuntimeStartupTests(unittest.IsolatedAsyncioTestCase):
         driver.set("__runtime_features.zk", True)
         driver.commit()
 
-        with patch("contracting.stdlib.bridge.zk.is_available", return_value=False):
-            with self.assertRaisesRegex(RuntimeFeatureUnsupportedError, "zk verifier"):
-                self.app.refresh_runtime_features()
-        self.assertEqual(self.app.runtime_features, {"zk": False})
-
-        with patch("contracting.stdlib.bridge.zk.is_available", return_value=True):
-            self.assertEqual(self.app.refresh_runtime_features(), {"zk": True})
+        with self.assertRaisesRegex(RuntimeFeatureUnsupportedError, "historical release"):
+            self.app.refresh_runtime_features()
+        self.assertEqual(self.app.runtime_features, {"zk": False, "matrict": False})
 
     async def test_startup_uses_authoritative_marker_when_mirror_repair_fails(self):
         storage_home = self.app.client.raw_driver.storage_home

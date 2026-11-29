@@ -345,25 +345,24 @@ def test_a_large_deployment_estimate_funds_the_actual_transaction_bytes(chain):
     assert "con_large_estimate.__source__" in {write["key"] for write in result["state"]}
 
 
-ZK_PROBE = """@export
+NATIVE_PROBE = """@export
 def get():
-    return zk.is_available()
+    return matrict.verify("deposit","")
 """
 
 
 def test_simulations_judge_runtime_features_like_the_node(chain):
-    # The node installs its runtime features on its driver; with zk off and
-    # no state setting, a zk contract cannot run.
-    chain.raw_driver.set_contract_from_source("con_zkprobe", ZK_PROBE)
+    # A noncanonical contract cannot acquire the consensus-only pool host.
+    chain.raw_driver.set_contract_from_source("con_privateprobe", NATIVE_PROBE)
     set_driver_runtime_features(chain.raw_driver, {"zk": False})
     service = QuerySimulationService(client=chain, chain_id="test-chain")
-    payload = json.dumps({**PAYLOAD, "contract": "con_zkprobe", "function": "get"})
+    payload = json.dumps({**PAYLOAD, "contract": "con_privateprobe", "function": "get"})
     prepared = service.prepare_encoded_transaction(payload.encode().hex())
 
     in_rust = prepared.run_in_rust()
 
     assert in_rust["status"] == 1
-    assert "zk runtime feature is disabled" in in_rust["result"]
+    assert "restricted to the native XIAN pool" in in_rust["result"]
 
 
 READER = """values = Hash()

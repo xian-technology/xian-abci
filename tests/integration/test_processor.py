@@ -267,12 +267,6 @@ class TestProcessor(unittest.TestCase):
         )
         self.assertIsNone(result["tx_result"]["rewards"])
 
-    def test_reset_block_cache_clears_verified_proof_cache(self):
-        with patch("xian.processor.zk_bridge.clear_verified_proof_cache") as clear_cache:
-            self.tx_processor.reset_block_cache()
-
-        clear_cache.assert_called_once_with()
-
 
 if __name__ == "__main__":
     unittest.main()

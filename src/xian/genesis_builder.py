@@ -223,6 +223,7 @@ def deploy_bundle_contracts(
     contracts_dir: Path,
     constructor_overrides: dict[str, dict[str, Any]] | None = None,
     runtime_features: dict[str, Any] | None = None,
+    matrict_pool_id: str | None = None,
     submission_time: Datetime | None = None,
     fee_policy: dict[str, Any] | None = None,
 ) -> None:
@@ -232,6 +233,20 @@ def deploy_bundle_contracts(
     on top before ``finalize_genesis_block`` hashes and signs the result.
     """
     resolved_runtime_features = normalize_runtime_features(runtime_features)
+    from xian.matrict import ID
+    from xian.runtime_features import require_runtime_feature_support
+
+    require_runtime_feature_support(resolved_runtime_features)
+    if resolved_runtime_features.get("matrict"):
+        if (
+            not isinstance(matrict_pool_id, str)
+            or not re.fullmatch("[0-9a-f]{64}", matrict_pool_id)
+            or matrict_pool_id == "0" * 64
+        ):
+            raise ValueError("enabled native XIAN pool requires a unique 32-byte pool ID")
+        driver.set(ID, matrict_pool_id)
+    elif matrict_pool_id is not None:
+        raise ValueError("disabled native XIAN pool cannot accept a pool ID")
     resolved_fee_policy = fee_policy_state(fee_policy)
     install_driver_runtime_features(
         driver,
@@ -369,6 +384,9 @@ def finalize_genesis_block(
         genesis_block["origin"]["signature"] = wallet.sign_msg(
             hash_state_changes(genesis_block["genesis"])
         )
+    from xian.execution_policy import validate_genesis_execution_policy
+
+    validate_genesis_execution_policy(genesis_block)
     return genesis_block
 
 
@@ -380,6 +398,7 @@ def _build_genesis_block(
     storage_home: Path,
     constructor_overrides: dict[str, dict[str, Any]] | None = None,
     runtime_features: dict[str, Any] | None = None,
+    matrict_pool_id: str | None = None,
     fee_policy: dict[str, Any] | None = None,
     account_policy: dict[str, Any] | None = None,
     account_records: dict[str, dict] | None = None,
@@ -395,6 +414,7 @@ def _build_genesis_block(
             contracts_dir=contracts_dir,
             constructor_overrides=constructor_overrides,
             runtime_features=runtime_features,
+            matrict_pool_id=matrict_pool_id,
             fee_policy=fee_policy,
             submission_time=submission_time,
         )
@@ -415,6 +435,7 @@ def build_genesis_block(
     storage_home: Path | None = None,
     constructor_overrides: dict[str, dict[str, Any]] | None = None,
     runtime_features: dict[str, Any] | None = None,
+    matrict_pool_id: str | None = None,
     fee_policy: dict[str, Any] | None = None,
     account_policy: dict[str, Any] | None = None,
     account_records: dict[str, dict] | None = None,
@@ -430,6 +451,7 @@ def build_genesis_block(
             storage_home=storage_home.resolve(),
             constructor_overrides=constructor_overrides,
             runtime_features=runtime_features,
+            matrict_pool_id=matrict_pool_id,
             fee_policy=fee_policy,
             account_policy=account_policy,
             account_records=account_records,
@@ -444,6 +466,7 @@ def build_genesis_block(
             storage_home=Path(tmp_dir),
             constructor_overrides=constructor_overrides,
             runtime_features=runtime_features,
+            matrict_pool_id=matrict_pool_id,
             fee_policy=fee_policy,
             account_policy=account_policy,
             account_records=account_records,
@@ -563,6 +586,7 @@ def build_single_validator_genesis(
     registration_fee: int = 100000,
     contracts_dir: Path | None = None,
     runtime_features: dict[str, Any] | None = None,
+    matrict_pool_id: str | None = None,
     fee_policy: dict[str, Any] | None = None,
     account_policy: dict[str, Any] | None = None,
     account_records: dict[str, dict] | None = None,
@@ -584,6 +608,7 @@ def build_single_validator_genesis(
         registration_fee=registration_fee,
         contracts_dir=contracts_dir,
         runtime_features=runtime_features,
+        matrict_pool_id=matrict_pool_id,
         fee_policy=fee_policy,
         account_policy=account_policy,
         account_records=account_records,
@@ -600,6 +625,7 @@ def build_local_network_genesis(
     registration_fee: int = 100000,
     contracts_dir: Path | None = None,
     runtime_features: dict[str, Any] | None = None,
+    matrict_pool_id: str | None = None,
     fee_policy: dict[str, Any] | None = None,
     account_policy: dict[str, Any] | None = None,
     account_records: dict[str, dict] | None = None,
@@ -666,6 +692,7 @@ def build_local_network_genesis(
             "validators": dict(validator_overrides),
         },
         runtime_features=runtime_features,
+        matrict_pool_id=matrict_pool_id,
         fee_policy=fee_policy,
         account_policy=account_policy,
         account_records=account_records,
@@ -694,6 +721,7 @@ def build_bundle_network_genesis(
     contracts_dir: Path | None = None,
     genesis_time: str | None = None,
     runtime_features: dict[str, Any] | None = None,
+    matrict_pool_id: str | None = None,
     fee_policy: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if genesis_time is None:
@@ -706,6 +734,7 @@ def build_bundle_network_genesis(
         network=network,
         contracts_dir=contracts_dir,
         runtime_features=runtime_features,
+        matrict_pool_id=matrict_pool_id,
         fee_policy=fee_policy,
         genesis_time=resolved_genesis_time,
     )

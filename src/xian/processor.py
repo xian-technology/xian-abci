@@ -1,5 +1,4 @@
 from contracting.runtime_features import RUNTIME_FEATURE_ZK, runtime_feature_without_state
-from contracting.stdlib.bridge import zk as zk_bridge
 from loguru import logger
 from xian_runtime_types.encoding import safe_repr
 from xian_vm_core import BlockExecutor, native_error_result
@@ -30,9 +29,6 @@ class TxProcessor:
         # `finalize_block`).
         self.profiler = profiler or NoopPerfTracker()
         self.trace_logging = trace_logging
-
-    def reset_block_cache(self) -> None:
-        zk_bridge.clear_verified_proof_cache()
 
     def process_system_tx(self, tx) -> dict:
         """The transaction response for a system transaction (epoch

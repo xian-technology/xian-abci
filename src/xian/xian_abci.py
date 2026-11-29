@@ -187,6 +187,9 @@ class Xian:
             storage_home=constants.STORAGE_HOME,
         )
         try:
+            from xian.matrict import persisted_profile
+
+            persisted_profile(self.client.raw_driver, self.genesis)
             validate_persisted_account_policy(
                 self.client.raw_driver, genesis_accounts, constants.LATEST_BLOCK_KEY
             )

@@ -331,27 +331,26 @@ def test_runtime_features_are_hashed_exported_and_imported(tmp_path):
     from xian.state_root import compute_driver_state_root
     from xian.utils.block import stage_latest_block
 
-    zk_key = runtime_feature_state_key("zk")
+    zk_key = runtime_feature_state_key("matrict")
     source = tmp_path / "source"
     with Driver(vm_profile="xian_vm_v2", storage_home=source) as driver:
         driver.set(EXECUTION_POLICY_KEY, current_execution_policy())
         driver.set(EVIDENCE_POLICY_KEY, EvidencePolicy.seed(7, nanos=9).to_state())
         driver.set("con_import.value", 7)
+        driver.commit()
+        absent_root = compute_driver_state_root(driver)
         driver.set(zk_key, False)
         driver.commit()
         disabled_root = compute_driver_state_root(driver)
-        driver.set(zk_key, True)
+        stage_latest_block(driver, block_hash=disabled_root, height=3, nanos=9)
         driver.commit()
-        enabled_root = compute_driver_state_root(driver)
-        stage_latest_block(driver, block_hash=enabled_root, height=3, nanos=9)
-        driver.commit()
-    assert disabled_root != enabled_root
+    assert absent_root != disabled_root
 
     exported = load_exported_state(export_state(output_dir=tmp_path / "out", storage_home=source))
-    assert {"key": zk_key, "value": True} in exported["genesis"]
+    assert {"key": zk_key, "value": False} in exported["genesis"]
 
     target = tmp_path / "target"
     import_state(exported_state=exported, storage_home=target)
     with Driver(vm_profile="xian_vm_v2", storage_home=target) as driver:
-        assert driver.get(zk_key) is True
-        assert compute_driver_state_root(driver) == enabled_root
+        assert driver.get(zk_key) is False
+        assert compute_driver_state_root(driver) == disabled_root

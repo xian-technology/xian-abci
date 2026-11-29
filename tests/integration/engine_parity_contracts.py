@@ -314,44 +314,8 @@ def set_owner(value: Any):
     owner.set(value)
 """
 
-ZK_PROBE = """@export
-def available():
-    return zk.is_available()
 
-@export
-def has_vk(vk_id: str):
-    return zk.has_verifying_key(vk_id)
 
-@export
-def info(vk_id: str):
-    return zk.get_vk_info(vk_id)
-
-@export
-def verify(vk_hex: str, proof_hex: str, public_inputs: list):
-    return zk.verify_groth16_bn254(vk_hex, proof_hex, public_inputs)
-
-@export
-def verify_registered(vk_id: str, proof_hex: str, public_inputs: list):
-    return zk.verify_groth16(vk_id, proof_hex, public_inputs)
-"""
-
-ZK_IMPORTER = """import con_zk
-
-@export
-def get():
-    return con_zk.available()
-"""
-
-ZK_REGISTRY = """verifying_keys = Hash()
-
-@export
-def register(vk_id: str, vk_hex: str, vk_hash: str):
-    verifying_keys[vk_id, "vk_hex"] = vk_hex
-    verifying_keys[vk_id, "scheme"] = "groth16"
-    verifying_keys[vk_id, "curve"] = "bn254"
-    verifying_keys[vk_id, "vk_hash"] = vk_hash
-    verifying_keys[vk_id, "active"] = True
-"""
 
 VALUES = """items = Hash()
 Ev = LogEvent("Ev", {"key": indexed(str), "value": int})

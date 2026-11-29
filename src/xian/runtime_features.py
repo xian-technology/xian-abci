@@ -12,13 +12,9 @@ from contracting.runtime_features import (
     runtime_feature_state_key,
     set_driver_runtime_features,
 )
-from contracting.stdlib.bridge import zk as zk_bridge
 
-ZK_VERIFIER_MISSING = (
-    "this node has no native zk verifier but the chain's zk runtime feature is on. "
-    "Shielded-contract proof verification is consensus critical; a node missing the "
-    "backend would fork the network. Install a xian-tech-vm-core that links the "
-    "zk verifier (every current release does)."
+BN254_RETIRED = (
+    "active BN254 chains require their pinned historical release; this release has retired zk"
 )
 
 
@@ -27,14 +23,9 @@ class RuntimeFeatureUnsupportedError(RuntimeError):
 
 
 def require_runtime_feature_support(features: Mapping[str, bool]) -> None:
-    """Refuse runtime features this node cannot execute.
-
-    Shielded contracts call ``zk.verify_groth16(...)`` on the consensus path;
-    without the native backend that call raises instead of returning a
-    verdict, so the node would compute different transaction outcomes.
-    """
-    if features.get(RUNTIME_FEATURE_ZK, False) and not zk_bridge.is_available():
-        raise RuntimeFeatureUnsupportedError(ZK_VERIFIER_MISSING)
+    """An old enabled chain must be replayed under its original consensus rules."""
+    if features.get(RUNTIME_FEATURE_ZK, False):
+        raise RuntimeFeatureUnsupportedError(BN254_RETIRED)
 
 
 def runtime_feature_change(key: str, value: Any) -> tuple[str, bool]:
@@ -47,6 +38,8 @@ def runtime_feature_change(key: str, value: Any) -> tuple[str, bool]:
     runtime_feature_state_key(feature)
     if not isinstance(value, bool):
         raise ValueError(f"runtime feature {feature!r} must be true or false")
+    if feature == RUNTIME_FEATURE_ZK and value:
+        raise ValueError(BN254_RETIRED)
     return feature, value
 
 

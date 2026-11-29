@@ -214,3 +214,17 @@ same `submission_time`.
 - Current/raw state and indexed/history reads are intentionally separate.
 - User-facing API docs should live in `xian-docs-web`; this file exists to keep
   the repo-local runtime surface understandable.
+
+### Native private XIAN
+
+Use a validating node you operate or explicitly trust. These latest-state routes use its committed block marker and LMDB state under the same ABCI transition lock. Each response contains `chain_id`, `suite`, `pool_id`, `enabled`, `height`, `app_hash`, `note_count` and `serial_count`. The application hash for height H is carried by the CometBFT header at H+1. The existing ABCI height and proof restrictions apply.
+
+| Query | Additional fields |
+| --- | --- |
+| `/matrict/status` | Pool ID is null and both counts are zero while disabled. |
+| `/matrict/notes/start=0/limit=16` | `notes` contains the index, base64 native note, base64 delivery packet and output slot for each entry. Maximum page size is 32. |
+| `/matrict/serials/start=0/limit=128` | `serials` contains public spent serials in commit order, each encoded as 64 lowercase hex characters. Maximum page size is 256. |
+
+Pages return inclusive `start` and exclusive `next`. A client can capture counts at its verified checkpoint and scan the immutable public prefixes on later heights. Pin the genesis, chain and pool throughout. The public scan requires no wallet identifier. Historical BDS note-token output and wallet queries belong to the earlier pool.
+
+The `con_native_shielded_pool` contract exports `deposit`, `pay`, and `withdraw`. Each takes one `record` in standard padded base64 and runs through the normal paid transaction path. One XIAN equals 100,000,000 pool atoms. The protocol charges a 4,000 chi verification fee for deposits or 40,000 chi for spends, plus ring lookup, execution and state costs. To simulate large records, POST a CometBFT JSON-RPC `abci_query` using path `/simulate_tx` with the unsigned transaction payload JSON bytes in `data`. The hex payload path remains supported. Both accept at most 131,072 decoded payload bytes.

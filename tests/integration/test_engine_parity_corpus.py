@@ -39,7 +39,6 @@ def _assert_blocks_equal(actual: dict, expected: dict) -> None:
 
 @pytest.mark.parametrize("name", sorted(CORPORA))
 def test_block_corpus_matches_the_golden_fixture(tmp_path, name):
-    # Every corpus runs: the VM links the zk verifier.
     _assert_blocks_equal(run_corpus(tmp_path, CORPORA[name]), load_fixture(f"blocks_{name}"))
 
 

@@ -182,7 +182,7 @@ class PreparedStateImport:
 
 def prepare_state_import(exported_state: dict[str, Any]) -> PreparedStateImport:
     """Validate source state without opening or modifying destination storage."""
-    validate_genesis_execution_policy(exported_state)
+    validate_genesis_execution_policy(exported_state, checkpoint=True)
     evidence_policy = validate_genesis_evidence_policy(exported_state)
     state_root = compute_exported_state_root(exported_state)
     advertised_hash = bytes.fromhex(exported_state.get("hash", ""))

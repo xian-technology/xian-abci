@@ -35,7 +35,7 @@ from xian.utils.block import store_genesis_block
 
 
 class GenesisBuilderTests(unittest.TestCase):
-    def test_local_contract_bundle_seeds_governed_zk_registry(self):
+    def test_local_contract_bundle_leaves_private_pools_disabled(self):
         founder_private_key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
         contracts_dir = Path(__file__).resolve().parents[3] / "xian-configs" / "contracts"
 
@@ -46,9 +46,9 @@ class GenesisBuilderTests(unittest.TestCase):
         )
 
         state_by_key = {entry["key"]: entry["value"] for entry in genesis_block["genesis"]}
-        self.assertIn("zk_registry.__source__", state_by_key)
-        self.assertIn("zk_registry.__xian_ir_v1__", state_by_key)
-        self.assertEqual(state_by_key["zk_registry.registry_owner"], "governance")
+        self.assertNotIn("zk_registry.__source__", state_by_key)
+        self.assertNotIn("con_native_shielded_pool.__source__", state_by_key)
+        self.assertIs(state_by_key["__runtime_features.matrict"], False)
         self.assertEqual(state_by_key[runtime_feature_state_key("zk")], False)
 
     def test_genesis_hash_matches_serialized_import_state_root(self):

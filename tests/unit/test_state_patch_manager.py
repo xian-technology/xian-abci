@@ -394,33 +394,16 @@ class StatePatchManagerTests(unittest.TestCase):
                 self.assertFalse(self.manager.loaded)
                 bundle.unlink()
 
-    def apply_runtime_feature_patch(self, value: bool, *, verifier_available: bool):
-        self.runtime_feature_bundle("__runtime_features.zk", value)
+    def test_only_disabled_historical_zk_is_a_valid_patch(self):
+        bundle = self.runtime_feature_bundle("__runtime_features.zk", True)
+        with self.assertRaisesRegex(ValueError, "historical release"):
+            self.manager.load_patches(self.test_dir)
+        bundle.unlink()
+        self.runtime_feature_bundle("__runtime_features.zk", False)
         self.manager.load_patches(self.test_dir)
-        bundle = self.manager.local_bundles["runtime-feature-patch"]
-        self.schedule_bundle(patch_id=bundle.patch_id, bundle_hash=bundle.bundle_hash, height=12)
-        with patch("contracting.stdlib.bridge.zk.is_available", return_value=verifier_available):
-            self.manager.apply_patches_for_block(12, 123456)
-
-    def test_bundle_may_switch_zk_on_and_off(self):
-        for value in (True, False):
-            with self.subTest(value=value):
-                self.driver.state.clear()
-                self.apply_runtime_feature_patch(value, verifier_available=True)
-                self.assertIs(self.driver.state["__runtime_features.zk"], value)
-
-    def test_a_node_without_the_zk_verifier_refuses_to_activate_zk(self):
-        # Applying it would commit a chain state this node cannot execute.
-        with self.assertRaisesRegex(RuntimeFeatureUnsupportedError, "zk verifier"):
-            self.apply_runtime_feature_patch(True, verifier_available=False)
-        self.assertNotIn("__runtime_features.zk", self.driver.state)
-        self.assertEqual(
-            self.driver.get_var("governance", "patches", ["runtime-feature-patch", "status"]),
-            "approved",
-        )
-
-    def test_a_node_without_the_zk_verifier_may_deactivate_zk(self):
-        self.apply_runtime_feature_patch(False, verifier_available=False)
+        patch = self.manager.local_bundles["runtime-feature-patch"]
+        self.schedule_bundle(patch_id=patch.patch_id, bundle_hash=patch.bundle_hash, height=12)
+        self.manager.apply_patches_for_block(12, 123456)
         self.assertIs(self.driver.state["__runtime_features.zk"], False)
 
     def test_bundle_hash_mismatch_is_a_hard_error(self):

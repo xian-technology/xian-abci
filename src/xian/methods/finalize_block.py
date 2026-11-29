@@ -181,7 +181,6 @@ def _initialize_block(self, req):
         "hash": block_hash,
         "chain_id": self.chain_id,
     }
-    self.tx_processor.reset_block_cache()
     logger.bind(
         **build_log_fields(
             stage="finalize_start",

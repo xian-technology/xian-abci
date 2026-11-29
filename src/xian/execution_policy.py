@@ -11,12 +11,12 @@ from contracting.storage.lmdb_environment import (
 
 VM_EXECUTION_MODE = "xian_vm_v2"
 VM_BYTECODE_VERSION = "xvm-2"
-VM_GAS_SCHEDULE = "xvm-gas-7"
-VM_EXECUTION_REVISION = "xvm-execution-16"
+VM_GAS_SCHEDULE = "xvm-gas-8"
+VM_EXECUTION_REVISION = "xvm-execution-17"
 SET_CODEC = "xian-set-1"
 # Contract admission (compiler-core) and transaction admission (fastpath-core,
 # linked into vm-core) are consensus rules like execution.
-COMPILER_ADMISSION_REVISION = "xian-admission-5"
+COMPILER_ADMISSION_REVISION = "xian-admission-6"
 TX_ADMISSION_REVISION = "xian-fastpath-admission-4"
 EXECUTION_POLICY_KEY = "__execution_policy"
 
@@ -40,7 +40,7 @@ def validate_execution_policy(value) -> None:
         )
 
 
-def validate_genesis_execution_policy(genesis: Mapping):
+def validate_genesis_execution_policy(genesis: Mapping, *, checkpoint=False):
     state = genesis.get("abci_genesis", genesis)
     entries = state.get("genesis", []) if isinstance(state, Mapping) else []
     policies = [
@@ -50,10 +50,18 @@ def validate_genesis_execution_policy(genesis: Mapping):
     ]
     if len(policies) != 1:
         raise ValueError("genesis must contain exactly one execution policy")
+    if any(
+        row.get("key") == "__runtime_features.zk" and row.get("value") is not False
+        for row in entries
+    ):
+        raise ValueError("historical release required for a legacy zk-enabled genesis")
     validate_execution_policy(policies[0])
     from xian.account_registry import validate_account_genesis
+    from xian.matrict import validate_genesis
 
-    return validate_account_genesis(state)
+    accounts = validate_account_genesis(state)
+    validate_genesis(state, accounts, checkpoint=checkpoint)
+    return accounts
 
 
 def validate_persisted_execution_policy(storage_home: Path) -> bool:

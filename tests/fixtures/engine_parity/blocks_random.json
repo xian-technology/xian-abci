@@ -1,7 +1,7 @@
 {
  "blocks": [
   {
-   "app_hash": "938b169f5dcd16997cd201e25b1ce42d4fd7385d8d92561d265b77b7e9f9b284",
+   "app_hash": "366a26511790dfa74efc8f78c857c91764b57eb8cc0f44fd99507070424255ff",
    "height": 1,
    "txs": [
     {
@@ -189,7 +189,7 @@
    "writes_sha256": "7f3a5a96c14dd98b99f1be43fcad8278f311ebb0cb0cf6e6d6e03841c04b2180"
   },
   {
-   "app_hash": "1768483ba45c58cbb54779f9cc244cd1f24c417c7aaad63444e9b2874c440bb6",
+   "app_hash": "e8b883d8d9f50318af8f4eb48b4bae2b1d374b77cb0064191faae8379875709f",
    "height": 2,
    "txs": [
     {

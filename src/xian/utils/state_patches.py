@@ -83,6 +83,14 @@ def _validate_patched_keys(bundle_file: Path, key: str) -> None:
 
 def _validate_patch_key(bundle_file: Path, key: str) -> None:
     """Refuse a key no bundle may write."""
+    from xian.matrict import FLAG, ID, POOL
+
+    if key in (FLAG, ID, "currency.balances:" + POOL) or key.startswith(
+        (POOL + ".", "currency.approvals:" + POOL + ":")
+    ):
+        raise ValueError(
+            f"{bundle_file} cannot patch immutable native XIAN pool identity or ledger"
+        )
     if key.startswith("_accounts.") and key != POLICY_KEY:
         raise ValueError(f"{bundle_file} cannot patch account registry records or code")
     if key == EXECUTION_POLICY_KEY:
@@ -122,6 +130,12 @@ def _validate_patch_value(bundle_file: Path, key: str, value: Any) -> None:
 
 def _validate_authority_changes(read_var, changes, read_value=None):
     zk_key = f"{RUNTIME_FEATURE_STATE_PREFIX}zk"
+    treasury_changes = any(key.startswith("currency.__") for key in changes)
+    if (treasury_changes or FEE_POLICY_KEY in changes) and read_var(
+        "__runtime_features", "matrict"
+    ) is True:
+        if treasury_changes or changes[FEE_POLICY_KEY]["tx_fee_mode"] != "paid_metered":
+            raise ValueError("the native XIAN pool requires canonical currency and paid metering")
     protected = any(key.startswith(("validators.", "validator_key_proofs.")) for key in changes)
     if not protected and changes.keys().isdisjoint((POLICY_KEY, zk_key, FEE_POLICY_KEY)):
         return

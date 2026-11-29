@@ -4,7 +4,7 @@ The single-engine plan (xian-meta ``docs/XIAN_SINGLE_ENGINE_PLAN.md``) moved
 every transaction rule of the Python per-transaction path into the Rust
 executor and then deleted that path (increment 9). These corpora cover what
 moved: contract submission and deploys, random, contract metadata changes,
-zk syscalls, system transactions (epoch rebalance, evidence penalties),
+retired proof-host calls, system transactions (epoch rebalance, evidence penalties),
 values the receipt encoding may refuse, odd balances, odd reward inputs,
 simulation and contract-view queries.
 
@@ -50,7 +50,6 @@ else:  # imported by pytest with tests/integration on sys.path
 
 HERE = Path(__file__).resolve().parent
 FIXTURES = HERE.parent / "fixtures" / "engine_parity"
-ZK_DEMO = FIXTURES / "inputs" / "groth16_bn254_demo.json"
 NODE_FIXTURE = HERE / "fixtures" / ".cometbft-fixture"
 CHAIN_ID = "xian-local"
 BASE_NANOS = 1_700_000_000_000_000_000
@@ -108,13 +107,10 @@ CONTRACTS = (
     ("con_owned_alice", sources.PINGABLE, {"owner": "alice", "developer": "alice"}),
     ("con_unowned", sources.PINGABLE, {"developer": "dev"}),
     ("con_values", sources.VALUES, {}),
-    ("con_zk", sources.ZK_PROBE, {}),
     ("con_missing_import", sources.MISSING_IMPORT, {}),
-    ("con_zk_importer", sources.ZK_IMPORTER, {}),
     ("validators", sources.VALIDATORS, {}),
     ("rewards", sources.REWARDS, {}),
     ("foundation", sources.FOUNDATION, {}),
-    ("zk_registry", sources.ZK_REGISTRY, {}),
 )
 # Balances by account: int, ContractingDecimal (str), absent (None) and
 # values the fee path cannot treat as a number.
@@ -140,8 +136,6 @@ BALANCES = {
 LITERAL_BALANCES = {"erin"}
 
 
-def _zk_demo() -> dict:
-    return json.loads(ZK_DEMO.read_text(encoding="utf-8"))
 
 
 def _fix_submission_time(driver) -> None:
@@ -182,7 +176,7 @@ def _fund_accounts(driver) -> None:
 
 
 def _configure_chain(driver) -> None:
-    """The chi rate, the reward configuration and a registered zk key."""
+    """The chi rate and the reward configuration."""
     from xian_runtime_types.decimal import ContractingDecimal
 
     driver.set("chi_cost.S:value", 20)
@@ -193,12 +187,6 @@ def _configure_chain(driver) -> None:
         "rewards.S:value",
         [ContractingDecimal("0.5"), 0, ContractingDecimal("0.3"), ContractingDecimal("0.2")],
     )
-    registered = {"scheme": "groth16", "curve": "bn254", "vk_hash": "0xdemo", "active": True}
-    registered["vk_hex"] = _zk_demo()["vk_hex"]
-    registered["circuit_name"] = "demo"
-    for field_name, value in registered.items():
-        driver.set(f"zk_registry.verifying_keys:demo:{field_name}", value)
-
 
 def open_chain(home: Path):
     from contracting.local import ContractingClient
@@ -524,101 +512,6 @@ def _owner_corpus() -> Corpus:
     )
 
 
-def _zk_corpus() -> Corpus:
-    demo = _zk_demo()
-    proof, inputs = demo["proof_hex"], demo["public_inputs"]
-    wrong = ["0x" + "0" * 63 + "1"]
-    return Corpus(
-        "zk",
-        (
-            Block(
-                (
-                    Call("zk/available", "alice", "con_zk", "available", {}),
-                    Call("zk/has_registered_key", "alice", "con_zk", "has_vk", {"vk_id": "demo"}),
-                    Call("zk/has_unknown_key", "alice", "con_zk", "has_vk", {"vk_id": "nope"}),
-                    Call("zk/info", "alice", "con_zk", "info", {"vk_id": "demo"}),
-                    Call("zk/info_unknown", "alice", "con_zk", "info", {"vk_id": "nope"}),
-                    Call(
-                        "zk/verify",
-                        "alice",
-                        "con_zk",
-                        "verify",
-                        {"vk_hex": demo["vk_hex"], "proof_hex": proof, "public_inputs": inputs},
-                        200_000,
-                    ),
-                    Call(
-                        "zk/verify_wrong_input",
-                        "alice",
-                        "con_zk",
-                        "verify",
-                        {"vk_hex": demo["vk_hex"], "proof_hex": proof, "public_inputs": wrong},
-                        200_000,
-                    ),
-                    Call(
-                        "zk/verify_malformed_hex",
-                        "alice",
-                        "con_zk",
-                        "verify",
-                        {"vk_hex": "0xzz", "proof_hex": proof, "public_inputs": inputs},
-                    ),
-                    Call(
-                        "zk/verify_registered",
-                        "alice",
-                        "con_zk",
-                        "verify_registered",
-                        {"vk_id": "demo", "proof_hex": proof, "public_inputs": inputs},
-                        200_000,
-                    ),
-                    Call(
-                        "zk/verify_registered_again",
-                        "alice",
-                        "con_zk",
-                        "verify_registered",
-                        {"vk_id": "demo", "proof_hex": proof, "public_inputs": inputs},
-                        200_000,
-                    ),
-                    Call(
-                        "zk/verify_unregistered",
-                        "alice",
-                        "con_zk",
-                        "verify_registered",
-                        {"vk_id": "nope", "proof_hex": proof, "public_inputs": inputs},
-                        200_000,
-                    ),
-                    Call(
-                        "zk/register",
-                        "alice",
-                        "zk_registry",
-                        "register",
-                        {"vk_id": "demo2", "vk_hex": demo["vk_hex"], "vk_hash": "0xdemo2"},
-                    ),
-                    Call(
-                        "zk/verify_registered_earlier_in_block",
-                        "alice",
-                        "con_zk",
-                        "verify_registered",
-                        {"vk_id": "demo2", "proof_hex": proof, "public_inputs": inputs},
-                        200_000,
-                    ),
-                    Call(
-                        "zk/verify_low_chi",
-                        "alice",
-                        "con_zk",
-                        "verify_registered",
-                        {"vk_id": "demo", "proof_hex": proof, "public_inputs": inputs},
-                        300,
-                    ),
-                )
-            ),
-            Block(
-                (
-                    Call("zk/call_with_zk_disabled", "alice", "con_zk", "available", {}),
-                    Call("zk/importer_with_zk_disabled", "alice", "con_zk_importer", "get", {}),
-                ),
-                patch={"__runtime_features.zk": False},
-            ),
-        ),
-    )
 
 
 def _values_corpus() -> Corpus:
@@ -879,7 +772,6 @@ def corpora() -> tuple[Corpus, ...]:
         _deploy_corpus(),
         _random_corpus(),
         _owner_corpus(),
-        _zk_corpus(),
         _values_corpus(),
         _balances_corpus(),
         _rewards_corpus(),

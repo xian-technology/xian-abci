@@ -100,19 +100,13 @@ reads them, so bundles may not write them freely:
   A patch to `validators.config:unbonding_period_days` must be an integer from
   0 through 106750 and participates in automatic evidence-retention growth;
   reducing it cannot shorten the committed retention target.
-- `__runtime_features.<feature>` may switch a supported feature (today `zk`)
-  on or off, but only to a JSON `true` or `false`, the value genesis writes.
-  Unknown features, other values and deletions are refused when the bundle is
-  loaded. A node that cannot support an enabled feature (for `zk`, a node
-  without the native zk verifier) refuses to apply the patch: it halts at the
-  activation block before computing its state root and resumes once the
-  operator installs the support (a `xian-tech-vm-core` that links the zk
-  verifier, as every current one does) and restarts it. The new
-  value governs execution, deployment and simulation from the block after the
-  activation block, on running and restarted nodes alike. While `zk` is off,
-  transactions that deploy or call contracts using zk host syscalls fail with
-  an ordinary failed receipt (`zk.is_available` returns `False`, every
-  other zk syscall fails); shielded funds stay locked until it is on again.
+- The native XIAN pool capability and its ID are fixed at genesis. Patches
+  cannot rewrite the canonical pool, its public ledger, its currency balance
+  or its outgoing spending approvals. An enabled pool pins paid fees and the
+  native currency executable. Historical BN254 activation is rejected at
+  bundle load. Replaying an enabled historical chain requires its original
+  release. A patch may set the historical `zk` bit to `false`.
+
 - `__fee_policy` may change, but only to a policy node startup accepts: the
   canonical `tx_fee_mode`/`max_tx_chi`/`max_block_chi` object with
   `0 < max_tx_chi <= max_block_chi <= 10,000,000` and `max_tx_chi` within the

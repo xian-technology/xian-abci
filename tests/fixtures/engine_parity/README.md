@@ -330,3 +330,7 @@ the frozen outputs. The nine system-block application hashes changed because
 genesis roots the execution and admission revisions. Each serialized response
 matched after clearing its app_hash, and every system receipt matched.
 Current-bundle genesis, integration and system tests run alongside this corpus.
+
+### Execution revision 17
+
+The replay corpus excludes the retired BN254 verifier and its registry fixtures. The prior revision and its complete pairing corpus remain in xian-abci commit `e95ee640ca95575464f6ebbf614710f09f747c3c`. Removing those initial contracts and registry values changes the base application hash for each current corpus. The execution fence and gas schedule also change the rooted genesis policy. The ordinary transfer, rewards, value and owner receipts were compared before updating the rooted checkpoint fixtures. The deployment corpus includes a submission referring to the retired implicit host and captures its deterministic refusal and downstream balance effects.

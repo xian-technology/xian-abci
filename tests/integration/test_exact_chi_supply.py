@@ -285,40 +285,8 @@ def test_varied_amounts_balances_and_nonces_execute_as_simulated(tmp_path):
         chain[0].raw_driver.close()
 
 
-def _load_shielded_benchmark():
-    import importlib.util
-
-    path = ROOT / "xian-abci/scripts/benchmark_shielded_chi.py"
-    spec = importlib.util.spec_from_file_location("benchmark_shielded_chi", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
-def test_shielded_note_transactions_execute_as_simulated(monkeypatch):
-    # Proof verification dominates their chi: deposit, transfer, withdraw,
-    # exact withdraw, relay deposit and relay transfer (the benchmark's flows).
-    pytest.importorskip("xian_zk")
-    benchmark = _load_shielded_benchmark()
-    checked = []
-
-    def process(processor, *, function, sender, kwargs, height, chi=0):
-        block_meta = benchmark.create_block_meta(height)
-        simulator = TransactionSimulator(client=processor.client, chain_id=block_meta["chain_id"])
-        chain = (processor.client, processor, simulator)
-        call = (sender, "con_shielded_note_token", function, kwargs)
-        results = _simulate_then_execute(
-            chain, call, nonce=height, height=height, block_meta=block_meta
-        )
-        _assert_exact_supply_executes_as_simulated(*results)
-        exact = results[-1]
-        assert exact["status"] == 0, exact["result"]
-        checked.append(function)
-        return int(exact["chi_used"])
-
-    monkeypatch.setattr(benchmark, "process", process)
-    benchmark.benchmark()
-    assert len(checked) == 6
 
 
 def _transfer_chain(home, *, rate, balance):

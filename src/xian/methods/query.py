@@ -70,6 +70,7 @@ class QueryContext:
     route: str
     key: str
     bds_block_height: int | None = None
+    data: bytes = b""
 
     @property
     def raw_driver(self):
@@ -801,7 +802,13 @@ async def _handle_validators_vote_records(ctx: QueryContext) -> QueryResult:
 
 
 async def _handle_simulate_tx(ctx: QueryContext) -> QueryResult:
-    prepared = ctx.app.simulator.prepare_encoded_transaction(ctx.path_parts[1])
+    if len(ctx.path_parts) == 2 and not ctx.data:
+        payload = ctx.path_parts[1]
+    elif len(ctx.path_parts) == 1 and ctx.data:
+        payload = ctx.data
+    else:
+        raise QueryContractFailure("supply a single simulation payload in data or path")
+    prepared = ctx.app.simulator.prepare_encoded_transaction(payload)
     if isinstance(prepared, dict):
         return QueryResult(result=prepared)
     return QueryResult(result=None, deferred=prepared.run)
@@ -1103,7 +1110,14 @@ async def _handle_contract_summary(ctx: QueryContext) -> QueryResult:
     return QueryResult(result=await _require_bds(ctx).get_contract_summary(ctx.key))
 
 
+async def _matrict_query(ctx):
+    from xian.matrict import ledger_page
+
+    return QueryResult(result=ledger_page(ctx))
+
+
 CORE_QUERY_HANDLERS = {
+    "matrict": _matrict_query,
     "get": _handle_get,
     "evidence_policy": _handle_evidence_policy,
     "health": _handle_health,
@@ -1282,6 +1296,7 @@ async def _query_locked_state(self, req) -> ResponseQuery | tuple[int, str, str,
         params=_query_params(path_parts),
         route=route,
         key=key,
+        data=req.data,
     )
 
     try:

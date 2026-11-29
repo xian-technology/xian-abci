@@ -13,10 +13,12 @@ from contracting.runtime_features import (
     runtime_feature_without_state,
 )
 from loguru import logger
+from xian_accounts.hybrid import AUTH_BYTES, COMPACT_TAG
 from xian_runtime_types.encoding import decode_wire_numbers, loads_wire_json
 from xian_runtime_types.time import Datetime
 from xian_vm_core import TxRun, execute_tx
 
+from xian.account_registry import POLICY_KEY, RegistryPolicy
 from xian.app_logging import build_log_fields
 from xian.constants import Constants
 from xian.execution_engine import (
@@ -29,10 +31,27 @@ from xian.utils.block import (
     get_latest_block_nanos,
     nanoseconds_to_utc_datetime,
 )
-from xian.utils.encoding import normalize_contract_result, normalize_for_abci_json
+from xian.utils.encoding import (
+    canonical_json_text,
+    normalize_contract_result,
+    normalize_for_abci_json,
+)
 from xian.utils.tx import canonical_transaction_size_bytes, format_dictionary
 
 # The chi a simulation may spend when the caller sets no cap.
+MAX_SIMULATION_PAYLOAD_BYTES = 131_072
+
+
+def decode_simulation_payload(encoded: str | bytes):
+    if isinstance(encoded, str):
+        if len(encoded) > 2 * MAX_SIMULATION_PAYLOAD_BYTES:
+            raise ValueError("simulation payload exceeds 131072 bytes")
+        encoded = bytes.fromhex(encoded)
+    if len(encoded) > MAX_SIMULATION_PAYLOAD_BYTES:
+        raise ValueError("simulation payload exceeds 131072 bytes")
+    return loads_wire_json(encoded)
+
+
 DEFAULT_SIMULATION_CHI = 1_000_000
 NONCE_FILENAME = Constants.NONCE_FILENAME
 
@@ -61,23 +80,15 @@ def _simulation_error_result(
 
 
 def _estimated_transaction_size(
-    payload: dict, *, chain_id: str | None, nonce: int, chi_supplied: int
+    payload: dict, *, chain_id: str | None, nonce: int, chi_supplied: int, compact: bool = False
 ) -> int:
     """The canonical size of the signed transaction a simulation estimates:
     its arguments, the sender's nonce and ``chi_supplied`` in the real
     envelope (the signature's length is fixed)."""
-    call = {key: value for key, value in payload.items() if key != "nonce"}
-    return canonical_transaction_size_bytes(
-        {
-            "metadata": {"signature": "0" * 128},
-            "payload": {
-                **call,
-                "chain_id": chain_id or "",
-                "nonce": nonce,
-                "chi_supplied": chi_supplied,
-            },
-        }
-    )
+    call = dict(payload, chain_id=chain_id or "", nonce=nonce, chi_supplied=chi_supplied)
+    if compact:
+        return len(COMPACT_TAG) + AUTH_BYTES + len(canonical_json_text(call).encode("utf-8"))
+    return canonical_transaction_size_bytes({"metadata": {"signature": "0" * 128}, "payload": call})
 
 
 Estimate = TypeVar("Estimate")
@@ -198,7 +209,7 @@ class TransactionSimulator:
         block_meta: dict | None = None,
         max_chi: int | None = None,
     ) -> dict:
-        decoded = loads_wire_json(bytes.fromhex(raw_payload_hex))
+        decoded = decode_simulation_payload(raw_payload_hex)
         return self.simulate(
             decoded,
             block_meta=block_meta,
@@ -254,11 +265,21 @@ class TransactionSimulator:
         return max(int(max_chi or DEFAULT_SIMULATION_CHI), 1)
 
     def _transaction_size(
-        self, payload: dict, environment: dict, *, nonce: int, chi_supplied: int
+        self,
+        payload: dict,
+        environment: dict,
+        *,
+        nonce: int,
+        chi_supplied: int,
+        compact: bool = False,
     ) -> int:
         """The transaction size the simulation is charged for."""
         return _estimated_transaction_size(
-            payload, chain_id=environment.get("chain_id"), nonce=nonce, chi_supplied=chi_supplied
+            payload,
+            chain_id=environment.get("chain_id"),
+            nonce=nonce,
+            chi_supplied=chi_supplied,
+            compact=compact,
         )
 
     def _execute_in_rust(
@@ -280,6 +301,12 @@ class TransactionSimulator:
         environment = self._make_environment(payload, block_meta=block_meta)
         if zk_without_state is None:
             zk_without_state = runtime_feature_without_state(driver, RUNTIME_FEATURE_ZK)
+        policy_bytes = storage.get(POLICY_KEY.encode())
+        compact = (
+            policy_bytes is not None
+            and RegistryPolicy.parse(loads_wire_json(policy_bytes)).version == 2
+            and payload["contract"] != "_accounts"
+        )
         chi_supplied, run = estimate_chi_supply(
             lambda chi_supplied: self._run_in_rust(
                 storage,
@@ -291,6 +318,7 @@ class TransactionSimulator:
                 nonce=nonce,
                 chi_supplied=chi_supplied,
                 zk_without_state=zk_without_state,
+                compact=compact,
             ),
             lambda run: run.chi_used,
         )
@@ -310,6 +338,7 @@ class TransactionSimulator:
         nonce,
         chi_supplied,
         zk_without_state,
+        compact,
     ):
         """A dry run of the transaction supplying ``chi_supplied`` (its
         envelope size and fee reservation), metered up to the simulation cap."""
@@ -331,7 +360,7 @@ class TransactionSimulator:
             charge_fees=self.charge_fees,
             chi_budget=self._budget(max_chi),
             transaction_size_bytes=self._transaction_size(
-                payload, environment, nonce=nonce, chi_supplied=chi_supplied
+                payload, environment, nonce=nonce, chi_supplied=chi_supplied, compact=compact
             ),
             protected_keys=(EXECUTION_POLICY_KEY,),
             zk_enabled_without_state=zk_without_state,
@@ -466,14 +495,16 @@ class QuerySimulationService:
             return prepared
         return await prepared.run()
 
-    def prepare_encoded_transaction(self, raw_payload_hex: str) -> "PreparedSimulation | dict":
+    def prepare_encoded_transaction(
+        self, raw_payload_hex: str | bytes
+    ) -> "PreparedSimulation | dict":
         """Fork node state for a simulation without running it.
 
         Callers holding the node state lock can release it before awaiting
         ``PreparedSimulation.run``.
         """
         try:
-            decoded_payload = loads_wire_json(bytes.fromhex(raw_payload_hex))
+            decoded_payload = decode_simulation_payload(raw_payload_hex)
             normalized_payload = TransactionSimulator._normalize_payload(decoded_payload)
         except Exception as exc:
             return _simulation_error_result(
