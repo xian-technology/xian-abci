@@ -200,13 +200,18 @@ Important properties:
 - can optionally clear the local spool before import
 - does not affect consensus or the application snapshot lifecycle
 
-BDS indexes blocks in height order. If an earlier block is missing, the pending
-queue reserves space for it while later live blocks remain recoverable from the
-spool. On shutdown, BDS waits up to one second for queued and in-flight writes.
-Any remaining spooled blocks can be replayed when indexing starts again.
-The offline `xian-bds-spool drain --offline` command resumes replay from the
-indexed height in Postgres and reports a timeout if entries are still spooled
-when its time limit expires.
+BDS wakes after commit and pulls each missing block and its execution receipts
+from CometBFT RPC. The Postgres block row and all its projections commit in
+one transaction. After a restart BDS resumes at the next height, respecting
+the genesis initial height. Its recovery window is the retained range of both
+blocks and ABCI results. For longer outages configure a trusted archival
+`bds.rpc_url` or restore a matching BDS snapshot.
+
+A node upgraded with existing spool files can drain them with the node stopped
+using `xian-bds-spool drain --offline`. This is particularly important when
+the corresponding RPC history has been pruned. Live indexing creates no spool
+files. After RPC recovery, `xian-bds-spool compact --offline` can reclaim
+legacy files through the indexed height.
 
 ## Pruning
 

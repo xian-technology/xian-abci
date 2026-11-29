@@ -1276,7 +1276,10 @@ def fallback(value: list[int]):
     async def test_bds_status_and_spool_queries_use_bds(self):
         self.app.bds_enabled = True
         self.app.bds = _FakeBDS()
-        self.app.current_block_meta = {"height": 12, "nanos": 0}
+        self.app.current_block_meta = {"height": 13, "nanos": 0}
+        driver = self.app.client.raw_driver
+        stage_latest_block(driver, block_hash=b"1" * 32, height=12, nanos=1)
+        driver.commit()
 
         response = await self.process_request(Request(query=RequestQuery(path="/bds_status")))
         self.assertEqual(response.query.code, self.constants.OkCode)

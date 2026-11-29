@@ -14,14 +14,11 @@ from xian.methods._penalties import maybe_process_pending_slashes
 from xian.methods._stake_time import maybe_process_time_anchors
 from xian.methods._time_checkpoints import maybe_process_time_checkpoints
 from xian.nonce import BlockNonceTracker
-from xian.services.bds.payloads import BdsBlockPayload, BdsTransactionPayload
 from xian.utils.block import (
-    convert_cometbft_time_to_datetime,
     get_nanotime_from_block_time,
 )
 from xian.utils.encoding import (
     convert_binary_to_hex,
-    hash_bytes,
     stringify_decimals,
 )
 from xian.utils.tx import (
@@ -177,7 +174,6 @@ def _initialize_block(self, req):
     nanos = get_nanotime_from_block_time(req.time)
     validate_finalized_time(self.client.raw_driver, nanos)
     block_hash = convert_binary_to_hex(req.hash)
-    block_datetime = convert_cometbft_time_to_datetime(nanos)
     height = req.height
     self.current_block_meta = {
         "nanos": nanos,
@@ -194,7 +190,7 @@ def _initialize_block(self, req):
             extra={"tx_count": len(req.txs)},
         )
     ).info("Finalizing block")
-    return nanos, block_hash, block_datetime, height
+    return nanos, block_hash, height
 
 
 def _decode_block_transactions(self, req, *, height: int, block_hash: str):
@@ -291,7 +287,7 @@ def _execute_block_transactions(
                 [entry["tx"] for entry in decoded],
                 [entry["tx_bytes"] for entry in decoded],
                 fee_policy=self.tx_fee_policy,
-                receipt_details=self.bds_enabled,
+                receipt_details=False,
             )
         processed_iter = iter(processed_results)
         for block_tx_index, entry in enumerate(decoded_entries):
@@ -300,7 +296,6 @@ def _execute_block_transactions(
                 continue
 
             tx = entry["tx"]
-            tx_bytes = entry["tx_bytes"]
             result = next(processed_iter)
             tx_result = result.get("tx_result")
             receipt = result.get("receipt")
@@ -311,7 +306,6 @@ def _execute_block_transactions(
                 {
                     "block_tx_index": block_tx_index,
                     "tx": tx,
-                    "tx_bytes": tx_bytes,
                     "tx_result": tx_result,
                     "receipt": receipt,
                 }
@@ -327,7 +321,6 @@ def _assemble_tx_results(
     block_hash: str,
 ):
     tx_results = []
-    bds_transactions = []
     with self.profiler.scope("finalize_result_assembly", block_scoped=True):
         for entry in processed_entries:
             if "error" in entry:
@@ -336,7 +329,6 @@ def _assemble_tx_results(
 
             block_tx_index = entry["block_tx_index"]
             tx = entry["tx"]
-            tx_bytes = entry["tx_bytes"]
             tx_result = entry["tx_result"]
 
             tx_hash = tx_result["hash"]
@@ -384,18 +376,7 @@ def _assemble_tx_results(
                 )
             )
 
-            if self.bds_enabled:
-                cometbft_hash = hash_bytes(tx_bytes).upper()
-                tx_result["hash"] = cometbft_hash
-                bds_transactions.append(
-                    BdsTransactionPayload(
-                        tx_index=block_tx_index,
-                        envelope={key: value for key, value in tx.items() if key != "b_meta"},
-                        payload=tx["payload"],
-                        tx_result=tx_result,
-                    )
-                )
-    return tx_results, bds_transactions
+    return tx_results
 
 
 def _apply_evidence_and_liveness(
@@ -470,43 +451,7 @@ def _prepare_commit_boundary(
             self.merkle_root_hash = self.state_root_cache.prepare(
                 self.client.raw_driver.pending_stored_items()
             )
-    return validator_updates, patch_hash, applied_patches, consensus_updates
-
-
-async def _enqueue_bds_block(
-    self,
-    *,
-    block_datetime,
-    bds_transactions: list[BdsTransactionPayload],
-    applied_patches: list,
-    patch_hash,
-    height: int,
-    block_hash: str,
-):
-    if not self.bds_enabled:
-        return
-
-    with self.profiler.scope("finalize_bds_enqueue", block_scoped=True):
-        try:
-            await self.bds.enqueue_block(
-                BdsBlockPayload(
-                    block_meta=self.current_block_meta.copy(),
-                    block_time=block_datetime,
-                    app_hash=self.merkle_root_hash.hex().upper(),
-                    transactions=bds_transactions,
-                    state_patches=applied_patches,
-                    state_patch_hash=patch_hash,
-                )
-            )
-        except Exception as exc:
-            logger.bind(
-                **build_log_fields(
-                    stage="finalize_bds_enqueue",
-                    block_height=height,
-                    block_hash=block_hash,
-                    extra={"error_type": type(exc).__name__},
-                )
-            ).exception("BDS enqueue failed for block")
+    return validator_updates, consensus_updates
 
 
 def _finish_finalize_logging(
@@ -540,7 +485,7 @@ def _finish_finalize_logging(
 
 
 async def finalize_block(self, req) -> ResponseFinalizeBlock:
-    nanos, block_hash, block_datetime, height = _initialize_block(self, req)
+    nanos, block_hash, height = _initialize_block(self, req)
     # Agreed evidence must freeze affected stake before any paid transaction
     # can claim it. The bounded penalty work and epoch selection follow the
     # user transactions, sharing one deterministic work budget per block.
@@ -564,7 +509,7 @@ async def finalize_block(self, req) -> ResponseFinalizeBlock:
             height=height,
             block_hash=block_hash,
         )
-        tx_results, bds_transactions = _assemble_tx_results(
+        tx_results = _assemble_tx_results(
             self,
             processed_entries,
             height=height,
@@ -575,23 +520,13 @@ async def finalize_block(self, req) -> ResponseFinalizeBlock:
         self,
         height=height,
     )
-    validator_updates, patch_hash, applied_patches, consensus_updates = _prepare_commit_boundary(
+    validator_updates, consensus_updates = _prepare_commit_boundary(
         self,
         height=height,
         nanos=nanos,
         block_hash=block_hash,
         processed_entries=processed_entries,
     )
-    await _enqueue_bds_block(
-        self,
-        block_datetime=block_datetime,
-        bds_transactions=bds_transactions,
-        applied_patches=applied_patches,
-        patch_hash=patch_hash,
-        height=height,
-        block_hash=block_hash,
-    )
-
     _finish_finalize_logging(
         self,
         decoded_entries=decoded_entries,

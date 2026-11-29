@@ -9,7 +9,6 @@ block is committed."""
 from __future__ import annotations
 
 import asyncio
-import json
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -169,21 +168,15 @@ def test_native_receipts_match_across_projection_modes_with_warm_admission(tmp_p
             assert metrics["tx_native_execute"].count >= len(responses)
             assert node.app.transaction_admission_cache.stats()["hits"] == sum(map(len, _blocks()))
             if indexing:
-                spool = [
-                    json.dumps(call.args[0].to_spool_dict(), separators=(",", ":")).encode()
-                    for call in node.app.bds.enqueue_block.await_args_list
-                ]
-                assert len(spool) == len(responses)
-            else:
-                spool = []
-            return responses, spool
+                assert not node.app.bds.mock_calls
+            return responses
         finally:
             await node.stop()
 
-    expected, spool = asyncio.run(run(tmp_path / "indexing", indexing=True, tracing=False))
-    assert asyncio.run(run(tmp_path / "minimal", indexing=False, tracing=False)) == (expected, [])
-    assert asyncio.run(run(tmp_path / "tracing", indexing=False, tracing=True)) == (expected, [])
-    assert asyncio.run(run(tmp_path / "both", indexing=True, tracing=True)) == (expected, spool)
+    expected = asyncio.run(run(tmp_path / "indexing", indexing=True, tracing=False))
+    assert asyncio.run(run(tmp_path / "minimal", indexing=False, tracing=False)) == expected
+    assert asyncio.run(run(tmp_path / "tracing", indexing=False, tracing=True)) == expected
+    assert asyncio.run(run(tmp_path / "both", indexing=True, tracing=True)) == expected
 
 
 async def _init_chain_twice(tmp_path):

@@ -1698,9 +1698,7 @@ function renderBdsHealth(monitoring){
         ? '<div class="data-row"><span class="data-key">Index Mismatch</span><span class="data-val" style="color:var(--red)">BDS ahead by '+escHtml(String(mismatchBlocks))+' blocks</span></div>'
         : ''
     )+
-    '<div class="data-row"><span class="data-key">Pending Buffer</span><span class="data-val">'+escHtml(String(status.queue_depth ?? "\u2014"))+' / '+escHtml(String(status.queue_capacity ?? "\u2014"))+'</span></div>'+
-    '<div class="data-row"><span class="data-key">Spool</span><span class="data-val">'+escHtml(String(status.spool_pending_count ?? "\u2014"))+' files / '+fmtBytes(status.spool_total_bytes)+'</span></div>'+
-    '<div class="data-row"><span class="data-key">Spool FS Free</span><span class="data-val">'+fmtBytes(status.storage && status.storage.filesystem_free_bytes)+'</span></div>';
+    '<div class="data-row"><span class="data-key">Worker</span><span class="data-val">'+(status.worker_running ? 'Running' : 'Stopped')+'</span></div>';
 
   if(alerts.length){
     html += '<div style="margin-top:16px"><div class="stat-label" style="margin-bottom:8px">Alerts</div><div class="alert-list">';

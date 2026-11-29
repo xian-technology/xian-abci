@@ -260,6 +260,7 @@ class Xian:
         # against committed state without deadlocking the commit boundary.
         self._state_transition_lock = asyncio.Lock()
         self._pending_commit_driver_state = None
+        self.block_committed = asyncio.Event()
 
         self.bds_enabled = xian_config.get("bds_enabled", RUNTIME_DEFAULTS.bds_enabled)
         if self.bds_config.spool_dir is None:
@@ -374,16 +375,17 @@ class Xian:
     async def create(cls, constants=Constants()):
         self = cls(constants=constants)
         if self.bds_enabled:
-            self.bds = BDS(self.bds_config, raw_driver=self.client.raw_driver)
-            self._bds_storage_initialized = False
+            self.bds = BDS(self.bds_config)
         return self
 
     async def start_runtime(self):
         if self.bds_enabled and hasattr(self, "bds"):
-            if not getattr(self, "_bds_storage_initialized", False):
-                await self.bds.initialize_storage(cometbft_genesis=self.genesis)
-                self._bds_storage_initialized = True
-            await self.bds.start()
+            self.bds.start(
+                self.genesis,
+                self.state_patch_manager,
+                self.block_committed,
+                self.committed_block_meta,
+            )
         await self.metrics_service.start()
 
     def refresh_tx_fee_policy(self) -> TxFeePolicy:
@@ -521,7 +523,9 @@ class Xian:
         await self._state_transition_lock.acquire()
         try:
             with self.profiler.scope("commit"):
-                return await commit.commit(self)
+                response = await commit.commit(self)
+                self.block_committed.set()
+                return response
         finally:
             self._release_state_transition_lock()
 

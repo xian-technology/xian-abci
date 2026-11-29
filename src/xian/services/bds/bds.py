@@ -4,6 +4,7 @@ import ast
 import asyncio
 import json
 import shutil
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -14,7 +15,6 @@ from typing import Any
 from loguru import logger
 from xian_runtime_types.encoding import decode_wire_numbers
 
-from xian.constants import Constants
 from xian.execution_policy import (
     current_execution_policy,
     validate_execution_policy,
@@ -32,6 +32,7 @@ from xian.services.bds.serializer import (
     utc_datetime,
 )
 from xian.services.bds.shielded import collect_shielded_outputs, extract_payload_tags
+from xian.utils.state_patches import StatePatchManager
 
 GENESIS_BLOCK_HASH = "GENESIS"
 GENESIS_TX_HASH = "GENESIS"
@@ -147,30 +148,23 @@ class SpoolStatusSnapshot:
 
 
 class BDS:
-    WORKER_RETRY_DELAY_SECONDS = 2.0
     CATCHUP_RETRY_DELAY_SECONDS = 2.0
-    CLOSE_FLUSH_TIMEOUT_SECONDS = 1.0
 
-    def __init__(self, config: BdsConfig, raw_driver=None):
+    def __init__(self, config: BdsConfig):
         self.config = config
-        self.raw_driver = raw_driver
         self.db = DB(config)
         self.spool_dir = Path(config.spool_dir or ".bds-spool")
-        self._pending_payloads: dict[int, BdsBlockPayload] = {}
-        self._pending_event = asyncio.Event()
-        self._worker_task: asyncio.Task | None = None
         self._catchup_task: asyncio.Task | None = None
         self._indexed_height: int | None = None
         # The chain's first block (CometBFT genesis initial_height): 1, or
         # later for a chain restarted from a recovery genesis.
-        self._first_height = 1
-        self._last_enqueue_error: dict[str, Any] | None = None
+        self.first_height = 1
+        self._indexing_error: str | None = None
         self._block_source = None
         self._reindexer = None
 
     async def open_storage(self) -> None:
         await self.db.init_pool()
-        self.spool_dir.mkdir(parents=True, exist_ok=True)
 
     async def reset_schema(self) -> None:
         await self.db.execute(sql.drop_all_tables())
@@ -198,151 +192,42 @@ class BDS:
             await self.process_genesis_block(cometbft_genesis)
 
     def follow_chain_start(self, cometbft_genesis: dict) -> None:
-        self._first_height = int(cometbft_genesis.get("initial_height") or 1)
+        self.first_height = int(cometbft_genesis.get("initial_height") or 1)
 
-    async def init(self, cometbft_genesis: dict):
-        await self.initialize_storage(cometbft_genesis)
-        await self.start()
-        logger.info("BDS service initialized")
-        return self
-
-    async def start(self) -> None:
-        await self._refresh_indexed_height()
-        self._start_worker()
-        await self._replay_spool()
-        await self._start_catchup()
-
-    def _start_worker(self) -> None:
-        if self._worker_task is not None:
+    def start(
+        self,
+        genesis: dict,
+        state_patch_manager: StatePatchManager,
+        block_committed: asyncio.Event,
+        committed_block_meta: Callable[[], dict],
+    ) -> None:
+        """Start the committed-height follower on the node's runtime loop."""
+        if self._catchup_task is not None:
             return
+        from xian.services.bds.reindex import BdsReindexer, CometBftRpcClient
 
-        self._worker_task = asyncio.create_task(self._run_worker(), name="xian-bds-worker")
-
-    async def _run_worker(self) -> None:
-        while True:
-            await self._pending_event.wait()
-            try:
-                payload = self._pop_next_pending_payload()
-                if payload is None:
-                    self._pending_event.clear()
-                    continue
-                while True:
-                    try:
-                        if await self.persist_block(payload):
-                            self._indexed_height = int(payload.block_meta["height"])
-                            self._remove_spool_file(payload)
-                            self._prune_stale_pending_payloads()
-                            break
-                        await asyncio.sleep(self.WORKER_RETRY_DELAY_SECONDS)
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception:
-                        logger.bind(
-                            block_height=payload.block_meta["height"],
-                            retry_seconds=self.WORKER_RETRY_DELAY_SECONDS,
-                        ).exception("BDS worker failed to persist block; retrying")
-                        await asyncio.sleep(self.WORKER_RETRY_DELAY_SECONDS)
-            except asyncio.CancelledError:
-                raise
-            finally:
-                if len(self._pending_payloads) < max(self.config.queue_max_size, 1):
-                    await self._replay_spool()
-                if self._has_next_pending_payload():
-                    self._pending_event.set()
-                else:
-                    self._pending_event.clear()
-
-    async def enqueue_block(self, payload: BdsBlockPayload) -> None:
-        validate_execution_policy(payload.execution_policy)
-        if self._worker_task is None:
-            raise RuntimeError("BDS worker is not initialized")
-        if self._is_stale_payload(payload):
-            return
-        self._write_spool_file(payload)
-        if not self._enqueue_pending_payload(payload):
-            self._record_enqueue_error(
-                "pending_buffer_full",
-                "BDS pending buffer is full; block will be recovered via catch-up",
-            )
-
-    async def _replay_spool(self) -> None:
-        """Enqueue spooled blocks the pending buffer lacks, in height order.
-
-        The worker calls this after every persisted block, so only files that
-        can be enqueued are read: the spool name carries the block height.
-        """
-        for spool_path in self._pending_spool_files():
-            height = self._spool_file_height(spool_path)
-            if self._indexed_height is not None and height <= self._indexed_height:
-                spool_path.unlink(missing_ok=True)
-                continue
-            if height in self._pending_payloads:
-                continue
-            if self._pending_buffer_full(height):
-                return
-            self._enqueue_pending_payload(self._read_spool_file(spool_path))
-
-    async def flush(self, *, include_spool: bool = False) -> None:
-        if self._worker_task is None:
-            return
-        # The worker removes a payload from the queue before persisting it.
-        while (
-            self._pending_payloads
-            or self._pending_event.is_set()
-            or (include_spool and next(self.spool_dir.glob("*.json"), None) is not None)
-        ):
-            await asyncio.sleep(0.05)
+        self._block_source = CometBftRpcClient(self.config.rpc_url)
+        self._reindexer = BdsReindexer(
+            bds=self,
+            block_source=self._block_source,
+            state_patch_manager=state_patch_manager,
+            chain_id=genesis["chain_id"],
+        )
+        self._catchup_task = asyncio.create_task(
+            self._run_catchup(genesis, block_committed, committed_block_meta),
+            name="xian-bds-follower",
+        )
 
     async def close(self) -> None:
-        if self._worker_task is not None:
-            try:
-                await asyncio.wait_for(self.flush(), timeout=self.CLOSE_FLUSH_TIMEOUT_SECONDS)
-            except asyncio.TimeoutError:
-                logger.warning(
-                    "Timed out waiting for BDS queue flush; pending blocks remain in {}",
-                    self.spool_dir,
-                )
         if self._catchup_task is not None:
             self._catchup_task.cancel()
             await asyncio.gather(self._catchup_task, return_exceptions=True)
-        if self._worker_task is not None:
-            self._worker_task.cancel()
-            await asyncio.gather(self._worker_task, return_exceptions=True)
-        self._worker_task = None
-        self._catchup_task = None
-        self._pending_payloads.clear()
-        self._pending_event.clear()
+            self._catchup_task = None
         if self._block_source is not None:
             await self._block_source.close()
             self._block_source = None
         self._reindexer = None
         await self.db.close_pool()
-
-    def _spool_file_path(self, payload: BdsBlockPayload) -> Path:
-        height = int(payload.block_meta["height"])
-        block_hash = str(payload.block_meta["hash"])
-        return self.spool_dir / f"{height:020d}-{block_hash}.json"
-
-    def _is_stale_payload(self, payload: BdsBlockPayload) -> bool:
-        height = int(payload.block_meta["height"])
-        return self._indexed_height is not None and height <= self._indexed_height
-
-    def _write_spool_file(self, payload: BdsBlockPayload) -> Path:
-        spool_path = self._spool_file_path(payload)
-        temp_path = spool_path.with_suffix(".json.tmp")
-        temp_path.write_text(
-            json.dumps(payload.to_spool_dict(), separators=(",", ":")),
-            encoding="utf-8",
-        )
-        temp_path.replace(spool_path)
-        return spool_path
-
-    @staticmethod
-    def _spool_file_height(spool_path: Path) -> int:
-        return int(spool_path.name.split("-", 1)[0])
-
-    def _remove_spool_file(self, payload: BdsBlockPayload) -> None:
-        self._spool_file_path(payload).unlink(missing_ok=True)
 
     def _read_spool_file(self, spool_path: Path) -> BdsBlockPayload:
         return BdsBlockPayload.from_spool_dict(json.loads(spool_path.read_text(encoding="utf-8")))
@@ -360,61 +245,11 @@ class BDS:
         return pending
 
     def clear_spool(self) -> None:
-        self.spool_dir.mkdir(parents=True, exist_ok=True)
         for path in self.spool_dir.glob("*.json*"):
             path.unlink(missing_ok=True)
 
-    def _record_enqueue_error(self, code: str, message: str) -> None:
-        self._last_enqueue_error = {
-            "code": code,
-            "message": message,
-            "recorded_at": utc_datetime(datetime.now()).isoformat(),
-        }
-
-    def _clear_enqueue_error(self) -> None:
-        self._last_enqueue_error = None
-
-    def _pending_buffer_full(self, height: int) -> bool:
-        capacity = max(self.config.queue_max_size, 1)
-        expected = self._next_expected_height()
-        if height != expected and expected not in self._pending_payloads:
-            # Only the next contiguous block lets the worker free a slot.
-            capacity -= 1
-        return len(self._pending_payloads) >= capacity
-
-    def _enqueue_pending_payload(self, payload: BdsBlockPayload) -> bool:
-        validate_execution_policy(payload.execution_policy)
-        height = int(payload.block_meta["height"])
-        if self._is_stale_payload(payload):
-            return True
-        if height in self._pending_payloads:
-            return True
-        if self._pending_buffer_full(height):
-            return False
-        self._pending_payloads[height] = payload
-        self._pending_event.set()
-        self._clear_enqueue_error()
-        return True
-
-    def _prune_stale_pending_payloads(self) -> None:
-        if self._indexed_height is None or not self._pending_payloads:
-            return
-        stale_heights = [
-            height for height in self._pending_payloads if height <= self._indexed_height
-        ]
-        for height in stale_heights:
-            self._pending_payloads.pop(height, None)
-
     def _next_expected_height(self) -> int:
-        if self._indexed_height is None:
-            return 0
-        return max(int(self._indexed_height) + 1, self._first_height)
-
-    def _has_next_pending_payload(self) -> bool:
-        return self._next_expected_height() in self._pending_payloads
-
-    def _pop_next_pending_payload(self) -> BdsBlockPayload | None:
-        return self._pending_payloads.pop(self._next_expected_height(), None)
+        return max((self._indexed_height or 0) + 1, self.first_height)
 
     def _validated_spool_files(self) -> list[Path]:
         paths = self._pending_spool_files()
@@ -423,7 +258,6 @@ class BDS:
         return paths
 
     async def compact_spool(self) -> dict[str, Any]:
-        self.spool_dir.mkdir(parents=True, exist_ok=True)
         paths = self._validated_spool_files()
         indexed_height = await self.db.fetchval("SELECT MAX(height) FROM blocks")
         removed_files = 0
@@ -460,28 +294,37 @@ class BDS:
         }
 
     async def drain_spool(self, *, timeout_seconds: float = 60.0) -> dict[str, Any]:
-        worker_started = False
-        if self._worker_task is None:
-            await self._refresh_indexed_height()
-            self._start_worker()
-            await self._replay_spool()
-            worker_started = True
-
+        """Offline recovery for payloads left by a spool-based node."""
+        await self._refresh_indexed_height()
         timed_out = False
         try:
-            await asyncio.wait_for(self.flush(include_spool=True), timeout=timeout_seconds)
-        except asyncio.TimeoutError:
+            async with asyncio.timeout(timeout_seconds):
+                while not await self._drain_available_spool():
+                    await asyncio.sleep(self.CATCHUP_RETRY_DELAY_SECONDS)
+        except TimeoutError:
             timed_out = True
 
         compacted = await self.compact_spool()
         status = await self.get_status()
         return {
-            "worker_started": worker_started,
+            "worker_started": True,
             "timed_out": timed_out,
             "timeout_seconds": timeout_seconds,
             "compacted": compacted,
             "status": status,
         }
+
+    async def _drain_available_spool(self) -> bool:
+        for path in self._validated_spool_files():
+            payload = self._read_spool_file(path)
+            height = int(payload.block_meta["height"])
+            expected = self._next_expected_height()
+            if height < expected:
+                continue
+            if height != expected or not await self.persist_block(payload):
+                return False
+            self._indexed_height = height
+        return True
 
     def _spool_entry_metadata(
         self,
@@ -528,23 +371,22 @@ class BDS:
             if row is not None:
                 indexed.update(dict(row))
         except Exception as exc:
+            indexed["indexed_height"] = self._indexed_height
             db_status = "error"
             db_error = f"{type(exc).__name__}: {exc}"
 
         indexed_height = indexed["indexed_height"]
-        if isinstance(indexed_height, int):
-            if self._indexed_height is None or indexed_height > self._indexed_height:
-                self._indexed_height = indexed_height
-        self._prune_stale_pending_payloads()
         index_height_delta = None
         height_lag = None
         if isinstance(current_block_height, int) and isinstance(indexed_height, int):
             index_height_delta = current_block_height - indexed_height
             height_lag = max(index_height_delta, 0)
 
-        queue_depth = len(self._pending_payloads)
-        queue_capacity = max(self.config.queue_max_size, 1)
-        disk_usage = shutil.disk_usage(self.spool_dir)
+        # Legacy status clients display storage for the configured spool path.
+        disk_path = self.spool_dir.absolute()
+        while not disk_path.exists():
+            disk_path = disk_path.parent
+        disk_usage = shutil.disk_usage(disk_path)
 
         pool_stats: dict[str, Any] | None = None
         if self.db.pool is not None:
@@ -567,6 +409,10 @@ class BDS:
                 logger.bind(error_type=type(exc).__name__).debug("Unable to collect pool stats")
 
         alerts: list[dict[str, Any]] = []
+        if self._indexing_error:
+            alerts.append(
+                {"level": "error", "code": "indexing_failed", "message": self._indexing_error}
+            )
         if db_status != "ok":
             alerts.append(
                 {
@@ -617,15 +463,15 @@ class BDS:
                 }
             )
 
-        has_spool_backlog = len(spool_snapshot.files) > 0
         has_height_lag = isinstance(height_lag, int) and height_lag > 0
 
+        running = self._catchup_task is not None and not self._catchup_task.done()
         return {
-            "worker_running": self._worker_task is not None and not self._worker_task.done(),
-            "catchup_running": self._catchup_task is not None and not self._catchup_task.done(),
-            "queue_depth": queue_depth,
-            "queue_capacity": queue_capacity,
-            "queue_utilization": queue_depth / queue_capacity,
+            "worker_running": running,
+            "catchup_running": running,
+            "queue_depth": 0,
+            "queue_capacity": 0,
+            "queue_utilization": 0.0,
             "spool_dir": str(self.spool_dir),
             "spool_pending_count": len(spool_snapshot.files),
             "spool_total_bytes": spool_snapshot.total_bytes,
@@ -639,81 +485,60 @@ class BDS:
             "db_status": db_status,
             "db_error": db_error,
             "pool": pool_stats,
-            "last_enqueue_error": self._last_enqueue_error,
+            "last_enqueue_error": None,
             "indexed": indexed,
             "current_block_height": current_block_height,
             "index_height_delta": index_height_delta,
             "height_lag": height_lag,
-            "catching_up": has_spool_backlog or has_height_lag,
+            "catching_up": has_height_lag,
             "alerts": alerts,
         }
 
     async def _refresh_indexed_height(self) -> int | None:
         indexed_height = await self.db.fetchval("SELECT MAX(height) FROM blocks")
         self._indexed_height = int(indexed_height) if indexed_height is not None else None
-        self._prune_stale_pending_payloads()
         return self._indexed_height
 
-    async def _start_catchup(self) -> None:
-        if not self.config.catchup_enabled or self._catchup_task is not None:
-            return
-        if not self.config.rpc_url:
-            return
-        await self._ensure_catchup_runtime()
-        self._catchup_task = asyncio.create_task(self._run_catchup(), name="xian-bds-catchup")
-
-    async def _ensure_catchup_runtime(self) -> None:
-        if self._block_source is not None and self._reindexer is not None:
-            return
-        from xian.services.bds.reindex import BdsReindexer, CometBftRpcClient
-        from xian.utils.state_patches import (
-            StatePatchManager,
-            resolve_state_patch_dir,
-        )
-
-        state_patch_manager = StatePatchManager(self.raw_driver)
-        patch_dir_path = resolve_state_patch_dir(Constants)
-        state_patch_manager.load_patches(str(patch_dir_path))
-        self._block_source = CometBftRpcClient(self.config.rpc_url)
-        self._reindexer = BdsReindexer(
-            bds=self,
-            block_source=self._block_source,
-            state_patch_manager=state_patch_manager,
-        )
-
-    async def _run_catchup(self) -> None:
+    async def _run_catchup(
+        self,
+        genesis: dict,
+        block_committed: asyncio.Event,
+        committed_block_meta: Callable[[], dict],
+    ) -> None:
+        initialized = False
         while True:
             try:
-                await self._catch_up_once()
-                await asyncio.sleep(self.config.catchup_poll_seconds)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                logger.bind(retry_seconds=self.CATCHUP_RETRY_DELAY_SECONDS).exception(
-                    "BDS catch-up failed; retrying"
+                if not initialized:
+                    await self.initialize_storage(genesis)
+                    await self._refresh_indexed_height()
+                    initialized = True
+
+                # Clear before sampling the durable height. A commit during any
+                # awaited fetch or write then schedules another pass immediately.
+                block_committed.clear()
+                await self._catch_up_once(committed_block_meta()["height"])
+                self._indexing_error = None
+                poll = self.config.catchup_poll_seconds if self.config.catchup_enabled else None
+                try:
+                    await asyncio.wait_for(block_committed.wait(), timeout=poll)
+                except TimeoutError:
+                    pass
+            except Exception as exc:
+                self._indexing_error = (
+                    f"Indexing from block {self._next_expected_height()} failed "
+                    f"({type(exc).__name__}). Check Postgres and retained RPC history."
                 )
+                logger.bind(next_height=self._next_expected_height()).exception(
+                    "BDS follower failed; retrying"
+                )
+                if not initialized:
+                    await self.db.close_pool()
                 await asyncio.sleep(self.CATCHUP_RETRY_DELAY_SECONDS)
 
-    async def _catch_up_once(self) -> None:
-        if not self.config.catchup_enabled:
-            return
-        await self._ensure_catchup_runtime()
-        latest_height = await self._block_source.latest_height()
-        indexed_height = self._indexed_height if self._indexed_height is not None else 0
-        highest_pending = max(self._pending_payloads, default=indexed_height)
-        target_height = max(int(latest_height), int(highest_pending))
-        next_height = max(indexed_height + 1, self._first_height)
-
-        while next_height <= target_height:
-            if next_height in self._pending_payloads:
-                next_height += 1
-                continue
-            if self._pending_buffer_full(next_height):
-                return
-            payload = await self._reindexer.build_payload(next_height)
-            if not self._enqueue_pending_payload(payload):
-                return
-            next_height += 1
+    async def _catch_up_once(self, committed_height: int) -> None:
+        for height in range(self._next_expected_height(), committed_height + 1):
+            await self._reindexer.index_block(height)
+            self._indexed_height = height
 
     async def get_spool_entries(self, limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
         pending_spool = self._pending_spool_file_infos()

@@ -6,6 +6,7 @@ from argparse import ArgumentParser
 from xian.constants import Constants
 from xian.services.bds.bds import BDS
 from xian.services.bds.runtime import resolve_bds_config
+from xian.utils.cometbft import load_genesis_data
 
 
 def build_parser() -> ArgumentParser:
@@ -61,8 +62,7 @@ async def _run_compact() -> dict:
 async def _run_drain(*, timeout_seconds: float) -> dict:
     bds = BDS(config=resolve_bds_config(Constants()))
     try:
-        await bds.open_storage()
-        await bds.ensure_schema()
+        await bds.initialize_storage(load_genesis_data(Constants()))
         return await bds.drain_spool(timeout_seconds=timeout_seconds)
     finally:
         await bds.close()

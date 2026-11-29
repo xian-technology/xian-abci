@@ -1,3 +1,4 @@
+import base64
 import json
 import tarfile
 import unittest
@@ -107,6 +108,9 @@ class _FakeBlockSource:
     async def block(self, height: int) -> dict:
         return self.blocks[height]
 
+    async def block_results(self, height: int) -> dict:
+        return {"height": str(height), "app_hash": base64.b64encode(bytes(range(32))).decode()}
+
 
 class BdsSnapshotTests(unittest.IsolatedAsyncioTestCase):
     def test_default_snapshot_output_path_includes_height(self):
@@ -164,7 +168,7 @@ class BdsSnapshotTests(unittest.IsolatedAsyncioTestCase):
                     "block_time": 12,
                     "block_time_iso": datetime(2026, 1, 1, tzinfo=UTC),
                     "tx_count": 1,
-                    "app_hash": "APP-12",
+                    "app_hash": bytes(range(32)).hex().upper(),
                     "created_at": datetime(2026, 1, 1, tzinfo=UTC),
                 }
             ],
@@ -276,7 +280,7 @@ class BdsSnapshotTests(unittest.IsolatedAsyncioTestCase):
                 "indexed_height": 12,
                 "indexed_block_hash": "BLOCK-12",
                 "indexed_block_time_iso": datetime(2026, 1, 1, tzinfo=UTC),
-                "indexed_app_hash": "APP-12",
+                "indexed_app_hash": bytes(range(32)).hex().upper(),
             },
             "spool_pending_count": 0,
         }
@@ -310,7 +314,7 @@ class BdsSnapshotTests(unittest.IsolatedAsyncioTestCase):
             trusted_block_source = _FakeBlockSource()
             trusted_block_source.blocks[12] = {
                 "block_id": {"hash": "BLOCK-12"},
-                "block": {"header": {"app_hash": "APP-12"}},
+                "block": {"header": {"app_hash": "PREVIOUS"}},
             }
             import_result = await import_bds_snapshot(
                 bds=import_bds,

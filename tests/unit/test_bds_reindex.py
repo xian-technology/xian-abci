@@ -34,13 +34,19 @@ class _FakeBlockSource:
         return self.blocks[height]
 
     async def block_results(self, height: int) -> dict:
-        return self.block_results_map[height]
+        return {
+            "height": str(height),
+            "app_hash": base64.b64encode(bytes(range(32))).decode(),
+            **self.block_results_map[height],
+        }
 
     async def close(self) -> None:
         return None
 
 
 class _FakeBds:
+    first_height = 1
+
     def __init__(self, indexed_height=None):
         self.indexed_height = indexed_height
 
@@ -150,7 +156,7 @@ class BdsReindexerTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(payload.block_meta["height"], 12)
         self.assertEqual(payload.block_meta["hash"], "BLOCK-12")
-        self.assertEqual(payload.app_hash, "APP-12")
+        self.assertEqual(payload.app_hash, bytes(range(32)).hex().upper())
         self.assertEqual(payload.state_patch_hash, "PATCH-12")
         self.assertEqual(payload.transactions[0].payload["sender"], "alice")
         self.assertEqual(payload.transactions[0].tx_result["status"], 0)
@@ -172,6 +178,20 @@ class BdsReindexerTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(journal.tx_result["state"][0]["value"]["deposits"], [2**256 + 1])
         self.assertEqual(restored.to_spool_dict(), spool)
+
+    async def test_source_must_match_the_requested_chain_and_height(self):
+        source = _FakeBlockSource()
+        source.blocks[4] = {"block": {"header": {"height": "4", "chain_id": "other"}}}
+        source.block_results_map[4] = {"height": "3"}
+        reader = BdsReindexer(
+            bds=_FakeBds(), block_source=source, state_patch_manager=_FakeStatePatchManager(),
+            chain_id="local",
+        )
+        with self.assertRaisesRegex(ValueError, "wrong height"):
+            await reader.build_payload(4)
+        source.block_results_map[4]["height"] = "4"
+        with self.assertRaisesRegex(ValueError, "different chain"):
+            await reader.build_payload(4)
 
     async def test_build_payload_rejects_noncanonical_block_transaction(self):
         tx = {
@@ -259,16 +279,6 @@ class BdsReindexerTests(unittest.IsolatedAsyncioTestCase):
             await reindexer.build_payload(12)
 
     async def test_build_payload_skips_non_indexable_error_results(self):
-        tx = {
-            "payload": {
-                "sender": "alice",
-                "nonce": 1,
-                "contract": "currency",
-                "function": "transfer",
-                "kwargs": {"to": "bob", "amount": 1},
-            },
-            "metadata": {"signature": "sig"},
-        }
         source = _FakeBlockSource()
         source.blocks[4] = {
             "block_id": {"hash": "BLOCK-4"},
@@ -278,7 +288,7 @@ class BdsReindexerTests(unittest.IsolatedAsyncioTestCase):
                     "time": "2026-01-01T00:00:04Z",
                     "app_hash": "APP-4",
                 },
-                "data": {"txs": [_tx_b64(tx)]},
+                "data": {"txs": [base64.b64encode(b"malformed").decode()]},
             },
         }
         source.block_results_map[4] = {
@@ -348,7 +358,7 @@ class BdsReindexerTests(unittest.IsolatedAsyncioTestCase):
                 block_response=block,
             )
 
-    async def test_reindex_range_counts_persisted_blocks(self):
+    async def test_reindex_range_stops_at_first_failed_write(self):
         class _SelectiveBds(_FakeBds):
             def __init__(self):
                 super().__init__(indexed_height=0)
@@ -368,18 +378,14 @@ class BdsReindexerTests(unittest.IsolatedAsyncioTestCase):
         async def _payload(height):
             return {"height": height}
 
-        with mock.patch.object(reindexer, "build_payload", side_effect=_payload):
-            persisted = await reindexer.reindex_range(
-                ReindexPlan(
-                    latest_height=4,
-                    indexed_height=0,
-                    start_height=1,
-                    end_height=4,
-                )
-            )
+        plan = ReindexPlan(latest_height=4, indexed_height=0, start_height=1, end_height=4)
+        with (
+            mock.patch.object(reindexer, "build_payload", side_effect=_payload),
+            self.assertRaisesRegex(RuntimeError, "block 2"),
+        ):
+            await reindexer.reindex_range(plan)
 
-        self.assertEqual(persisted, 2)
-        self.assertEqual(len(bds.heights), 4)
+        self.assertEqual(bds.heights, [{"height": 1}, {"height": 2}])
 
     def test_extract_block_txs_handles_all_shapes(self):
         extract = BdsReindexer._extract_block_txs

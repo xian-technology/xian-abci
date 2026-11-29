@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 from dataclasses import dataclass
@@ -101,7 +102,9 @@ class CometBftRpcClient:
         ) as response:
             response.raise_for_status()
             payload = await response.json()
-        return payload.get("result", payload)
+        if "error" in payload:
+            raise ValueError(f"CometBFT {path} {params or {}}: {payload['error']}")
+        return payload["result"]
 
     async def execution_policy(self) -> dict[str, Any]:
         result = await self._get("abci_query", {"path": '"/get/__execution_policy"'})
@@ -145,6 +148,14 @@ class ReindexPlan:
         return self.end_height - self.start_height + 1
 
 
+def finalized_app_hash(block_results: dict[str, Any]) -> str:
+    """CometBFT encodes ResponseFinalizeBlock.app_hash as base64 in block_results."""
+    digest = base64.b64decode(block_results["app_hash"], validate=True)
+    if len(digest) != 32:
+        raise ValueError("invalid finalized app hash")
+    return digest.hex().upper()
+
+
 class BdsReindexer:
     def __init__(
         self,
@@ -153,7 +164,9 @@ class BdsReindexer:
         block_source: RpcBlockSource,
         state_patch_manager: StatePatchManager,
         trusted_block_source: RpcBlockSource | None = None,
+        chain_id: str | None = None,
     ):
+        self.chain_id = chain_id
         self.bds = bds
         self.block_source = block_source
         self.state_patch_manager = state_patch_manager
@@ -176,9 +189,10 @@ class BdsReindexer:
         status = await self.bds.get_status(current_block_height=latest_height)
         indexed_height = status["indexed"]["indexed_height"]
 
-        resolved_start = max(start_height or 1, 1)
-        if start_height is None and isinstance(indexed_height, int):
-            resolved_start = max(indexed_height + 1, 1)
+        next_height = (indexed_height or 0) + 1
+        resolved_start = max(
+            next_height if start_height is None else start_height, self.bds.first_height, 1
+        )
 
         resolved_end = latest_height if end_height is None else end_height
         resolved_end = min(resolved_end, latest_height)
@@ -193,9 +207,8 @@ class BdsReindexer:
     async def reindex_range(self, plan: ReindexPlan) -> int:
         persisted = 0
         for height in range(plan.start_height, plan.end_height + 1):
-            payload = await self.build_payload(height)
-            if await self.bds.persist_block(payload):
-                persisted += 1
+            await self.index_block(height)
+            persisted += 1
             if persisted == 1 or persisted % 100 == 0:
                 logger.info(
                     "BDS reindex progress: persisted block {} ({}/{})",
@@ -205,17 +218,29 @@ class BdsReindexer:
                 )
         return persisted
 
+    async def index_block(self, height: int) -> None:
+        payload = await self.build_payload(height)
+        if not await self.bds.persist_block(payload):
+            raise RuntimeError(f"BDS could not persist block {height}")
+
     async def build_payload(self, height: int) -> BdsBlockPayload:
         await self._validate_source_policy()
-        block_response = await self.block_source.block(height)
+        async with asyncio.TaskGroup() as reads:
+            block_read = reads.create_task(self.block_source.block(height))
+            results_read = reads.create_task(self.block_source.block_results(height))
+        block_response = block_read.result()
+        block_results = results_read.result()
         await self._verify_block_against_trusted_source(
             height=height,
             block_response=block_response,
         )
-        block_results = await self.block_source.block_results(height)
 
         block = block_response["block"]
         header = block["header"]
+        if int(header["height"]) != height or int(block_results["height"]) != height:
+            raise ValueError(f"RPC returned the wrong height for block {height}")
+        if self.chain_id is not None and header.get("chain_id") != self.chain_id:
+            raise ValueError(f"RPC returned a different chain for block {height}")
         timestamp = _rpc_timestamp(header["time"])
         block_time = timestamp.ToDatetime(UTC)
         tx_bytes_list = self._extract_block_txs(block)
@@ -249,7 +274,7 @@ class BdsReindexer:
                 "nanos": timestamp.ToNanoseconds(),
             },
             block_time=block_time,
-            app_hash=str(header["app_hash"]).upper(),
+            app_hash=finalized_app_hash(block_results),
             transactions=transactions,
             state_patches=applied_patches,
             state_patch_hash=patch_hash,
@@ -295,7 +320,7 @@ class BdsReindexer:
     def _decode_tx_result_data(data_b64: str | None) -> dict[str, Any] | None:
         if not data_b64:
             return None
-        decoded = base64.b64decode(data_b64).decode("utf-8")
+        decoded = base64.b64decode(data_b64, validate=True).decode("utf-8")
         parsed = decode_wire_numbers(loads_wire_json(decoded))
         return parsed if isinstance(parsed, dict) else None
 
@@ -307,16 +332,23 @@ class BdsReindexer:
         tx_index: int,
         tx_result_rpc: dict[str, Any],
     ) -> BdsTransactionPayload | None:
-        raw_tx = base64.b64decode(tx_b64)
+        decoded_result = self._decode_tx_result_data(tx_result_rpc.get("data"))
+        if not self._is_indexable_tx_result(decoded_result):
+            # FinalizeBlock returns a simple error object for a rejection
+            # before execution. Its raw bytes may not even be a transaction.
+            if (
+                int(tx_result_rpc["code"]) != 0
+                and isinstance(decoded_result, dict)
+                and "error" in decoded_result
+            ):
+                return None
+            raise ValueError(f"missing execution receipt at transaction {tx_index}")
+
+        raw_tx = base64.b64decode(tx_b64, validate=True)
         if raw_tx.startswith(COMPACT_PREFIX):
             envelope = xian_vm_core.decode_account_candidate(raw_tx, chain_id)
         else:
             envelope, _ = decode_transaction_bytes(raw_tx)
-        decoded_result = self._decode_tx_result_data(tx_result_rpc.get("data"))
-
-        if not self._is_indexable_tx_result(decoded_result):
-            return None
-
         tx_hash = hash_bytes(raw_tx).upper()
         tx_result = dict(decoded_result)
         tx_result["hash"] = tx_hash
@@ -327,7 +359,7 @@ class BdsReindexer:
         tx_result.setdefault("rewards", {})
         return BdsTransactionPayload(
             tx_index=tx_index,
-            envelope={key: value for key, value in envelope.items()},
+            envelope=envelope,
             payload=envelope["payload"],
             tx_result=tx_result,
         )
@@ -376,6 +408,7 @@ async def run_bds_reindex(
             block_source=block_source,
             state_patch_manager=state_patch_manager,
             trusted_block_source=trusted_block_source,
+            chain_id=cometbft_genesis.get("chain_id"),
         )
         plan = await reindexer.build_plan(
             start_height=start_height,

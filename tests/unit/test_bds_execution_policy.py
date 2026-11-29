@@ -64,7 +64,8 @@ def test_compaction_preserves_all_files_if_one_has_incompatible_policy():
     with TemporaryDirectory() as directory:
         bds = BDS(BdsConfig(spool_dir=directory))
         bds.db.fetchval = AsyncMock(return_value=10)
-        first = bds._write_spool_file(payload(1))
+        first = Path(directory) / "00000000000000000001-A.json"
+        first.write_text(json.dumps(payload(1).to_spool_dict()))
         bad = payload(2).to_spool_dict()
         bad["version"] = 1
         bad.pop("execution_policy", None)

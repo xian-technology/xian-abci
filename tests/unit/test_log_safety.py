@@ -329,7 +329,7 @@ def test_trace_logs_receipt_summary_without_payload(tmp_path):
     }
     configure_logging(SimpleNamespace(STORAGE_HOME=tmp_path), {"app_log_level": "TRACE"})
     try:
-        results, _ = _assemble_tx_results(app, [entry], height=7, block_hash="cd" * 32)
+        results = _assemble_tx_results(app, [entry], height=7, block_hash="cd" * 32)
         logger.complete()
     finally:
         logger.remove()

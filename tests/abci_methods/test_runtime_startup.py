@@ -51,8 +51,7 @@ class RuntimeStartupTests(unittest.IsolatedAsyncioTestCase):
             "FakeBDS",
             (),
             {
-                "initialize_storage": AsyncMock(),
-                "start": AsyncMock(),
+                "start": Mock(),
                 "close": AsyncMock(),
             },
         )()
@@ -68,14 +67,14 @@ class RuntimeStartupTests(unittest.IsolatedAsyncioTestCase):
         self.app.bds_enabled = True
         self.app.bds = fake_bds
         self.app.metrics_service = fake_metrics
-        self.app._bds_storage_initialized = False
 
         await self.app.start_runtime()
 
-        fake_bds.initialize_storage.assert_awaited_once_with(cometbft_genesis=self.app.genesis)
-        fake_bds.start.assert_awaited_once()
+        fake_bds.start.assert_called_once_with(
+            self.app.genesis, self.app.state_patch_manager,
+            self.app.block_committed, self.app.committed_block_meta,
+        )
         fake_metrics.start.assert_awaited_once()
-        self.assertTrue(self.app._bds_storage_initialized)
 
     async def test_refresh_refuses_committed_zk_without_the_verifier(self):
         # E.g. a snapshot imported from a chain that switched zk on by patch.

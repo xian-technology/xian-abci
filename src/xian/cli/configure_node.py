@@ -411,14 +411,14 @@ def build_parser() -> ArgumentParser:
     parser.add_argument(
         "--bds-queue-max-size",
         type=int,
-        help="maximum in-memory BDS payload queue size",
+        help="legacy queue setting, accepted for existing configurations",
         required=False,
         default=BDS_DEFAULTS.queue_max_size,
     )
     parser.add_argument(
         "--bds-catchup-enabled",
         action=BooleanOptionalAction,
-        help="enable BDS catchup from CometBFT RPC",
+        help="periodically check committed height in addition to commit notifications",
         required=False,
         default=BDS_DEFAULTS.catchup_enabled,
     )
@@ -439,7 +439,7 @@ def build_parser() -> ArgumentParser:
     parser.add_argument(
         "--bds-spool-dir",
         type=str,
-        help="explicit spool directory for durable BDS block payloads",
+        help="directory containing legacy BDS spool files",
         required=False,
         default=BDS_DEFAULTS.spool_dir,
     )

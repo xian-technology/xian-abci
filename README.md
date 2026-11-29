@@ -18,7 +18,8 @@ flowchart LR
   ABCI --> Executor["Transaction processor"]
   Executor --> VM["Rust xian-vm-core: execution, fees and rewards"]
   Executor --> State["Chain state"]
-  ABCI -->|receipts and state patches| BDS["Asynchronous BDS indexer"]
+  ABCI -->|commit notification| BDS["Asynchronous BDS indexer"]
+  BDS -->|read blocks and execution results| CometBFT
   State --> Snapshots["Export and snapshot tools"]
   ABCI --> Metrics["Metrics"]
   Dashboard["Optional dashboard"] --> RPC["CometBFT RPC and application queries"]

@@ -346,53 +346,7 @@ class TestFinalizeBlock(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(query_response.query.value, b"99")
         self.assertEqual(query_response.query.height, 7)
 
-    async def test_finalize_block_enqueues_bds_payload_when_enabled(self):
-        tx_result = {
-            "hash": "ABC123",
-            "status": 0,
-            "state": [
-                {"key": "currency.balances:alice", "value": "99"},
-            ],
-            "events": [],
-            "chi_used": 1,
-            "result": "ok",
-        }
-        self.app.bds_enabled = True
-        self.app.bds = type("FakeBDS", (), {"enqueue_block": AsyncMock(), "close": AsyncMock()})()
-
-        with (
-            patch(
-                "xian.methods.finalize_block.decode_and_validate_transaction_static_bytes",
-                return_value={
-                    "payload": {
-                        "sender": "alice",
-                        "nonce": 1,
-                        "contract": "currency",
-                        "function": "transfer",
-                        "chi_supplied": 100,
-                    },
-                    "metadata": {"signature": "sig"},
-                },
-            ),
-            patch("xian.methods.finalize_block.BlockNonceTracker.validate_and_advance"),
-            patch.object(
-                self.app.tx_processor,
-                "process_block",
-                side_effect=per_tx(lambda tx: tx_result),
-            ),
-            patch.object(self.app.nonce_storage, "set_nonce_by_tx"),
-        ):
-            await self.process_request(Request(finalize_block=RequestFinalizeBlock(txs=[b"dummy"])))
-
-        self.app.bds.enqueue_block.assert_awaited_once()
-        payload = self.app.bds.enqueue_block.await_args.args[0]
-        self.assertEqual(payload.block_meta["height"], 0)
-        self.assertEqual(payload.transactions[0].tx_index, 0)
-        self.assertEqual(payload.transactions[0].payload["sender"], "alice")
-        # The indexed envelope is the signed transaction without block metadata.
-        self.assertEqual(set(payload.transactions[0].envelope), {"payload", "metadata"})
-
-    async def test_finalize_block_ignores_bds_enqueue_failures(self):
+    async def test_finalize_block_returns_receipt_without_contacting_bds(self):
         tx_result = {
             "hash": "ABC123",
             "status": 0,
@@ -442,4 +396,4 @@ class TestFinalizeBlock(unittest.IsolatedAsyncioTestCase):
         # gas fields enter CometBFT's LastResultsHash; chi is reported in data.
         self.assertEqual(response.finalize_block.tx_results[0].gas_used, 0)
         self.assertEqual(response.finalize_block.tx_results[0].gas_wanted, 0)
-        self.app.bds.enqueue_block.assert_awaited_once()
+        self.app.bds.enqueue_block.assert_not_called()

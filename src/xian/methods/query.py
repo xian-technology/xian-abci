@@ -640,14 +640,6 @@ def _resolve_keys_query(ctx: QueryContext) -> QueryResult:
     )
 
 
-def _current_bds_block_height(ctx: QueryContext) -> int | None:
-    if isinstance(ctx.app.current_block_meta, dict):
-        height = ctx.app.current_block_meta.get("height")
-        if isinstance(height, int):
-            return height
-    return ctx.app.committed_block_meta()["height"]
-
-
 async def _handle_get(ctx: QueryContext) -> QueryResult:
     if ctx.key.startswith("_accounts."):
         return QueryResult(result=ctx.raw_driver.value_from_disk(ctx.key))
@@ -1184,7 +1176,7 @@ async def _execute_query(ctx: QueryContext) -> QueryResult:
         handler = BDS_QUERY_HANDLERS.get(ctx.route)
         if handler is not None:
             if ctx.route == "bds_status":
-                ctx = replace(ctx, bds_block_height=_current_bds_block_height(ctx))
+                ctx = replace(ctx, bds_block_height=ctx.app.committed_block_meta()["height"])
 
             async def run_indexer_query():
                 return (await handler(ctx)).result

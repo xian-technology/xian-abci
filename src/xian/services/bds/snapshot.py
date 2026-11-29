@@ -18,7 +18,7 @@ from xian.execution_policy import (
 )
 from xian.services.bds import sql
 from xian.services.bds.bds import BDS
-from xian.services.bds.reindex import RpcBlockSource
+from xian.services.bds.reindex import RpcBlockSource, finalized_app_hash
 from xian.services.bds.serializer import canonical_json_text
 
 SNAPSHOT_FORMAT_VERSION = 2
@@ -575,5 +575,9 @@ async def _verify_snapshot_indexed_chain_state(
     trusted_app_hash = str(trusted_block["block"]["header"]["app_hash"]).upper()
     if trusted_block_hash != str(indexed_block_hash).upper():
         raise ValueError("BDS snapshot indexed block hash mismatch")
-    if trusted_app_hash != str(indexed_app_hash).upper():
+    # Older RPC backfills stored the header root (the previous height).
+    if trusted_app_hash == indexed_app_hash.upper():
+        return
+    results = await trusted_block_source.block_results(int(indexed_height))
+    if finalized_app_hash(results) != indexed_app_hash.upper():
         raise ValueError("BDS snapshot indexed app hash mismatch")

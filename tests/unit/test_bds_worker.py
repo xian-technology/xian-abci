@@ -1,4 +1,5 @@
 import asyncio
+import json
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
@@ -8,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 from xian.services.bds.bds import BDS
 from xian.services.bds.config import BdsConfig
 from xian.services.bds.payloads import BdsBlockPayload
+from xian.services.bds.reindex import BdsReindexer
 
 
 def _payload(height: int, block_hash: str) -> BdsBlockPayload:
@@ -16,6 +18,11 @@ def _payload(height: int, block_hash: str) -> BdsBlockPayload:
         block_time=datetime(2026, 1, height, tzinfo=UTC),
         app_hash=f"APP-{height}",
     )
+
+
+def _legacy_spool(bds, payload):
+    name = f"{payload.block_meta['height']:020d}-{payload.block_meta['hash']}.json"
+    (bds.spool_dir / name).write_text(json.dumps(payload.to_spool_dict()))
 
 
 class _RecordingBDS(BDS):
@@ -30,135 +37,66 @@ class _RecordingBDS(BDS):
 
 
 class BdsWorkerTests(unittest.IsolatedAsyncioTestCase):
-    async def test_worker_persists_blocks_in_order(self):
-        with TemporaryDirectory() as spool_dir:
-            bds = _RecordingBDS(spool_dir)
-            Path(spool_dir).mkdir(parents=True, exist_ok=True)
-            bds._start_worker()
+    async def test_rpc_follower_retries_the_failed_height_without_a_spool(self):
+        with TemporaryDirectory() as root:
+            spool = Path(root) / "unused"
+            bds = _RecordingBDS(str(spool), indexed_height=9)
+            bds._reindexer = BdsReindexer(
+                bds=bds, block_source=MagicMock(), state_patch_manager=MagicMock()
+            )
+            bds._reindexer.build_payload = AsyncMock(
+                side_effect=lambda height: _payload(height, "C")
+            )
+            bds.persist_block = AsyncMock(side_effect=[True, False, True, True])
 
-            await bds.enqueue_block(_payload(1, "A"))
-            await bds.enqueue_block(_payload(2, "B"))
+            with self.assertRaisesRegex(RuntimeError, "11"):
+                await bds._catch_up_once(12)
+            self.assertEqual(bds._indexed_height, 10)
+            await bds._catch_up_once(12)
 
-            await bds.flush()
-            await bds.close()
+            self.assertEqual(bds._indexed_height, 12)
+            requested = [c.args[0] for c in bds._reindexer.build_payload.await_args_list]
+            self.assertEqual(requested, [10, 11, 11, 12])
+            self.assertFalse(spool.exists())
 
-            self.assertEqual(bds.persisted_heights, [1, 2])
-            self.assertEqual(list(Path(spool_dir).glob("*.json")), [])
+    async def test_commit_during_an_inflight_write_wakes_the_follower(self):
+        bds = BDS(BdsConfig(rpc_url="http://localhost:26657", catchup_enabled=False))
+        bds.CATCHUP_RETRY_DELAY_SECONDS = 0
+        # Resume from block 8 in Postgres after it becomes available.
+        bds.initialize_storage = AsyncMock(side_effect=[ConnectionRefusedError(), None])
+        bds.db.fetchval = AsyncMock(return_value=8)
+        entered, release, caught_up, commit = (asyncio.Event() for _ in range(4))
+        head = {"height": 9}
+        indexed = []
 
-    async def test_close_waits_for_the_last_write_to_finish(self):
-        with TemporaryDirectory() as spool_dir:
-            bds = _RecordingBDS(spool_dir)
-            started = asyncio.Event()
-            release = asyncio.Event()
-            record = bds.persist_block
-
-            async def persist_block(payload):
-                started.set()
+        async def write(height):
+            if height == 9:
+                entered.set()
                 await release.wait()
-                return await record(payload)
+            indexed.append(height)
+            if height == 12:
+                caught_up.set()
 
-            bds.persist_block = persist_block
-            bds._start_worker()
-            await bds.enqueue_block(_payload(1, "A"))
-            await asyncio.wait_for(started.wait(), timeout=1)
-
-            shutdown = asyncio.create_task(bds.close())
-            try:
-                with self.assertRaises(TimeoutError):
-                    await asyncio.wait_for(asyncio.shield(shutdown), timeout=0.1)
-            finally:
-                release.set()
-                await asyncio.wait_for(shutdown, timeout=1)
-
-            self.assertEqual(bds.persisted_heights, [1])
-            self.assertEqual(list(Path(spool_dir).glob("*.json")), [])
-
-    async def test_replay_spool_enqueues_pending_blocks_in_order(self):
-        with TemporaryDirectory() as spool_dir:
-            bds = _RecordingBDS(spool_dir, indexed_height=10)
-            Path(spool_dir).mkdir(parents=True, exist_ok=True)
-
-            first = _payload(11, "A")
-            second = _payload(12, "B")
-            bds._write_spool_file(_payload(9, "STALE"))
-            bds._write_spool_file(_payload(10, "INDEXED"))
-            bds._write_spool_file(second)
-            bds._write_spool_file(first)
-
-            await bds._replay_spool()
-
-            self.assertEqual(sorted(bds._pending_payloads), [11, 12])
-            self.assertEqual(bds._pending_payloads[11].block_meta["hash"], "A")
-            self.assertEqual(bds._pending_payloads[12].block_meta["hash"], "B")
-            self.assertFalse(
-                (Path(spool_dir) / "00000000000000000009-STALE.json").exists()
-            )
-            self.assertFalse(
-                (Path(spool_dir) / "00000000000000000010-INDEXED.json").exists()
-            )
-
-    async def test_replay_spool_reads_only_files_it_can_enqueue(self):
-        # The worker replays the spool after every persisted block; reading
-        # and decoding every pending file each time made indexing quadratic in
-        # the backlog, so BDS fell further behind after a burst of full blocks.
-        with TemporaryDirectory() as spool_dir:
-            bds = _RecordingBDS(spool_dir, indexed_height=10)
-            Path(spool_dir).mkdir(parents=True, exist_ok=True)
-            for height in range(11, 17):
-                bds._write_spool_file(_payload(height, f"H{height}"))
-            bds._enqueue_pending_payload(_payload(11, "H11"))
-            bds._enqueue_pending_payload(_payload(12, "H12"))
-            read_heights = []
-            read_spool_file = bds._read_spool_file
-
-            def recording_read(spool_path):
-                payload = read_spool_file(spool_path)
-                read_heights.append(payload.block_meta["height"])
-                return payload
-
-            bds._read_spool_file = recording_read
-
-            await bds._replay_spool()
-
-            self.assertEqual(read_heights, [13, 14])
-            self.assertEqual(sorted(bds._pending_payloads), [11, 12, 13, 14])
-
-    async def test_pending_buffer_holds_at_least_one_block(self):
-        with TemporaryDirectory() as spool_dir:
-            bds = _RecordingBDS(spool_dir)
-            bds.config = BdsConfig(queue_max_size=0, spool_dir=spool_dir)
-
-            self.assertTrue(bds._enqueue_pending_payload(_payload(1, "A")))
-            self.assertFalse(bds._enqueue_pending_payload(_payload(2, "B")))
-            self.assertEqual(list(bds._pending_payloads), [1])
-
-    async def test_enqueue_block_does_not_block_when_queue_is_full(self):
-        with TemporaryDirectory() as spool_dir:
-            bds = _RecordingBDS(spool_dir)
-            Path(spool_dir).mkdir(parents=True, exist_ok=True)
-            bds.config = BdsConfig(queue_max_size=1, spool_dir=spool_dir)
-            bds._worker_task = asyncio.create_task(asyncio.sleep(3600))
-
-            await bds.enqueue_block(_payload(1, "A"))
-            await bds.enqueue_block(_payload(2, "B"))
-
-            self.assertEqual(len(bds._pending_payloads), 1)
-            self.assertEqual(list(bds._pending_payloads), [1])
-            self.assertEqual(len(list(Path(spool_dir).glob("*.json"))), 2)
-            self.assertEqual(
-                bds._last_enqueue_error["code"],
-                "pending_buffer_full",
-            )
-            bds._worker_task.cancel()
-            await asyncio.gather(bds._worker_task, return_exceptions=True)
-            bds._worker_task = None
+        bds.start({"chain_id": "local"}, MagicMock(), commit, lambda: head)
+        try:
+            bds._reindexer.index_block = write
+            await asyncio.wait_for(entered.wait(), 1)
+            for height in [10, 11, 12]:
+                head["height"] = height
+                commit.set()
+            release.set()
+            await asyncio.wait_for(caught_up.wait(), 1)
+            self.assertEqual(indexed, [9, 10, 11, 12])
+            self.assertEqual(bds.initialize_storage.await_count, 2)
+        finally:
+            await bds.close()
 
     async def test_status_reports_spool_and_index_lag(self):
         with TemporaryDirectory() as spool_dir:
             bds = _RecordingBDS(spool_dir)
             Path(spool_dir).mkdir(parents=True, exist_ok=True)
-            bds._write_spool_file(_payload(11, "A"))
-            bds._write_spool_file(_payload(12, "B"))
+            _legacy_spool(bds, _payload(11, "A"))
+            _legacy_spool(bds, _payload(12, "B"))
             bds.db.pool = MagicMock()
             bds.db.pool.get_size.return_value = 8
             bds.db.pool.get_idle_size.return_value = 3
@@ -200,29 +138,6 @@ class BdsWorkerTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsInstance(status["alerts"], list)
             self.assertIsNone(status["last_enqueue_error"])
 
-    async def test_status_does_not_mark_queue_processing_as_catchup(self):
-        with TemporaryDirectory() as spool_dir:
-            bds = _RecordingBDS(spool_dir)
-            Path(spool_dir).mkdir(parents=True, exist_ok=True)
-            bds._pending_payloads[13] = _payload(13, "A")
-            bds.db.fetchrow = AsyncMock(
-                return_value={
-                    "indexed_block_count": 12,
-                    "indexed_height": 12,
-                    "indexed_block_hash": "BLOCK-12",
-                    "indexed_block_time": 12,
-                    "indexed_block_time_iso": datetime(2026, 1, 12, tzinfo=UTC),
-                    "indexed_tx_count": 3,
-                    "indexed_app_hash": "APP-12",
-                }
-            )
-
-            status = await bds.get_status(current_block_height=12)
-
-            self.assertEqual(status["queue_depth"], 1)
-            self.assertEqual(status["height_lag"], 0)
-            self.assertFalse(status["catching_up"])
-
     async def test_status_alerts_when_indexed_height_is_ahead_of_chain(self):
         with TemporaryDirectory() as spool_dir:
             bds = _RecordingBDS(spool_dir)
@@ -260,37 +175,12 @@ class BdsWorkerTests(unittest.IsolatedAsyncioTestCase):
                 status["alerts"],
             )
 
-    async def test_status_prunes_stale_pending_entries(self):
-        with TemporaryDirectory() as spool_dir:
-            bds = _RecordingBDS(spool_dir)
-            Path(spool_dir).mkdir(parents=True, exist_ok=True)
-            bds._pending_payloads[11] = _payload(11, "STALE")
-            bds._pending_payloads[13] = _payload(13, "FRESH")
-            bds.db.fetchrow = AsyncMock(
-                return_value={
-                    "indexed_block_count": 12,
-                    "indexed_height": 12,
-                    "indexed_block_hash": "BLOCK-12",
-                    "indexed_block_time": 12,
-                    "indexed_block_time_iso": datetime(
-                        2026, 1, 12, tzinfo=UTC
-                    ),
-                    "indexed_tx_count": 3,
-                    "indexed_app_hash": "APP-12",
-                }
-            )
-
-            status = await bds.get_status(current_block_height=12)
-
-            self.assertEqual(status["queue_depth"], 1)
-            self.assertEqual(sorted(bds._pending_payloads), [13])
-
     async def test_spool_entries_return_ordered_metadata(self):
         with TemporaryDirectory() as spool_dir:
             bds = _RecordingBDS(spool_dir)
             Path(spool_dir).mkdir(parents=True, exist_ok=True)
-            bds._write_spool_file(_payload(12, "B"))
-            bds._write_spool_file(_payload(11, "A"))
+            _legacy_spool(bds, _payload(12, "B"))
+            _legacy_spool(bds, _payload(11, "A"))
 
             spool_entries = await bds.get_spool_entries(limit=10, offset=0)
 
@@ -304,8 +194,8 @@ class BdsWorkerTests(unittest.IsolatedAsyncioTestCase):
         with TemporaryDirectory() as spool_dir:
             bds = _RecordingBDS(spool_dir)
             Path(spool_dir).mkdir(parents=True, exist_ok=True)
-            bds._write_spool_file(_payload(8, "STALE"))
-            bds._write_spool_file(_payload(12, "FRESH"))
+            _legacy_spool(bds, _payload(8, "STALE"))
+            _legacy_spool(bds, _payload(12, "FRESH"))
             (Path(spool_dir) / "orphan.json.tmp").write_text(
                 "temp", encoding="utf-8"
             )
@@ -326,8 +216,8 @@ class BdsWorkerTests(unittest.IsolatedAsyncioTestCase):
         with TemporaryDirectory() as spool_dir:
             bds = _RecordingBDS(spool_dir, indexed_height=None)
             Path(spool_dir).mkdir(parents=True, exist_ok=True)
-            bds._write_spool_file(_payload(11, "A"))
-            bds._write_spool_file(_payload(12, "B"))
+            _legacy_spool(bds, _payload(11, "A"))
+            _legacy_spool(bds, _payload(12, "B"))
             bds.db.fetchval = AsyncMock(side_effect=[10, 12])
             bds.db.fetchrow = AsyncMock(
                 return_value={
@@ -355,7 +245,7 @@ class BdsWorkerTests(unittest.IsolatedAsyncioTestCase):
         with TemporaryDirectory() as spool_dir:
             bds = _RecordingBDS(spool_dir, indexed_height=10)
             bds.config = BdsConfig(queue_max_size=1, spool_dir=spool_dir)
-            bds._write_spool_file(_payload(12, "FUTURE"))
+            _legacy_spool(bds, _payload(12, "FUTURE"))
             bds.db.fetchval = AsyncMock(return_value=10)
             bds.db.fetchrow = AsyncMock(return_value=None)
 
@@ -366,72 +256,18 @@ class BdsWorkerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result["status"]["spool_pending_count"], 1)
             self.assertEqual(bds.persisted_heights, [])
 
-    async def test_live_future_block_waits_for_catchup_gap(self):
-        with TemporaryDirectory() as spool_dir:
-            bds = _RecordingBDS(spool_dir, indexed_height=10)
-            Path(spool_dir).mkdir(parents=True, exist_ok=True)
-            bds._start_worker()
-
-            await bds.enqueue_block(_payload(12, "LIVE"))
-            await asyncio.sleep(0.05)
-            self.assertEqual(bds.persisted_heights, [])
-
-            bds._enqueue_pending_payload(_payload(11, "CATCHUP"))
-            await bds.flush()
-            await bds.close()
-
-            self.assertEqual(bds.persisted_heights, [11, 12])
-
-    async def test_full_live_buffer_leaves_room_to_recover_a_gap(self):
-        with TemporaryDirectory() as spool_dir:
-            bds = _RecordingBDS(spool_dir, indexed_height=10)
-            bds.config = BdsConfig(queue_max_size=1, spool_dir=spool_dir)
-            bds.CLOSE_FLUSH_TIMEOUT_SECONDS = 0.1
-            bds._ensure_catchup_runtime = AsyncMock()
-            bds._block_source = MagicMock(
-                latest_height=AsyncMock(return_value=12), close=AsyncMock()
-            )
-            bds._reindexer = MagicMock(
-                build_payload=AsyncMock(side_effect=lambda height: _payload(height, "C"))
-            )
-            bds._start_worker()
-            try:
-                await bds.enqueue_block(_payload(12, "LIVE"))
-                await bds._catch_up_once()
-                bds._reindexer.build_payload.assert_awaited_once_with(11)
-                await asyncio.wait_for(bds.flush(), timeout=1)
-                self.assertEqual(bds.persisted_heights, [11, 12])
-                self.assertEqual(list(Path(spool_dir).glob("*.json")), [])
-            finally:
-                await bds.close()
-
-    async def test_a_recovered_chain_is_indexed_from_its_initial_height(self):
-        # A recovery genesis starts two heights after the export (the halted
-        # height is skipped); the indexer, at the export's height, must not
-        # wait for a block that never exists.
-        with TemporaryDirectory() as spool_dir:
-            bds = _RecordingBDS(spool_dir, indexed_height=10)
-            Path(spool_dir).mkdir(parents=True, exist_ok=True)
-            bds.follow_chain_start({"initial_height": "12"})
-            bds._start_worker()
-
-            await bds.enqueue_block(_payload(12, "FIRST"))
-            await bds.flush()
-            await bds.close()
-
-            self.assertEqual(bds.persisted_heights, [12])
-
     async def test_catch_up_starts_no_earlier_than_the_initial_height(self):
         with TemporaryDirectory() as spool_dir:
             bds = _RecordingBDS(spool_dir, indexed_height=10)
             bds.follow_chain_start({"initial_height": "12"})
-            bds._ensure_catchup_runtime = AsyncMock()
-            bds._block_source = MagicMock(latest_height=AsyncMock(return_value=13))
-            bds._reindexer = MagicMock(
-                build_payload=AsyncMock(side_effect=lambda height: _payload(height, "C"))
+            bds._reindexer = BdsReindexer(
+                bds=bds, block_source=MagicMock(), state_patch_manager=MagicMock()
+            )
+            bds._reindexer.build_payload = AsyncMock(
+                side_effect=lambda height: _payload(height, "C")
             )
 
-            await bds._catch_up_once()
+            await bds._catch_up_once(13)
 
             requested = [call.args[0] for call in bds._reindexer.build_payload.await_args_list]
             self.assertEqual(requested, [12, 13])
