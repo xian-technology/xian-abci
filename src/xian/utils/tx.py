@@ -3,7 +3,7 @@ import json
 from copy import deepcopy
 
 import xian_vm_core
-from xian_runtime_types.encoding import decode_wire_numbers, encode_wire
+from xian_runtime_types.encoding import encode_wire
 from xian_vm_core import decode_and_validate_transaction
 
 from xian.account_registry import ACCOUNT_PREFIXES
@@ -53,9 +53,6 @@ def canonical_transaction_size_bytes(tx: dict) -> int:
 INSUFFICIENT_FEE_BALANCE = (
     "Transaction sender's balance cannot cover the chi_supplied fee reservation"
 )
-TRANSFER_EXCEEDS_BALANCE = (
-    "currency.transfer amount plus the chi_supplied fee reservation exceeds the sender's balance"
-)
 
 ADMISSION_CACHE_MAX_ENTRIES = 32_768
 ADMISSION_CACHE_MAX_BYTES = 128 * 1024 * 1024
@@ -68,31 +65,20 @@ def create_transaction_admission_cache(chain_id: str):
         for method in ("check_live", "check_account_live", "remember_account")
     ):
         raise RuntimeError("The installed Xian VM does not provide native CheckTx admission")
+    if not hasattr(cache_type, "check_transfer_amount"):
+        raise RuntimeError("The installed Xian VM does not support fee-only CheckTx admission")
     return cache_type(
         chain_id,
         max_entries=ADMISSION_CACHE_MAX_ENTRIES,
         max_bytes=ADMISSION_CACHE_MAX_BYTES,
+        check_transfer_amount=False,
     )
 
 
-def check_enough_chi(
-    balance: object,
-    chi_per_tau: object,
-    chi_supplied: object,
-    contract: object = None,
-    function: object = None,
-    amount: object = 0,
-):
-    """Admit only what execution can pay for.
-
-    Execution first reserves ``chi_supplied / chi_per_tau`` from the sender's
-    balance; a currency transfer then spends its amount from what is left.
-    """
+def check_enough_chi(balance: object, chi_per_tau: object, chi_supplied: object):
+    """Cover the fee reservation. Execution checks the contract's spending."""
     if balance * chi_per_tau < chi_supplied:
         raise TransactionException(INSUFFICIENT_FEE_BALANCE)
-    if contract == "currency" and function == "transfer":
-        if (balance - amount) * chi_per_tau < chi_supplied:
-            raise TransactionException(TRANSFER_EXCEEDS_BALANCE)
 
 
 def validate_transaction_after_static(
@@ -124,31 +110,11 @@ def validate_transaction_after_static(
     except Exception as e:
         raise TransactionException(f"Failed to get chi cost: {e}")
 
-    contract = payload["contract"]
-    func = payload["function"]
     chi_supplied = payload["chi_supplied"]
-
-    if chi_supplied is None:
-        chi_supplied = 0
-
-    if balance is None:
-        balance = 0
-
-    # Get how much they are sending
-    amount = payload["kwargs"].get("amount")
-    amount = 0 if amount is None else amount
-
-    if isinstance(amount, dict):
-        amount = decode_wire_numbers(amount)
-
-    # Check if they have enough chi for the operation
     check_enough_chi(
-        balance,
+        0 if balance is None else balance,
         chi_rate,
-        chi_supplied,
-        contract=contract,
-        function=func,
-        amount=amount,
+        0 if chi_supplied is None else chi_supplied,
     )
 
 

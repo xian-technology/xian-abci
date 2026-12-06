@@ -3,6 +3,7 @@ import logging
 import random
 import unittest
 from io import BytesIO
+from pathlib import Path
 from unittest.mock import patch
 
 import nacl.encoding
@@ -612,6 +613,40 @@ class TestProposalValidation(unittest.IsolatedAsyncioTestCase):
         process_block.assert_called_once()
         self.assertEqual(len(process_block.call_args.args[0]), 1)
         set_nonce.assert_called_once()
+
+    async def test_fee_covered_transfer_can_fail_in_execution_without_spending(self):
+        driver = self.app.client.raw_driver
+        workspace = Path(__file__).resolve().parents[3]
+        currency = workspace / "xian-configs/contracts/currency.s.py"
+        driver.set_contract_from_source("currency", currency.read_text())
+        sender = bytes(nacl.signing.SigningKey(SEED).verify_key).hex()
+        recipient = "b" * 64
+        driver.set(f"currency.balances:{sender}", 10)
+        driver.set("chi_cost.S:value", 100)
+        driver.commit()
+        self.app.state_root_cache.rebuild_from_driver(driver)
+        self.app.tx_fee_policy = TxFeePolicy.paid_metered()
+        tx = make_signed_tx_bytes(
+            nonce=0, chi_supplied=1_000, kwargs={"amount": 1, "to": recipient}
+        )
+
+        admitted = await self.app.check_tx(tx)
+        self.assertEqual(admitted.code, self.constants.OkCode, admitted.log)
+        prepared = await self.app.prepare_proposal(
+            RequestPrepareProposal(txs=[tx], max_tx_bytes=len(tx))
+        )
+        self.assertEqual(list(prepared.txs), [tx])
+        proposed = await self.app.process_proposal(RequestProcessProposal(txs=[tx]))
+        self.assertEqual(proposed.status, ResponseProcessProposal.ACCEPT)
+        response = await self.app.finalize_block(RequestFinalizeBlock(txs=[tx], height=1))
+        result = response.tx_results[0]
+        self.assertEqual(result.code, self.constants.ErrorCode)
+        receipt = json.loads(result.data)
+        self.assertIn("Not enough coins to send", receipt["result"])
+        await self.app.commit()
+        self.assertIsNone(driver.value_from_disk(f"currency.balances:{recipient}"))
+        self.assertLess(driver.value_from_disk(f"currency.balances:{sender}"), 10)
+        self.assertEqual(self.app.nonce_storage.get_nonce(sender), 0)
 
     async def test_finalize_block_charges_and_consumes_nonce_for_missing_contract(self):
         # A contract that does not exist is a normal failed transaction: it

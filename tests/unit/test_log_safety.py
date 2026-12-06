@@ -398,11 +398,6 @@ def test_chi_admission_rejections_have_reason_codes():
     from xian.log_safety import error_fields
     from xian.utils.tx import check_enough_chi
 
-    cases = (
-        ((0, 20, 100), "insufficient_chi"),
-        ((10, 20, 100, "currency", "transfer", 6), "transfer_exceeds_balance"),
-    )
-    for args, reason_code in cases:
-        with pytest.raises(TransactionException) as rejected:
-            check_enough_chi(*args)
-        assert error_fields(rejected.value)["reason_code"] == reason_code
+    with pytest.raises(TransactionException) as rejected:
+        check_enough_chi(0, 20, 100)
+    assert error_fields(rejected.value)["reason_code"] == "insufficient_chi"
