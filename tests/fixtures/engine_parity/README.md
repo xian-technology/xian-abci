@@ -46,6 +46,12 @@ adds.
 
 ## Approved changes since the corpora were frozen
 
+The `xian-account-authorization-2` marker commits the recovery-authorized
+replacement rule to fresh genesis. In `system_blocks.json` it changes the
+nine application roots and their copies in the serialized FinalizeBlock
+responses. Clearing the app hash yields identical responses and receipts
+for every block. The other parity fixtures match byte for byte.
+
 Execution revision 15 (`xvm-gas-7`) charges module preparation to the shared
 transaction budget before loading canonical IR. Cold and warm execution pay
 the same byte charge once per module and transaction. The lower-level

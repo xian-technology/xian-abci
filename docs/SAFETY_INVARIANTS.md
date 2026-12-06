@@ -168,6 +168,12 @@ This file records the runtime properties that must hold before an
 - The node accepts only its exact native V2 execution policy. Persisted state,
   genesis, snapshots, and bindings must agree on the execution revision, gas
   schedule, bytecode version, and set codec.
+- The committed execution policy also identifies the ABCI account authorization
+  rules. Revision `xian-account-authorization-2` requires the current recovery
+  credential to authorize either `rotate` or `recover`. Both replacement
+  credentials must prove possession. Historical genesis, stores and snapshots
+  missing this revision require their pinned older release. Activate the new
+  rules on a fresh genesis or through a separately coordinated upgrade.
 - Result, event, state, or app-hash disagreement between validators is
   release-blocking until explained and accepted.
 - Release validation must include a real localnet run that checks consistent

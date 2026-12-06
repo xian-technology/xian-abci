@@ -134,9 +134,9 @@ class TestAccountRegistry(unittest.IsolatedAsyncioTestCase):
             scheme = hybrid.ENROLL_SCHEME
         else:
             current = current or self.current
-            keys = current.recovery if operation == "recover" else current.active
-            authority = authority or (self.recovery if operation == "recover" else self.active)
-            signature = proof(keys, current.epoch, message, authority, "authority")
+            signature = proof(
+                current.recovery, current.epoch, message, authority or self.recovery, "authority"
+            )
             scheme = hybrid.SCHEME
         return {
             "payload": payload,
@@ -219,11 +219,39 @@ class TestAccountRegistry(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual((await self.app.check_tx(wire(recover))).code, 1)
         third, a3, r3 = record(2)
-        rotate = self.transition("rotate", 6, third, a3, r3, next_record, active)
+        rotate = self.transition("rotate", 6, third, a3, r3, next_record, recovery)
         response = await self.finalize([rotate])
         self.assertEqual(response.tx_results[0].code, 0, response.tx_results[0].data)
         self.assertEqual(self.driver.get(RECORD_PREFIX + self.sender), third.to_dict())
         self.assertEqual(self.driver.get(f"currency.balances:{self.sender}"), 50000)
+
+    async def test_active_authority_cannot_replace_the_recovery_key(self):
+        await self.enroll()
+        candidate, new_active, new_recovery = record(1)
+        for operation in ("rotate", "recover"):
+            with self.subTest(operation=operation):
+                tx = self.transition(operation, 5, candidate, new_active, new_recovery)
+                tx["metadata"]["auth"]["signature"] = proof(
+                    self.current.active,
+                    self.current.epoch,
+                    canonical_json_text(tx["payload"]).encode(),
+                    self.active,
+                    "authority",
+                )
+                raw = wire(tx)
+                self.assertEqual((await self.app.check_tx(raw)).code, 1)
+                prepared = await self.app.prepare_proposal(
+                    RequestPrepareProposal(max_tx_bytes=1_000_000, txs=[raw])
+                )
+                self.assertEqual(list(prepared.txs), [])
+                proposal = await self.app.process_proposal(RequestProcessProposal(txs=[raw]))
+                self.assertEqual(proposal.status, 2)
+                result = await self.finalize([tx])
+                self.assertEqual(result.tx_results[0].code, 1)
+                self.assertEqual(self.app.nonce_storage.get_nonce(self.sender), 4)
+                self.assertEqual(
+                    self.driver.get(RECORD_PREFIX + self.sender), self.current.to_dict()
+                )
 
     async def test_distinct_spends_reuse_only_the_exact_validated_committed_record(self):
         await self.enroll()

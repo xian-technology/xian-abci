@@ -41,6 +41,9 @@ npm ci --prefix "${xian_js_dir}"
 npm run build --prefix "${xian_js_dir}" --workspace @xian-tech/types
 npm run build --prefix "${xian_js_dir}" --workspace @xian-tech/client
 
+XIAN_ACCOUNT_PYTHON="${repo_root}/.venv/bin/python" \
+  npm test --prefix "${xian_js_dir}" -- packages/client/tests/hybrid.test.ts
+
 XIAN_SDK_TRANSACTION_PARITY=1 \
 XIAN_PY_DIR="${xian_py_dir}" \
 XIAN_JS_DIR="${xian_js_dir}" \

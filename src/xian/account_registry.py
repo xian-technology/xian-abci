@@ -310,7 +310,7 @@ def _verify_transition(payload, auth, current, policy):
         if auth["scheme"] != hybrid.CREATE_SCHEME or sender != hybrid.account_address(candidate):
             raise ValueError("invalid self-certifying account address or scheme")
     else:
-        _verify_authority(operation, auth, sender, message, current, candidate)
+        _verify_authority(auth, sender, message, current, candidate)
     if not hybrid.verify(
         candidate.active,
         candidate.epoch,
@@ -331,7 +331,7 @@ def _verify_transition(payload, auth, current, policy):
         raise ValueError("invalid recovery possession proof")
 
 
-def _verify_authority(operation, auth, sender, message, current, candidate):
+def _verify_authority(auth, sender, message, current, candidate):
     if current is None:
         if auth["scheme"] != hybrid.ENROLL_SCHEME:
             raise ValueError("invalid enrollment scheme")
@@ -344,17 +344,16 @@ def _verify_authority(operation, auth, sender, message, current, candidate):
             raise ValueError("invalid authority scheme")
         old_ed = {current.active.ed25519, current.recovery.ed25519}
         old_pq = {current.active.ml_dsa_65, current.recovery.ml_dsa_65}
-        authority = current.recovery if operation == "recover" else current.active
         signature = hybrid.hex_bytes(auth["signature"], hybrid.AUTH_BYTES)
         if not hybrid.verify(
-            authority,
+            current.recovery,
             current.epoch,
             message,
             signature,
             role="authority",
             verifier=verify_account_components,
         ):
-            raise ValueError("invalid current authority")
+            raise ValueError("invalid current recovery authority")
     if any(
         keys.ed25519 in old_ed or keys.ml_dsa_65 in old_pq
         for keys in (candidate.active, candidate.recovery)

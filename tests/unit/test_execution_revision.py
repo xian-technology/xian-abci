@@ -19,6 +19,7 @@ def policy_state(value=None):
 
 def test_policy_requires_exact_current_identifiers():
     expected = {
+        "account_authorization_revision": "xian-account-authorization-2",
         "execution_revision": "xvm-execution-17",
         "gas_schedule": "xvm-gas-8",
         "bytecode_version": "xvm-2",
@@ -28,6 +29,10 @@ def test_policy_requires_exact_current_identifiers():
     }
     assert policy.current_execution_policy() == expected
     policy.validate_execution_policy(expected)
+    historical = expected.copy()
+    historical.pop("account_authorization_revision")
+    with pytest.raises(ValueError, match="execution policy"):
+        policy.validate_genesis_execution_policy(policy_state(historical))
     for invalid in (None, {}, expected | {"gas_schedule": "xvm-gas-1"}, expected | {"extra": 1}):
         with pytest.raises(ValueError, match="execution policy"):
             policy.validate_execution_policy(invalid)
@@ -48,7 +53,17 @@ def test_policy_is_part_of_the_state_commitment():
     )
 
 
-@pytest.mark.parametrize("stored_policy", [None, {"execution_revision": "old"}])
+@pytest.mark.parametrize(
+    "stored_policy",
+    [
+        None,
+        {
+            k: v
+            for k, v in policy.current_execution_policy().items()
+            if k != "account_authorization_revision"
+        },
+    ],
+)
 def test_legacy_storage_is_rejected_without_mutation(tmp_path, stored_policy):
     path = tmp_path / "lmdb"
     path.mkdir()

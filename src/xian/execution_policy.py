@@ -18,6 +18,7 @@ SET_CODEC = "xian-set-1"
 # linked into vm-core) are consensus rules like execution.
 COMPILER_ADMISSION_REVISION = "xian-admission-6"
 TX_ADMISSION_REVISION = "xian-fastpath-admission-4"
+ACCOUNT_AUTHORIZATION_REVISION = "xian-account-authorization-2"
 EXECUTION_POLICY_KEY = "__execution_policy"
 
 
@@ -29,6 +30,7 @@ def current_execution_policy() -> dict[str, str]:
         "set_codec": SET_CODEC,
         "compiler_admission_revision": COMPILER_ADMISSION_REVISION,
         "tx_admission_revision": TX_ADMISSION_REVISION,
+        "account_authorization_revision": ACCOUNT_AUTHORIZATION_REVISION,
     }
 
 
