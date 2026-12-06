@@ -912,47 +912,6 @@ async def _handle_events_for_tx(ctx: QueryContext) -> QueryResult:
     return QueryResult(result=await _require_bds(ctx).get_events_for_tx(ctx.key))
 
 
-async def _handle_shielded_output_tags(ctx: QueryContext) -> QueryResult:
-    options = _bds_query_options(ctx.params)
-    tag_kind = ctx.params.get("kind", "sync_hint").strip().lower()
-    if tag_kind not in {"sync_hint", "discovery_tag"}:
-        tag_kind = "sync_hint"
-    return QueryResult(
-        result={
-            "available": True,
-            "items": await _require_bds(ctx).get_shielded_output_tags(
-                ctx.key,
-                options.limit,
-                options.offset,
-                kind=tag_kind,
-                after_id=options.after_id,
-            ),
-            "limit": options.limit,
-            "offset": options.offset,
-        }
-    )
-
-
-async def _handle_shielded_wallet_history(ctx: QueryContext) -> QueryResult:
-    options = _bds_query_options(ctx.params)
-    tag_kind = ctx.params.get("kind", "sync_hint").strip().lower()
-    if tag_kind not in {"sync_hint", "discovery_tag"}:
-        tag_kind = "sync_hint"
-    return QueryResult(
-        result={
-            "available": True,
-            "items": await _require_bds(ctx).get_shielded_wallet_history(
-                ctx.key,
-                options.limit,
-                options.after_note_index,
-                kind=tag_kind,
-            ),
-            "limit": options.limit,
-            "after_note_index": options.after_note_index,
-        }
-    )
-
-
 async def _handle_events(ctx: QueryContext) -> QueryResult:
     options = _bds_query_options(ctx.params)
     return QueryResult(
@@ -1160,8 +1119,6 @@ BDS_QUERY_HANDLERS = {
     "addresses": _handle_addresses,
     "txs_by_contract": _handle_txs_by_contract,
     "events_for_tx": _handle_events_for_tx,
-    "shielded_output_tags": _handle_shielded_output_tags,
-    "shielded_wallet_history": _handle_shielded_wallet_history,
     "events": _handle_events,
     "recent_events": _handle_recent_events,
     "dex_candles": _handle_dex_candles,

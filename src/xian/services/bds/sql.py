@@ -1,4 +1,4 @@
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 
 def _numeric_projection(column: str) -> str:
@@ -19,8 +19,6 @@ def _numeric_projection(column: str) -> str:
 
 def drop_all_tables():
     return """
-    DROP TABLE IF EXISTS shielded_output_tags CASCADE;
-    DROP TABLE IF EXISTS shielded_outputs CASCADE;
     DROP TABLE IF EXISTS rewards CASCADE;
     DROP TABLE IF EXISTS events CASCADE;
     DROP TABLE IF EXISTS state_patches CASCADE;
@@ -232,68 +230,6 @@ def create_rewards():
     """
 
 
-def create_shielded_outputs():
-    return """
-    CREATE TABLE IF NOT EXISTS shielded_outputs (
-        id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-        block_height BIGINT NOT NULL REFERENCES blocks(height) ON DELETE CASCADE,
-        tx_hash TEXT NOT NULL REFERENCES transactions(hash) ON DELETE CASCADE,
-        tx_index INTEGER NOT NULL,
-        contract TEXT NOT NULL,
-        function TEXT NOT NULL,
-        action TEXT NOT NULL,
-        output_index INTEGER NOT NULL,
-        note_index INTEGER,
-        commitment TEXT NOT NULL,
-        new_root TEXT NOT NULL,
-        payload_hash TEXT NOT NULL,
-        created_at TIMESTAMPTZ NOT NULL,
-        UNIQUE (tx_hash, output_index)
-    );
-    CREATE INDEX IF NOT EXISTS idx_shielded_outputs_note_index
-        ON shielded_outputs(note_index ASC, id ASC)
-        WHERE note_index IS NOT NULL;
-    CREATE INDEX IF NOT EXISTS idx_shielded_outputs_tx_hash
-        ON shielded_outputs(tx_hash, output_index);
-    CREATE INDEX IF NOT EXISTS idx_shielded_outputs_commitment
-        ON shielded_outputs(commitment);
-    """
-
-
-def create_shielded_output_tags():
-    return """
-    CREATE TABLE IF NOT EXISTS shielded_output_tags (
-        id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-        block_height BIGINT NOT NULL REFERENCES blocks(height) ON DELETE CASCADE,
-        tx_hash TEXT NOT NULL REFERENCES transactions(hash) ON DELETE CASCADE,
-        tx_index INTEGER NOT NULL,
-        contract TEXT NOT NULL,
-        function TEXT NOT NULL,
-        action TEXT NOT NULL,
-        output_index INTEGER NOT NULL,
-        note_index INTEGER,
-        commitment TEXT NOT NULL,
-        new_root TEXT NOT NULL,
-        payload_hash TEXT NOT NULL,
-        tag_kind TEXT NOT NULL,
-        tag_value TEXT NOT NULL,
-        created_at TIMESTAMPTZ NOT NULL,
-        UNIQUE (tx_hash, output_index, tag_kind, tag_value)
-    );
-    CREATE INDEX IF NOT EXISTS idx_shielded_output_tags_kind_value_height
-        ON shielded_output_tags(tag_kind, tag_value, block_height DESC, tx_index DESC, output_index DESC);
-    CREATE INDEX IF NOT EXISTS idx_shielded_output_tags_kind_value_id
-        ON shielded_output_tags(tag_kind, tag_value, id);
-    CREATE INDEX IF NOT EXISTS idx_shielded_output_tags_kind_value_note
-        ON shielded_output_tags(tag_kind, tag_value, note_index ASC, id ASC)
-        WHERE note_index IS NOT NULL;
-    CREATE INDEX IF NOT EXISTS idx_shielded_output_tags_tx_hash
-        ON shielded_output_tags(tx_hash, output_index);
-    CREATE INDEX IF NOT EXISTS idx_shielded_output_tags_commitment
-        ON shielded_output_tags(commitment);
-    """
-
-
 def create_contracts():
     return """
     CREATE TABLE IF NOT EXISTS contracts (
@@ -463,50 +399,6 @@ def upsert_address_activity():
             ELSE addresses.last_function
         END,
         updated_at = EXCLUDED.updated_at;
-    """
-
-
-def insert_shielded_output():
-    return """
-    INSERT INTO shielded_outputs(
-        block_height,
-        tx_hash,
-        tx_index,
-        contract,
-        function,
-        action,
-        output_index,
-        note_index,
-        commitment,
-        new_root,
-        payload_hash,
-        created_at
-    )
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-    ON CONFLICT (tx_hash, output_index) DO NOTHING;
-    """
-
-
-def insert_shielded_output_tag():
-    return """
-    INSERT INTO shielded_output_tags(
-        block_height,
-        tx_hash,
-        tx_index,
-        contract,
-        function,
-        action,
-        output_index,
-        note_index,
-        commitment,
-        new_root,
-        payload_hash,
-        tag_kind,
-        tag_value,
-        created_at
-    )
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-    ON CONFLICT (tx_hash, output_index, tag_kind, tag_value) DO NOTHING;
     """
 
 
@@ -861,56 +753,6 @@ def select_events_for_tx():
     """
 
 
-def select_shielded_output_tags():
-    return """
-    SELECT
-        id,
-        block_height,
-        tx_hash,
-        tx_index,
-        contract,
-        function,
-        action,
-        output_index,
-        note_index,
-        commitment,
-        new_root,
-        payload_hash,
-        tag_kind,
-        tag_value,
-        created_at
-    FROM shielded_output_tags
-    WHERE tag_kind = $1 AND tag_value = $2
-    ORDER BY block_height DESC, tx_index DESC, output_index DESC
-    LIMIT $3 OFFSET $4;
-    """
-
-
-def select_shielded_output_tags_after_id():
-    return """
-    SELECT
-        id,
-        block_height,
-        tx_hash,
-        tx_index,
-        contract,
-        function,
-        action,
-        output_index,
-        note_index,
-        commitment,
-        new_root,
-        payload_hash,
-        tag_kind,
-        tag_value,
-        created_at
-    FROM shielded_output_tags
-    WHERE tag_kind = $1 AND tag_value = $2 AND id > $3
-    ORDER BY id ASC
-    LIMIT $4;
-    """
-
-
 def select_events_by_event_after_id():
     return """
     SELECT
@@ -930,69 +772,6 @@ def select_events_by_event_after_id():
     WHERE event = $1 AND id > $2
     ORDER BY id ASC
     LIMIT $3;
-    """
-
-
-def select_shielded_wallet_history():
-    return """
-    SELECT
-        so.id AS output_id,
-        NULL::BIGINT AS event_id,
-        so.tx_hash,
-        so.block_height,
-        so.tx_index,
-        so.contract,
-        so.function,
-        so.action,
-        so.output_index,
-        so.note_index,
-        so.commitment,
-        so.new_root,
-        CASE WHEN sot.tx_hash IS NULL THEN NULL ELSE so.payload_hash END AS payload_hash,
-        sot.tag_kind,
-        sot.tag_value,
-        CASE
-            WHEN sot.tx_hash IS NOT NULL
-             AND jsonb_typeof(t.payload -> 'kwargs' -> 'output_payloads') = 'array'
-                THEN (t.payload -> 'kwargs' -> 'output_payloads') ->> so.output_index
-            ELSE NULL
-        END AS output_payload,
-        so.created_at
-    FROM shielded_outputs AS so
-    JOIN transactions AS t
-        ON t.hash = so.tx_hash
-    LEFT JOIN shielded_output_tags AS sot
-        ON sot.tx_hash = so.tx_hash
-       AND sot.output_index = so.output_index
-       AND sot.tag_kind = $1
-       AND sot.tag_value = $2
-    WHERE so.note_index IS NOT NULL
-      AND so.note_index >= $3
-    ORDER BY so.note_index ASC, so.id ASC
-    LIMIT $4;
-    """
-
-
-def select_transactions_payloads_for_hashes():
-    return """
-    SELECT hash, payload
-    FROM transactions
-    WHERE hash = ANY($1::TEXT[]);
-    """
-
-
-def select_shielded_output_tags_for_transactions():
-    return """
-    SELECT
-        tx_hash,
-        output_index,
-        payload_hash,
-        tag_kind,
-        tag_value
-    FROM shielded_output_tags
-    WHERE tag_kind = $1
-      AND tag_value = $2
-      AND tx_hash = ANY($3::TEXT[]);
     """
 
 

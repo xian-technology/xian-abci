@@ -205,9 +205,7 @@ class BdsQueryTests(unittest.IsolatedAsyncioTestCase):
             ]
         )
 
-        result = await bds.get_token_balances(
-            "alice", limit=25, offset=10, include_zero=True
-        )
+        result = await bds.get_token_balances("alice", limit=25, offset=10, include_zero=True)
 
         self.assertEqual(
             bds.db.fetch_calls,
@@ -274,32 +272,6 @@ class BdsQueryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["current_value"], "12")
         self.assertEqual(result["previous_value"], "10")
 
-    async def test_get_shielded_output_tags_returns_index_rows(self):
-        bds = BDS(BdsConfig())
-        bds.db = _FakeDb(
-            [
-                {
-                    "id": 1,
-                    "tag_kind": "sync_hint",
-                    "tag_value": "0x1234",
-                    "commitment": "0x" + "11" * 32,
-                    "block_height": 12,
-                }
-            ]
-        )
-
-        result = await bds.get_shielded_output_tags(
-            "0x1234", kind="sync_hint", limit=25, offset=10
-        )
-
-        self.assertEqual(
-            bds.db.fetch_calls,
-            [(sql.select_shielded_output_tags(), ["sync_hint", "0x1234", 25, 10])],
-        )
-        self.assertEqual(result[0]["tag_value"], "0x1234")
-        self.assertEqual(result[0]["tag_kind"], "sync_hint")
-        self.assertEqual(result[0]["block_height"], 12)
-
     async def test_get_dex_candles_returns_server_side_ohlcv_buckets(self):
         start = datetime(2026, 1, 1, tzinfo=UTC)
         end = datetime(2026, 1, 2, tzinfo=UTC)
@@ -363,76 +335,6 @@ class BdsQueryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["indexed_height"], 12)
         self.assertEqual(result["next_before"], start)
         self.assertEqual(result["items"][0]["open"], Decimal("1.0"))
-
-    async def test_get_shielded_wallet_history_returns_commitments_with_optional_payloads(self):
-        class _ShieldedHistoryDb:
-            def __init__(self):
-                self.fetch_calls: list[tuple[str, list[object]]] = []
-
-            async def fetch(self, query: str, args: list[object]):
-                self.fetch_calls.append((query, args))
-                if query == sql.select_shielded_wallet_history():
-                    return [
-                        {
-                            "output_id": 21,
-                            "event_id": None,
-                            "block_height": 12,
-                            "tx_hash": "TX-1",
-                            "tx_index": 0,
-                            "contract": "con_private",
-                            "function": "transfer_shielded",
-                            "action": "transfer",
-                            "output_index": 0,
-                            "note_index": 0,
-                            "commitment": "0xaaa",
-                            "new_root": "0xroot",
-                            "payload_hash": None,
-                            "tag_kind": None,
-                            "tag_value": None,
-                            "output_payload": None,
-                            "created_at": datetime(2026, 1, 1, tzinfo=UTC),
-                        },
-                        {
-                            "output_id": 22,
-                            "event_id": None,
-                            "block_height": 12,
-                            "tx_hash": "TX-1",
-                            "tx_index": 0,
-                            "contract": "con_private",
-                            "function": "transfer_shielded",
-                            "action": "transfer",
-                            "output_index": 1,
-                            "note_index": 1,
-                            "commitment": "0xbbb",
-                            "new_root": "0xroot",
-                            "payload_hash": "0xhash",
-                            "tag_kind": "sync_hint",
-                            "tag_value": "0x1234",
-                            "output_payload": "0x2222",
-                            "created_at": datetime(2026, 1, 1, tzinfo=UTC),
-                        }
-                    ]
-                return []
-
-        bds = BDS(BdsConfig())
-        bds.db = _ShieldedHistoryDb()
-
-        result = await bds.get_shielded_wallet_history(
-            "0x1234", limit=10, after_note_index=0
-        )
-
-        self.assertEqual(
-            bds.db.fetch_calls,
-            [(sql.select_shielded_wallet_history(), ["sync_hint", "0x1234", 0, 10])],
-        )
-        self.assertEqual(result[0]["note_index"], 0)
-        self.assertEqual(result[0]["commitment"], "0xaaa")
-        self.assertIsNone(result[0]["output_payload"])
-        self.assertEqual(result[1]["note_index"], 1)
-        self.assertEqual(result[1]["output_payload"], "0x2222")
-        self.assertEqual(result[1]["payload_hash"], "0xhash")
-        self.assertEqual(result[1]["function"], "transfer_shielded")
-        self.assertEqual(result[1]["action"], "transfer")
 
 
 if __name__ == "__main__":

@@ -157,10 +157,8 @@ Indexed state and token queries:
 - `/state_for_tx/<hash>`
 - `/state_for_block/<height-or-hash>`
 
-Shielded and state-patch queries:
+State-patch queries:
 
-- `/shielded_output_tags`
-- `/shielded_wallet_history`
 - `/state_patches`
 - `/state_patches_for_block/<height>`
 - `/state_patch/<hash>`

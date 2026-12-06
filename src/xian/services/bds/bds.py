@@ -31,7 +31,6 @@ from xian.services.bds.serializer import (
     canonical_json_value,
     utc_datetime,
 )
-from xian.services.bds.shielded import collect_shielded_outputs, extract_payload_tags
 from xian.utils.state_patches import StatePatchManager
 
 GENESIS_BLOCK_HASH = "GENESIS"
@@ -594,8 +593,6 @@ class BDS:
             sql.create_state(),
             sql.create_events(),
             sql.create_rewards(),
-            sql.create_shielded_outputs(),
-            sql.create_shielded_output_tags(),
             sql.create_contracts(),
             sql.create_state_patches(),
             market_sql.create_market_views(),
@@ -619,9 +616,7 @@ class BDS:
                         'rewards',
                         'contracts',
                         'state_patches',
-                        'addresses',
-                        'shielded_outputs',
-                        'shielded_output_tags'
+                        'addresses'
                       )
                 );
                 """
@@ -944,54 +939,6 @@ class BDS:
                 block_time,
             )
 
-        kwargs = payload.get("kwargs")
-        if isinstance(kwargs, dict):
-            for row in collect_shielded_outputs(
-                contract=str(payload.get("contract", "")),
-                function=str(payload.get("function", "")),
-                tx_hash=tx_hash,
-                block_height=int(block_meta["height"]),
-                tx_index=tx_index,
-                tx_result_events=tx_result.get("events", []),
-                kwargs=kwargs,
-            ):
-                await connection.execute(
-                    sql.insert_shielded_output(),
-                    row["block_height"],
-                    row["tx_hash"],
-                    row["tx_index"],
-                    row["contract"],
-                    row["function"],
-                    row["action"],
-                    row["output_index"],
-                    row["note_index"],
-                    row["commitment"],
-                    row["new_root"],
-                    row["payload_hash"],
-                    block_time,
-                )
-                output_payload = row.get("output_payload")
-                for payload_tag in extract_payload_tags(
-                    output_payload if isinstance(output_payload, str) else None
-                ):
-                    await connection.execute(
-                        sql.insert_shielded_output_tag(),
-                        row["block_height"],
-                        row["tx_hash"],
-                        row["tx_index"],
-                        row["contract"],
-                        row["function"],
-                        row["action"],
-                        row["output_index"],
-                        row["note_index"],
-                        row["commitment"],
-                        row["new_root"],
-                        row["payload_hash"],
-                        payload_tag["tag_kind"],
-                        payload_tag["tag_value"],
-                        block_time,
-                    )
-
         if tx_result["status"] == 0:
             for contract_name, record in self._collect_contract_records(
                 tx_result.get("state", [])
@@ -1215,44 +1162,6 @@ class BDS:
 
     async def get_events_for_tx(self, tx_hash: str):
         rows = await self.db.fetch(sql.select_events_for_tx(), [tx_hash])
-        return [dict(row) for row in rows]
-
-    async def get_shielded_output_tags(
-        self,
-        tag_value: str,
-        limit: int = 100,
-        offset: int = 0,
-        *,
-        kind: str = "sync_hint",
-        after_id: int | None = None,
-    ):
-        if after_id is not None:
-            rows = await self.db.fetch(
-                sql.select_shielded_output_tags_after_id(),
-                [kind, tag_value, after_id, limit],
-            )
-        else:
-            rows = await self.db.fetch(
-                sql.select_shielded_output_tags(),
-                [kind, tag_value, limit, offset],
-            )
-        return [dict(row) for row in rows]
-
-    async def get_shielded_wallet_history(
-        self,
-        tag_value: str,
-        limit: int = 100,
-        after_note_index: int = 0,
-        *,
-        kind: str = "sync_hint",
-    ):
-        if limit <= 0:
-            return []
-
-        rows = await self.db.fetch(
-            sql.select_shielded_wallet_history(),
-            [kind, tag_value, after_note_index, limit],
-        )
         return [dict(row) for row in rows]
 
     async def get_events(

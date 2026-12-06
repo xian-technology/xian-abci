@@ -193,50 +193,6 @@ TABLE_SPECS = (
         overriding_system_value=True,
     ),
     TableSpec(
-        name="shielded_outputs",
-        columns=(
-            "id",
-            "block_height",
-            "tx_hash",
-            "tx_index",
-            "contract",
-            "function",
-            "action",
-            "output_index",
-            "note_index",
-            "commitment",
-            "new_root",
-            "payload_hash",
-            "created_at",
-        ),
-        order_by="id ASC",
-        datetime_columns=frozenset({"created_at"}),
-        overriding_system_value=True,
-    ),
-    TableSpec(
-        name="shielded_output_tags",
-        columns=(
-            "id",
-            "block_height",
-            "tx_hash",
-            "tx_index",
-            "contract",
-            "function",
-            "action",
-            "output_index",
-            "note_index",
-            "commitment",
-            "new_root",
-            "payload_hash",
-            "tag_kind",
-            "tag_value",
-            "created_at",
-        ),
-        order_by="id ASC",
-        datetime_columns=frozenset({"created_at"}),
-        overriding_system_value=True,
-    ),
-    TableSpec(
         name="contracts",
         columns=(
             "name",
@@ -512,24 +468,6 @@ async def import_bds_snapshot(
                     SELECT setval(
                         pg_get_serial_sequence('rewards', 'id'),
                         COALESCE((SELECT MAX(id) FROM rewards), 1),
-                        true
-                    );
-                    """
-                )
-                await connection.execute(
-                    """
-                    SELECT setval(
-                        pg_get_serial_sequence('shielded_outputs', 'id'),
-                        COALESCE((SELECT MAX(id) FROM shielded_outputs), 1),
-                        true
-                    );
-                    """
-                )
-                await connection.execute(
-                    """
-                    SELECT setval(
-                        pg_get_serial_sequence('shielded_output_tags', 'id'),
-                        COALESCE((SELECT MAX(id) FROM shielded_output_tags), 1),
                         true
                     );
                     """

@@ -138,6 +138,7 @@ UV_CACHE_DIR=/tmp/uv-cache uv run pytest
 UV_CACHE_DIR=/tmp/uv-cache uv run pytest tests/unit/test_node_setup.py
 ```
 
+Use a fresh BDS database or a snapshot matching the runtime schema.
 CI provisions PostgreSQL 18.7 for the BDS-backed paths. To mirror that locally, expose
 Postgres at `postgres://postgres:1234@localhost:5432/xian`.
 CI also runs admission and block replay against a fresh, non-editable install
