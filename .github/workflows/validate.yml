@@ -115,6 +115,10 @@ jobs:
       - name: Install system dependencies
         run: sudo apt-get update && sudo apt-get install -y pkg-config build-essential
 
+      - name: Audit locked Python dependencies
+        working-directory: xian-abci
+        run: uvx --from uv==0.13.10 uv audit --frozen
+
       - name: Check the locked install without editable packages
         working-directory: xian-abci
         env:
