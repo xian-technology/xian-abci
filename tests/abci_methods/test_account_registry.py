@@ -496,6 +496,9 @@ def transfer(to: str, amount: int):
             canonical_json_text(spend["payload"]).encode(),
             bytes.fromhex(spend["metadata"]["auth"]["signature"]),
         )
+        # 1,000 chi at 20 chi/XIAN leaves zero spendable after fee reservation.
+        self.driver.set(f"currency.balances:{self.sender}", 50)
+        self.driver.commit()
         self.assertEqual((await self.app.check_tx(raw)).code, 0)
         with patch(
             "xian_vm_core.decode_account_candidate", side_effect=AssertionError("redundant decode")

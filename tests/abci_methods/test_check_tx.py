@@ -131,11 +131,11 @@ class TestCheckTx(unittest.IsolatedAsyncioTestCase):
             accepted = await self.app.check_tx(VALID_TX_BYTES)
             self.assertEqual(accepted.code, self.constants.OkCode, accepted.log)
 
-            driver.set(balance_key, 5)
+            driver.set(balance_key, 4)
             driver.commit()
             too_expensive = await self.app.check_tx(VALID_TX_BYTES, recheck=True)
             self.assertEqual(too_expensive.code, self.constants.ErrorCode)
-            self.assertIn("plus the chi_supplied fee reservation", too_expensive.log)
+            self.assertIn("cannot cover the chi_supplied fee reservation", too_expensive.log)
 
             driver.set("chi_cost.S:value", 25)
             driver.commit()
@@ -340,33 +340,24 @@ class TestCheckTx(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(response.check_tx.code, self.constants.OkCode)
 
-    async def test_check_tx_transfer_must_fit_beside_the_fee_reservation(self):
-        # Execution first reserves chi_supplied / chi rate (100 / 20 = 5) from
-        # the balance, then the transfer spends what is left.
-        balance, reservation = 100_000, 5
-        cases = (
-            ("transfer", balance + 1, False),
-            ("transfer", balance - reservation + 1, False),
-            ("transfer", balance - reservation, True),
-            # Other currency functions do not spend the amount from the balance.
-            ("approve", balance + 1, True),
-        )
-        for function, amount, accepted in cases:
-            with self.subTest(function=function, amount=amount):
-                response = await self.process_request(
-                    self.make_request(
-                        make_signed_tx_bytes(nonce=VALID_NONCE, amount=amount, function=function)
-                    )
-                )
-                if accepted:
-                    self.assertEqual(response.check_tx.code, self.constants.OkCode)
-                    continue
-                self.assertEqual(response.check_tx.code, self.constants.ErrorCode)
-                self.assertIn(
-                    "currency.transfer amount plus the chi_supplied fee reservation "
-                    "exceeds the sender's balance",
-                    response.check_tx.log,
-                )
+    async def test_check_tx_requires_fee_but_leaves_transfer_amount_to_execution(self):
+        driver = self.app.client.raw_driver
+        cache = self.app.transaction_admission_cache
+        raw = make_signed_tx_bytes(nonce=VALID_NONCE, amount=50)
+        for balance, expected in ((4, self.constants.ErrorCode), (5, self.constants.OkCode)):
+            driver.set(f"currency.balances:{SENDER}", balance)
+            driver.commit()
+            for native_cache in (None, cache):
+                for recheck in (False, True):
+                    with (
+                        self.subTest(
+                            balance=balance, native=native_cache is not None, recheck=recheck
+                        ),
+                        patch.object(self.app, "transaction_admission_cache", native_cache),
+                    ):
+                        admitted = await self.app.check_tx(raw, recheck=recheck)
+                        self.assertEqual(admitted.code, expected, admitted.log)
+                        self.assertEqual(self.app.nonce_storage.get_nonce(SENDER), VALID_NONCE - 1)
 
     async def test_check_tx_free_metered_accepts_zero_balance_sender(self):
         self.app.tx_fee_policy = TxFeePolicy.free_metered(

@@ -159,9 +159,6 @@ _SAFE_REASONS = {
     "Transaction sender's balance cannot cover the chi_supplied fee reservation": (
         "insufficient_chi"
     ),
-    "currency.transfer amount plus the chi_supplied fee reservation exceeds the sender's balance": (
-        "transfer_exceeds_balance"
-    ),
     "Transaction has unexpected or missing keys": "invalid_transaction_keys",
     "Transaction has wrongly formatted dictionary": "invalid_transaction_shape",
     "Metadata is missing": "missing_metadata",
