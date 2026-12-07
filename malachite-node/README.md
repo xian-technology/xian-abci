@@ -93,7 +93,8 @@ exclusive native writer disconnects.
 Public application reads use separate bounded sessions so they can close or
 wait on an indexer independently of consensus. The RPC only returns
 application checkpoints that have been published by the Rust node. A read that
-lands in the publication window receives a retryable RPC error.
+lands in the publication window waits up to 500 ms for Rust to publish that
+checkpoint, then returns a retryable RPC error if it remains unpublished.
 
 Transaction relay sends pending transactions to configured TCP peers,
 deduplicates received bytes, and rechecks the bounded queue against
