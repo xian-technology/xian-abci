@@ -386,6 +386,7 @@ async def run_bds_reindex(
     reset: bool = False,
 ) -> ReindexPlan:
     cometbft_genesis = load_genesis_data(constants)
+    chain_id = cometbft_genesis.get("chain_id")
     bds_config = resolve_bds_config(constants)
     bds = BDS(config=bds_config)
     source_rpc_url = resolve_rpc_url(constants, rpc_url)
@@ -398,36 +399,34 @@ async def run_bds_reindex(
         validate_genesis_execution_policy(cometbft_genesis)
         await _validate_source_policies(block_source, trusted_block_source)
         await bds.initialize_storage(cometbft_genesis, reset=reset)
-        state_patch_manager = StatePatchManager(
-            Driver(vm_profile=VM_EXECUTION_MODE, storage_home=constants.STORAGE_HOME)
-        )
-        patch_dir_path = resolve_state_patch_dir(constants)
-        state_patch_manager.load_patches(str(patch_dir_path))
-        reindexer = BdsReindexer(
-            bds=bds,
-            block_source=block_source,
-            state_patch_manager=state_patch_manager,
-            trusted_block_source=trusted_block_source,
-            chain_id=cometbft_genesis.get("chain_id"),
-        )
-        plan = await reindexer.build_plan(
-            start_height=start_height,
-            end_height=end_height,
-        )
-        if plan.total_blocks == 0:
-            logger.info(
-                "BDS reindex is already caught up at height {}",
-                plan.indexed_height,
+        with Driver(vm_profile=VM_EXECUTION_MODE, storage_home=constants.STORAGE_HOME) as driver:
+            state_patch_manager = StatePatchManager(driver, chain_id=chain_id)
+            state_patch_manager.load_patches(resolve_state_patch_dir(constants))
+            reindexer = BdsReindexer(
+                bds=bds,
+                block_source=block_source,
+                state_patch_manager=state_patch_manager,
+                trusted_block_source=trusted_block_source,
+                chain_id=chain_id,
             )
+            plan = await reindexer.build_plan(
+                start_height=start_height,
+                end_height=end_height,
+            )
+            if plan.total_blocks == 0:
+                logger.info(
+                    "BDS reindex is already caught up at height {}",
+                    plan.indexed_height,
+                )
+                return plan
+            logger.info(
+                "Starting BDS reindex from block {} to {} via {}",
+                plan.start_height,
+                plan.end_height,
+                source_rpc_url,
+            )
+            await reindexer.reindex_range(plan)
             return plan
-        logger.info(
-            "Starting BDS reindex from block {} to {} via {}",
-            plan.start_height,
-            plan.end_height,
-            block_source.rpc_url,
-        )
-        await reindexer.reindex_range(plan)
-        return plan
     finally:
         await block_source.close()
         if trusted_block_source is not None:

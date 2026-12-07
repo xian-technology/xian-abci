@@ -2,10 +2,15 @@ import base64
 import json
 import unittest
 from decimal import Decimal
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import mock
 
+from contracting.storage.driver import Driver
+
 from xian.execution_policy import current_execution_policy
+from xian.services.bds.bds import BDS
 from xian.services.bds.payloads import BdsBlockPayload
 from xian.services.bds.reindex import (
     BdsReindexer,
@@ -16,6 +21,7 @@ from xian.services.bds.reindex import (
     run_bds_reindex,
 )
 from xian.utils.encoding import canonical_json_text, encode_transaction_bytes
+from xian.utils.state_patches import StatePatchManager
 
 
 class _FakeBlockSource:
@@ -184,7 +190,9 @@ class BdsReindexerTests(unittest.IsolatedAsyncioTestCase):
         source.blocks[4] = {"block": {"header": {"height": "4", "chain_id": "other"}}}
         source.block_results_map[4] = {"height": "3"}
         reader = BdsReindexer(
-            bds=_FakeBds(), block_source=source, state_patch_manager=_FakeStatePatchManager(),
+            bds=_FakeBds(),
+            block_source=source,
+            state_patch_manager=_FakeStatePatchManager(),
             chain_id="local",
         )
         with self.assertRaisesRegex(ValueError, "wrong height"):
@@ -481,6 +489,81 @@ class CometBftRpcClientTests(unittest.IsolatedAsyncioTestCase):
 class RunBdsReindexTests(unittest.IsolatedAsyncioTestCase):
     def _constants(self):
         return SimpleNamespace(STORAGE_HOME="/tmp/xian-test-storage")
+
+    async def test_reindexes_an_applied_chain_bound_state_patch(self):
+        chain_id = "test-chain"
+        height = 12
+        patch_id = "test-patch"
+        change = {"key": "test_contract.value", "value": "patched", "comment": ""}
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        patch_file = directory / "patch.json"
+        patch_file.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "patch_id": patch_id,
+                    "chain_id": chain_id,
+                    "activation_height": height,
+                    "changes": [change],
+                }
+            ),
+            encoding="utf-8",
+        )
+        constants = SimpleNamespace(STORAGE_HOME=directory / "storage")
+        with Driver(vm_profile="xian_vm_v2", storage_home=constants.STORAGE_HOME) as driver:
+            manager = StatePatchManager(driver, chain_id=chain_id)
+            manager.load_patches(patch_file)
+            driver.set_var("governance", "scheduled_patches", [height, patch_id], True)
+            for field, value in {
+                "status": "approved",
+                "proposal_id": 7,
+                "bundle_hash": manager.local_bundles[patch_id].bundle_hash,
+                "activation_height": height,
+            }.items():
+                driver.set_var("governance", "patches", [patch_id, field], value)
+            patch_hash, applied_patches = manager.apply_patches_for_block(height, 1)
+            driver.commit()
+
+        source = _FakeBlockSource(latest_height=height)
+        source.blocks[height] = {
+            "block_id": {"hash": "BLOCK-12"},
+            "block": {
+                "header": {
+                    "height": str(height),
+                    "chain_id": chain_id,
+                    "time": "2026-01-01T00:00:12Z",
+                },
+                "data": {"txs": []},
+            },
+        }
+        source.block_results_map[height] = {"txs_results": []}
+        genesis = {
+            "chain_id": chain_id,
+            "abci_genesis": {
+                "genesis": [{"key": "__execution_policy", "value": current_execution_policy()}]
+            },
+        }
+        bds = mock.AsyncMock(spec=BDS)
+        bds.first_height = 1
+        bds.get_status.return_value = {"indexed": {"indexed_height": height - 1}}
+        with (
+            mock.patch("xian.services.bds.reindex.load_genesis_data", return_value=genesis),
+            mock.patch("xian.services.bds.reindex.resolve_bds_config"),
+            mock.patch("xian.services.bds.reindex.BDS", return_value=bds),
+            mock.patch(
+                "xian.services.bds.reindex.resolve_state_patch_dir", return_value=patch_file
+            ),
+            mock.patch(
+                "xian.services.bds.reindex.resolve_rpc_url", return_value="http://localhost"
+            ),
+            mock.patch("xian.services.bds.reindex.CometBftRpcClient", return_value=source),
+        ):
+            await run_bds_reindex(constants=constants)
+
+        bds.persist_block.assert_awaited_once()
+        payload = bds.persist_block.await_args.args[0]
+        self.assertEqual(payload.state_patch_hash, patch_hash)
+        self.assertEqual(payload.state_patches, applied_patches)
 
     async def test_returns_early_when_caught_up(self):
         bds = mock.AsyncMock()
