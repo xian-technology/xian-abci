@@ -8,6 +8,14 @@ class Constants:
     COMETBFT_GENESIS = COMETBFT_HOME / Path("config/genesis.json")
     STORAGE_HOME = COMETBFT_HOME / Path("xian/")
 
+    def __init__(self, home: Path | None = None):
+        if home is not None:
+            self.COMETBFT_HOME = home
+            self.COMETBFT_CONFIG = home / "config/config.toml"
+            self.XIAN_CONFIG = home / "config/xian.toml"
+            self.COMETBFT_GENESIS = home / "config/genesis.json"
+            self.STORAGE_HOME = home / "xian"
+
     NONCE_FILENAME = "__n"
     PENDING_NONCE_FILENAME = "__pn"
 

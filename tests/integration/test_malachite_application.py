@@ -1,0 +1,256 @@
+import asyncio
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import pytest
+from abci_node import CHAIN_ID, local_genesis
+from google.protobuf.timestamp_pb2 import Timestamp
+
+from abci.utils import read_message, write_message
+from tendermint.abci.types_pb2 import (
+    Request,
+    RequestCommit,
+    RequestFinalizeBlock,
+    RequestInfo,
+    RequestInitChain,
+    RequestProcessProposal,
+    Response,
+    ResponseProcessProposal,
+)
+from tendermint.types.params_pb2 import ValidatorParams
+from xian.constants import Constants
+from xian.evidence_policy import validate_genesis_evidence_policy
+from xian.genesis_builder import write_genesis_block
+from xian.validator_keys import ValidatorSuite
+from xian.xian_abci import Xian
+
+
+def make_genesis(home):
+    genesis = local_genesis()
+    path = home / "config/genesis.json"
+    path.parent.mkdir(parents=True)
+    write_genesis_block(path, genesis)
+    return genesis
+
+
+def init_request(genesis):
+    time = Timestamp()
+    time.FromJsonString(genesis["genesis_time"])
+    policy = validate_genesis_evidence_policy(genesis)
+    params = policy.consensus_params(nanos=time.ToNanoseconds(), height=0)
+    params.validator.CopyFrom(ValidatorParams(pub_key_types=["ed25519"]))
+    req = RequestInitChain(chain_id=CHAIN_ID, time=time, initial_height=1, consensus_params=params)
+    suite = ValidatorSuite.ED25519
+    for member in genesis["validators"]:
+        req.validators.add(
+            pub_key=suite.proto_key(suite.decode_json(member["pub_key"])),
+            power=int(member["power"]),
+        )
+    return req
+
+
+def test_genesis_is_atomic_and_repeatable_across_application_restarts(tmp_path):
+    genesis = make_genesis(tmp_path)
+    constants = Constants(tmp_path)
+
+    async def run():
+        app = await Xian.create(constants, malachite=True)
+        try:
+            req = init_request(genesis)
+            assert (await app.info(RequestInfo())).last_block_app_hash == b""
+            first = await app.init_chain(req)
+            assert first.app_hash.hex() == genesis["abci_genesis"]["hash"]
+        finally:
+            await app.close()
+
+        app = await Xian.create(constants, malachite=True)
+        try:
+            info = await app.info(RequestInfo())
+            assert info.last_block_height == 0
+            assert info.last_block_app_hash == first.app_hash
+            assert await app.init_chain(req) == first
+        finally:
+            await app.close()
+
+    asyncio.run(run())
+
+
+def test_wrong_consensus_request_leaves_genesis_uninitialized(tmp_path):
+    genesis = make_genesis(tmp_path)
+
+    async def run():
+        app = await Xian.create(Constants(tmp_path), malachite=True)
+        try:
+            req = init_request(genesis)
+            req.chain_id = "different-chain"
+            with pytest.raises(ValueError, match="genesis chain ID"):
+                await app.init_chain(req)
+            req.chain_id = CHAIN_ID
+            req.initial_height = 2
+            with pytest.raises(ValueError, match="first height"):
+                await app.init_chain(req)
+            req.initial_height = 1
+            req.consensus_params.validator.pub_key_types[0] = "ml_dsa_65"
+            with pytest.raises(ValueError, match="must use Ed25519"):
+                await app.init_chain(req)
+            req.consensus_params.validator.pub_key_types[0] = "ed25519"
+            req.validators.add().CopyFrom(req.validators[0])
+            with pytest.raises(ValueError, match="duplicate Ed25519 consensus validators"):
+                await app.init_chain(req)
+            del req.validators[-1]
+            req.validators[0].power += 1
+            with pytest.raises(ValueError, match="consensus validators"):
+                await app.init_chain(req)
+            assert (await app.info(RequestInfo())).last_block_app_hash == b""
+            assert (await app.init_chain(init_request(genesis))).app_hash
+        finally:
+            await app.close()
+
+    asyncio.run(run())
+
+
+def test_genesis_commit_failure_can_be_retried(tmp_path, monkeypatch):
+    genesis = make_genesis(tmp_path)
+
+    def fail_commit():
+        raise OSError("simulated LMDB write failure")
+
+    async def run():
+        app = await Xian.create(Constants(tmp_path), malachite=True)
+        try:
+            request = init_request(genesis)
+            with monkeypatch.context() as patch:
+                patch.setattr(app.client.raw_driver, "commit", fail_commit)
+                with pytest.raises(OSError, match="simulated LMDB write failure"):
+                    await app.init_chain(request)
+            assert (await app.info(RequestInfo())).last_block_app_hash == b""
+            assert (await app.init_chain(request)).app_hash.hex() == genesis["abci_genesis"]["hash"]
+        finally:
+            await app.close()
+
+    asyncio.run(run())
+
+
+def test_application_restart_refuses_durable_root_mismatch(tmp_path):
+    genesis = make_genesis(tmp_path)
+    constants = Constants(tmp_path)
+
+    async def run():
+        app = await Xian.create(constants, malachite=True)
+        try:
+            await app.init_chain(init_request(genesis))
+            driver = app.client.raw_driver
+            driver.set("currency.balances:unexpected", 123)
+            driver.commit()
+        finally:
+            await app.close()
+        with pytest.raises(ValueError, match="root disagrees with the application marker"):
+            await Xian.create(constants, malachite=True)
+
+    asyncio.run(run())
+
+
+def test_stale_and_future_blocks_cannot_mutate_the_application(tmp_path):
+    genesis = make_genesis(tmp_path)
+
+    async def run():
+        app = await Xian.create(Constants(tmp_path), malachite=True)
+        try:
+            req = init_request(genesis)
+            await app.init_chain(req)
+            block = {"height": 2, "time": req.time, "hash": b"\x02" * 32}
+            proposal = await app.process_proposal(RequestProcessProposal(**block))
+            assert proposal.status == ResponseProcessProposal.REJECT
+            with pytest.raises(ValueError, match="expected Malachite block height 1"):
+                await app.finalize_block(RequestFinalizeBlock(**block))
+            assert (await app.info(RequestInfo())).last_block_height == 0
+            block["height"] = 1
+            for bad_block in (
+                dict(block, hash=b""),
+                dict(block, time=None),
+                dict(block, time=Timestamp(seconds=req.time.seconds - 1)),
+                dict(block, time=Timestamp(nanos=-1)),
+            ):
+                proposal = await app.process_proposal(RequestProcessProposal(**bad_block))
+                assert proposal.status == ResponseProcessProposal.REJECT
+            await app.finalize_block(RequestFinalizeBlock(**block))
+            with pytest.raises(ValueError, match="awaiting Commit"):
+                await app.finalize_block(RequestFinalizeBlock(**block))
+            await app.commit()
+            with pytest.raises(ValueError, match="before the first block"):
+                await app.init_chain(req)
+            proposal = await app.process_proposal(RequestProcessProposal(**block))
+            assert proposal.status == ResponseProcessProposal.REJECT
+            with pytest.raises(ValueError, match="expected Malachite block height 2"):
+                await app.finalize_block(RequestFinalizeBlock(**block))
+        finally:
+            await app.close()
+
+    asyncio.run(run())
+
+
+async def start_application(home, socket_path):
+    child = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-m",
+        "xian.xian_abci",
+        "--malachite-home",
+        str(home),
+        "--socket",
+        str(socket_path),
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        async with asyncio.timeout(10):
+            while child.returncode is None:
+                try:
+                    reader, writer = await asyncio.open_unix_connection(socket_path)
+                    return child, reader, writer
+                except (FileNotFoundError, ConnectionRefusedError):
+                    await asyncio.sleep(0.02)
+    except TimeoutError:
+        child.kill()
+    _, stderr = await child.communicate()
+    pytest.fail(f"Application did not listen on its Unix socket:\n{stderr.decode()}")
+
+
+def test_unix_application_reports_committed_state_after_process_restart(tmp_path):
+    genesis = make_genesis(tmp_path)
+    init = init_request(genesis)
+
+    async def call(reader, writer, request, kind):
+        writer.write(write_message(request))
+        await writer.drain()
+        response = await asyncio.wait_for(read_message(reader, Response), timeout=10)
+        assert response.WhichOneof("value") == kind
+        return getattr(response, kind)
+
+    async def run(socket_path):
+        child, reader, writer = await start_application(tmp_path, socket_path)
+        try:
+            assert socket_path.stat().st_mode & 0o077 == 0
+            await call(reader, writer, Request(init_chain=init), "init_chain")
+            block = RequestFinalizeBlock(height=1, time=init.time, hash=b"\x01" * 32)
+            finalized = await call(reader, writer, Request(finalize_block=block), "finalize_block")
+            await call(reader, writer, Request(commit=RequestCommit()), "commit")
+        finally:
+            child.kill()
+            await child.communicate()
+            writer.close()
+            await writer.wait_closed()
+
+        child, reader, writer = await start_application(tmp_path, socket_path)
+        try:
+            info = await call(reader, writer, Request(info=RequestInfo()), "info")
+            assert info.last_block_height == 1
+            assert info.last_block_app_hash == finalized.app_hash
+        finally:
+            writer.close()
+            await writer.wait_closed()
+            await asyncio.wait_for(child.communicate(), timeout=10)
+            assert child.returncode == 0
+
+    with TemporaryDirectory(prefix="xian-abci-", dir="/tmp") as socket_dir:
+        asyncio.run(run(Path(socket_dir) / "abci.sock"))

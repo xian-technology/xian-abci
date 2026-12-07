@@ -22,6 +22,7 @@ from tendermint.abci.types_pb2 import (
 )
 from tendermint.types.validator_pb2 import BlockIDFlag
 from xian.config_paths import resolve_contracts_dir
+from xian.utils.block import stage_latest_block
 from xian.xian_abci import Xian
 
 NODES = ["11" * 32, "22" * 32, "33" * 32, "44" * 32]
@@ -82,7 +83,7 @@ class ValidatorLivenessTests(unittest.IsolatedAsyncioTestCase):
                 height=height,
                 time=timestamp,
                 txs=[],
-                hash=f"block-{height}".encode("utf-8"),
+                hash=hashlib.sha256(f"block-{height}".encode("utf-8")).digest(),
                 decided_last_commit=CommitInfo(round=0, votes=votes),
             )
         )
@@ -155,3 +156,16 @@ class ValidatorLivenessTests(unittest.IsolatedAsyncioTestCase):
         await self.finalize_block(1, votes)
 
         self.assertEqual([self.missed(key) for key in NODES], [0, 0, 0, 0])
+
+    async def test_malachite_quorum_omissions_do_not_jail_a_validator(self):
+        self.app.malachite = True
+        root = self.app.state_root_cache.rebuild_from_driver(self.driver)
+        stage_latest_block(self.driver, block_hash=root, height=0, nanos=0)
+        self.driver.commit()
+
+        for height in (1, 2, 3):
+            await self.finalize_block(height, self.commit(absent=[NODES[0]]))
+
+        self.assertEqual(self.missed(NODES[0]), 0)
+        self.assertIn(NODES[0], self.driver.get("validators.active_validators"))
+        self.assertFalse(self.driver.get(f"validators.jailed:{NODES[0]}"))

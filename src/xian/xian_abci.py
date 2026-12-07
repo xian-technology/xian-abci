@@ -2,11 +2,14 @@
 import asyncio
 import gc
 import importlib
+import os
 import signal
 import sys
 import time
+from argparse import ArgumentParser
 from collections import Counter, OrderedDict
 from dataclasses import replace
+from pathlib import Path
 
 
 def _refuse_optimized_python() -> None:
@@ -53,7 +56,9 @@ from tendermint.abci.types_pb2 import (
     ResponseListSnapshots,
     ResponseLoadSnapshotChunk,
     ResponseOfferSnapshot,
+    ResponseProcessProposal,
 )
+from xian import malachite_application
 from xian.account_registry import validate_persisted_account_policy
 from xian.app_logging import (
     build_log_fields,
@@ -160,20 +165,28 @@ def load_module(module_path, original_module_path):
 
 
 class Xian:
-    def __init__(self, constants=Constants()):
+    def __init__(self, constants=Constants(), *, malachite: bool = False):
         self.constants = constants
+        self.malachite = malachite
         validate_snapshot_restore_complete(constants.COMETBFT_HOME)
         try:
-            self.cometbft_config = load_tendermint_config(constants)
-            self.xian_config = load_xian_config(constants)
+            self.cometbft_config = {} if malachite else load_tendermint_config(constants)
+            self.xian_config = (
+                {}
+                if malachite and not constants.XIAN_CONFIG.exists()
+                else load_xian_config(constants)
+            )
             self.genesis = load_genesis_data(constants)
         except Exception as e:
             logger.bind(**error_fields(e)).error("Failed to load node configuration or genesis")
-            raise SystemExit()
+            raise SystemExit(1) from e
 
         xian_config = self.xian_config
-        validate_comet_state_sync_disabled(self.cometbft_config)
-        validate_comet_mempool_mode(self.cometbft_config)
+        if malachite:
+            malachite_application.validate_genesis(self.genesis)
+        else:
+            validate_comet_state_sync_disabled(self.cometbft_config)
+            validate_comet_mempool_mode(self.cometbft_config)
         self.bds_config = validate_node_config(xian_config)
         genesis_accounts = validate_genesis_execution_policy(self.genesis)
         self.strict_accounts = genesis_accounts is not None and genesis_accounts.version == 2
@@ -197,7 +210,7 @@ class Xian:
             self.client.close()
             raise
         self._validate_client_evidence_policy()
-        reconcile_latest_block(
+        latest = reconcile_latest_block(
             self.client.raw_driver,
             constants.STORAGE_HOME,
         )
@@ -215,6 +228,14 @@ class Xian:
         )
         _require_runtime_feature_support(self.runtime_features)
         self.state_root_cache = StateRootCache.from_driver(self.client.raw_driver)
+        if malachite:
+            try:
+                malachite_application.validate_committed_state(
+                    latest, self.state_root_cache.root_hash, self.genesis
+                )
+            except ValueError:
+                self.client.close()
+                raise
         self.chain_id = self.genesis.get("chain_id", None)
         if self.chain_id is None:
             raise ValueError("No value set for 'chain_id' in genesis block")
@@ -375,8 +396,8 @@ class Xian:
         )
 
     @classmethod
-    async def create(cls, constants=Constants()):
-        self = cls(constants=constants)
+    async def create(cls, constants=Constants(), *, malachite: bool = False):
+        self = cls(constants=constants, malachite=malachite)
         if self.bds_enabled:
             self.bds = BDS(self.bds_config)
         return self
@@ -475,8 +496,8 @@ class Xian:
 
     async def init_chain(self, req):
         """Called once upon genesis."""
-        resp = await init_chain.init_chain(self, req)
-        return resp
+        async with self._state_transition_lock:
+            return await init_chain.init_chain(self, req)
 
     async def check_tx(self, raw_tx, *, recheck=False):
         """
@@ -500,7 +521,16 @@ class Xian:
         Contains the fields of the newly decided block.
         This method is equivalent to the call sequence BeginBlock, [DeliverTx], and EndBlock in the previous version of ABCI.
         """
-        await self._state_transition_lock.acquire()
+        async with self._state_transition_lock:
+            if self.malachite:
+                error = malachite_application.block_request_error(self.client.raw_driver, req)
+                if error is not None:
+                    raise ValueError(error)
+                if self._pending_commit_driver_state is not None:
+                    raise ValueError("Malachite block is already finalized and awaiting Commit")
+            return await self._finalize_block(req)
+
+    async def _finalize_block(self, req):
         self.profiler.start_block(req.height, len(req.txs))
         try:
             with self.profiler.scope("finalize_block", block_scoped=True):
@@ -516,8 +546,6 @@ class Xian:
             self.state_root_cache.rollback()
             self.profiler.end_block(error=f"{type(exc).__name__}: {exc}")
             raise
-        finally:
-            self._release_state_transition_lock()
 
     async def commit(self):
         """
@@ -537,6 +565,10 @@ class Xian:
         Contains all information on the proposed block needed to fully execute it.
         """
         async with self._state_transition_lock:
+            if self.malachite and malachite_application.block_request_error(
+                self.client.raw_driver, req
+            ):
+                return ResponseProcessProposal(status=ResponseProcessProposal.REJECT)
             with self.profiler.scope("process_proposal"):
                 res = await process_proposal.process_proposal(self, req)
         return res
@@ -583,21 +615,42 @@ class Xian:
         self.client.close()
 
 
-def main():
+def _arguments(argv: list[str] | None):
+    parser = ArgumentParser(description="Run the Xian application server.")
+    parser.add_argument(
+        "--malachite-home", type=Path, help="Home directory for a fresh Malachite node"
+    )
+    parser.add_argument("--socket", help="Private Unix socket for the Malachite node")
+    args = parser.parse_args(argv)
+    if (args.malachite_home is None) != (args.socket is None):
+        parser.error("--malachite-home and --socket must be used together")
+    return args
+
+
+def main(argv: list[str] | None = None):
     _refuse_optimized_python()
-    constants = Constants()
+    args = _arguments(argv)
+    malachite = args.malachite_home is not None
+    if malachite:
+        os.umask(0o077)
+    constants = Constants(args.malachite_home)
     configure_logging(constants)
 
     # Register signal handlers
     signal.signal(signal.SIGTERM, signal_handler)
     signal.signal(signal.SIGINT, signal_handler)
 
-    app = asyncio.run(Xian.create(constants=constants))
+    app = asyncio.run(Xian.create(constants=constants, malachite=malachite))
+    socket_path = (
+        args.socket
+        if malachite
+        else resolve_abci_socket_path(
+            str(app.cometbft_config.get("proxy_app", DEFAULT_ABCI_PROXY_APP))
+        )
+    )
     ABCIServer(
         app=app,
-        socket_path=resolve_abci_socket_path(
-            str(app.cometbft_config.get("proxy_app", DEFAULT_ABCI_PROXY_APP))
-        ),
+        socket_path=socket_path,
     ).run()
 
 

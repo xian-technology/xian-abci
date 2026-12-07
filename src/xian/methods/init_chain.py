@@ -6,6 +6,7 @@ from xian.evidence_policy import (
     validate_init_evidence_request,
 )
 from xian.execution_policy import validate_genesis_execution_policy
+from xian.malachite_application import initialize as initialize_malachite_genesis
 from xian.utils.block import set_latest_block, store_genesis_block
 from xian.validator_keys import validate_init_validator_request
 
@@ -18,6 +19,24 @@ async def init_chain(self, req) -> ResponseInitChain:
     genesis_nanos = comet_time_nanos(self.genesis["genesis_time"])
     genesis_height = evidence_checkpoint_height(abci_genesis_state)
     validate_init_evidence_request(req, evidence_policy, nanos=genesis_nanos, height=genesis_height)
+    if self.malachite:
+        state_root, validators = initialize_malachite_genesis(self, req, nanos=genesis_nanos)
+    else:
+        state_root = await _initialize_legacy_genesis(
+            self, abci_genesis_state, genesis_height, genesis_nanos
+        )
+        validators = self.validator_handler.genesis_validators()
+
+    return ResponseInitChain(
+        consensus_params=evidence_policy.consensus_params(
+            nanos=genesis_nanos, height=genesis_height
+        ),
+        app_hash=state_root,
+        validators=validators,
+    )
+
+
+async def _initialize_legacy_genesis(self, abci_genesis_state, genesis_height, genesis_nanos):
     # ContractingClient may initialize local helper state before genesis. The
     # consensus state root must be derived only from the declared genesis state.
     self.client.raw_driver.flush_full()
@@ -38,10 +57,4 @@ async def init_chain(self, req) -> ResponseInitChain:
         storage_home=self.client.raw_driver.storage_home,
     )
 
-    return ResponseInitChain(
-        consensus_params=evidence_policy.consensus_params(
-            nanos=genesis_nanos, height=genesis_height
-        ),
-        app_hash=state_root,
-        validators=self.validator_handler.genesis_validators(),
-    )
+    return state_root

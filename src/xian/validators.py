@@ -95,12 +95,14 @@ class ValidatorHandler:
         raw = self.suite.member_key(member, read)
         return ValidatorUpdate(pub_key=self.suite.proto_key(raw), power=power)
 
-    def genesis_validators(self) -> list[ValidatorUpdate]:
+    def genesis_validators(self, *, committed: bool = True) -> list[ValidatorUpdate]:
         """Return the set the application will use as the baseline for updates."""
-        validators = self.get_validators_from_state(committed=True) or {}
+        validators = self.get_validators_from_state(committed=committed) or {}
         if not validators and self.suite is ValidatorSuite.ML_DSA_65:
             raise ValueError("empty ML-DSA genesis validator set")
-        return [self.update(member, power, committed=True) for member, power in validators.items()]
+        return [
+            self.update(member, power, committed=committed) for member, power in validators.items()
+        ]
 
     def build_validator_updates(self, height) -> list[ValidatorUpdate]:
         validators_state = self.get_validators_from_state() or {}
