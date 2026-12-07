@@ -567,9 +567,9 @@ mod tests {
         let mut store = Store::open(source.path()).unwrap();
         let mut state = genesis();
         store.init(&state).unwrap();
-        let signer = Some(Address([1; 20]));
+        let signer = Address([1; 20]);
         let wal = source.path().join("consensus.wal");
-        store.bind_identity(b"old-peer", signer, &wal).unwrap();
+        store.bind_identity(b"old-peer", Some(signer), &wal).unwrap();
         assert!(store.require_replica_identity(b"old-peer").is_err());
         store.mark_started().unwrap();
         store.save_synced(5, BlockId([41; 32]), b"scratch").unwrap();
@@ -583,7 +583,7 @@ mod tests {
             decision.value = crate::consensus::BlockValue {
                 height,
                 time_nanos: decision.time_nanos,
-                proposer: signer.unwrap(),
+                proposer: signer,
                 previous_app_hash: state.app_hash.clone(),
                 txs: vec![raw.clone()],
                 previous_commit: None,
