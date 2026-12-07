@@ -199,6 +199,7 @@ tr.clickable{cursor:pointer}
 .validator-metric-value{font-size:.95rem;font-family:var(--mono);word-break:break-all}
 .validator-list{display:flex;flex-direction:column;min-height:0;border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}
 .validator-list-header,.validator-row{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,0.7fr) minmax(0,0.9fr);gap:12px;align-items:center}
+.validator-list[data-priority="false"] :is(.validator-list-header,.validator-row){grid-template-columns:minmax(0,1.6fr) minmax(0,0.7fr)}
 .validator-list-header{padding:10px 16px;font-size:.75rem;text-transform:uppercase;letter-spacing:.5px;color:var(--text3);border-bottom:1px solid var(--border);font-weight:600;flex:0 0 auto}
 .validator-list-body{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;overflow:auto}
 .validator-row{padding:0 16px;min-height:44px;flex:0 0 auto;border-bottom:1px solid var(--border);font-size:.78rem;font-family:var(--mono)}
@@ -415,6 +416,7 @@ const EVENTS_PER_PAGE = 50;
 const GENESIS_TX_HASH = "GENESIS";
 let ws = null;
 let wsConnected = false;
+let upstreamConnected = false;
 let wsReconnectDelay = 1000;
 const WS_MAX_DELAY = 30000;
 let latestStatusSnapshot = null;
@@ -819,7 +821,7 @@ function peerRpcUrl(peer){
   const activeRpc = normalizeRpcUrl(selectedRpc || defaultRpcUrl);
   const nodeMatch = /^node-(\d+)$/.exec(currentMoniker);
   const peerMatch = /^node-(\d+)$/.exec(peerMoniker);
-  if(activeRpc && nodeMatch && peerMatch){
+  if(activeRpc && nodeMatch && peerMatch && !usesMalachite(currentNode)){
     try{
       const activeUrl = new URL(activeRpc);
       if(["127.0.0.1","localhost","::1"].includes(stripHostBrackets(activeUrl.hostname))){
@@ -1088,12 +1090,22 @@ function breadcrumb(items){
   return html + '</div>';
 }
 
+function usesMalachite(nodeInfo){
+  return String(nodeInfo.version || "").startsWith("xian-malachite/");
+}
+
+function consensusVersion(nodeInfo){
+  const version = String(nodeInfo.version || "");
+  if(!version) return "\u2014";
+  return usesMalachite(nodeInfo) ? "Malachite " + version.slice("xian-malachite/".length) : "CometBFT " + version;
+}
+
 function nodeInfoHtml(nodeInfo, syncInfo){
   return ''+
-    '<div class="data-row"><span class="data-key">Node ID</span><span class="data-val">'+copyableHashValue(nodeInfo.id,{left:8,right:8})+'</span></div>'+
+    '<div class="data-row"><span class="data-key">Node ID</span><span class="data-val">'+copyableValue(nodeInfo.id||"\u2014",{left:8,right:8})+'</span></div>'+
     '<div class="data-row"><span class="data-key">Network</span><span class="data-val">'+copyableValue(nodeInfo.network||"\u2014",{left:18,right:12})+'</span></div>'+
     '<div class="data-row"><span class="data-key">Moniker</span><span class="data-val">'+copyableValue(nodeInfo.moniker||"\u2014",{left:18,right:12})+'</span></div>'+
-    '<div class="data-row"><span class="data-key">CometBFT</span><span class="data-val">'+copyableValue(nodeInfo.version||"\u2014",{left:10,right:8})+'</span></div>'+
+    '<div class="data-row"><span class="data-key">Consensus Engine</span><span class="data-val">'+copyableValue(consensusVersion(nodeInfo),{left:10,right:8})+'</span></div>'+
     '<div class="data-row"><span class="data-key">Latest Block</span><span class="data-val">'+copyableValue(syncInfo.latest_block_height||"\u2014",{left:12,right:8})+'</span></div>'+
     '<div class="data-row"><span class="data-key">Latest Hash</span><span class="data-val">'+copyableHashValue(syncInfo.latest_block_hash,{left:8,right:8})+'</span></div>'+
     '<div class="data-row"><span class="data-key">Block Time</span><span class="data-val">'+copyableValue(fmtTime(syncInfo.latest_block_time),{left:18,right:10})+'</span></div>'+
@@ -1408,6 +1420,7 @@ function connectWS(){
     console.log("WS disconnected, reconnecting in", wsReconnectDelay, "ms");
     if(ws === socket) ws = null;
     wsConnected = false;
+    upstreamConnected = false;
     $("status-dot").className = "status-dot offline";
     $("status-text").textContent = "disconnected";
     setTimeout(connectWS, wsReconnectDelay);
@@ -1436,14 +1449,14 @@ function startPollingLoops(){
 }
 
 function websocketLive(){
-  return usingDefaultRpc() && wsConnected && ws && ws.readyState === WebSocket.OPEN;
+  return usingDefaultRpc() && wsConnected && upstreamConnected && ws && ws.readyState === WebSocket.OPEN;
 }
 
 function updateLatestBlockFromStatus(status){
   if(!status || !status.sync_info) return false;
   const si = status.sync_info || {};
   const nextHeight = parseInt(si.latest_block_height || "0", 10);
-  if(nextHeight <= 0) return false;
+  if(nextHeight <= 0 || nextHeight < latestHeight) return false;
   const changed = nextHeight > latestHeight;
   latestHeight = nextHeight;
   lastBlockTime = si.latest_block_time || lastBlockTime;
@@ -1471,8 +1484,8 @@ function updateLatestBlockFromStatus(status){
   return changed;
 }
 
-async function refreshBlocksFallback(){
-  if(websocketLive() || refreshBlocksInFlight) return;
+async function refreshBlocksFallback(force = false){
+  if(refreshBlocksInFlight || (!force && websocketLive())) return;
   refreshBlocksInFlight = true;
   try{
     const previousLatestHeight = latestHeight;
@@ -1501,6 +1514,7 @@ async function refreshBlocksFallback(){
 }
 
 function handleNewBlock(msg){
+  if(msg.height <= latestHeight) return;
   const previousLatestHeight = latestHeight;
   latestHeight = msg.height;
   lastBlockTime = msg.time;
@@ -1545,13 +1559,13 @@ function handleNewBlock(msg){
 }
 
 function handleNodeStatus(msg){
-  if(msg.status === "online"){
-    /* node is reachable; actual sync state will be set by refreshSlowData */
-    $("status-dot").className = "status-dot syncing";
-    $("status-text").textContent = "connected";
-  } else {
+  const resumed = !upstreamConnected && msg.status === "online";
+  upstreamConnected = msg.status === "online";
+  if(resumed){
+    refreshBlocksFallback(true);
+  } else if(!upstreamConnected){
     $("status-dot").className = "status-dot offline";
-    $("status-text").textContent = "node offline";
+    $("status-text").textContent = "live feed offline";
   }
 }
 
@@ -1610,8 +1624,8 @@ async function refreshDashboard(){
     </div>
     <div class="stat">
       <div class="stat-label">Moniker</div>
-      <div class="stat-value">${ni.moniker||"\u2014"}</div>
-      <div class="stat-sub">CometBFT ${ni.version||"?"}</div>
+      <div class="stat-value">${escHtml(ni.moniker||"\u2014")}</div>
+      <div class="stat-sub">${escHtml(consensusVersion(ni))}</div>
     </div>
   `;
 
@@ -1727,6 +1741,7 @@ function renderValidatorSet(){
   }
 
   const selfAddress = normalizeHex(validatorInfo.address);
+  const hasPriority = validators.some(validator => validator.proposer_priority != null);
   const totalPower = validators.reduce((sum, validator)=>sum + Number(validator.voting_power || 0), 0);
   const setHeight = validatorsResponse.block_height || "\u2014";
   const rows = validators
@@ -1743,7 +1758,7 @@ function renderValidatorSet(){
       return '<div class="validator-row'+(rpcTarget ? ' clickable' : '')+'"'+clickAttr+'>'+
         '<div class="validator-cell">'+identity+'</div>'+
         '<div class="validator-cell">'+escHtml(String(validator.voting_power || 0))+'</div>'+
-        '<div class="validator-cell">'+escHtml(String(validator.proposer_priority || "\u2014"))+'</div>'+
+        (hasPriority ? '<div class="validator-cell">'+escHtml(String(validator.proposer_priority ?? "\u2014"))+'</div>' : '')+
       '</div>';
     }).join("");
 
@@ -1753,8 +1768,8 @@ function renderValidatorSet(){
       '<div class="validator-metric"><div class="validator-metric-label">Validators</div><div class="validator-metric-value">'+escHtml(String(validators.length))+'</div></div>'+
       '<div class="validator-metric"><div class="validator-metric-label">Total Power</div><div class="validator-metric-value">'+escHtml(String(totalPower))+'</div></div>'+
     '</div>'+
-    '<div class="validator-list">'+
-      '<div class="validator-list-header"><div>Validator</div><div>Power</div><div>Priority</div></div>'+
+    '<div class="validator-list" data-priority="'+hasPriority+'">'+
+      '<div class="validator-list-header"><div>Validator</div><div>Power</div>'+(hasPriority ? '<div>Priority</div>' : '')+'</div>'+
       '<div class="validator-list-body">'+rows+'</div>'+
     '</div>'+
     (
@@ -1990,6 +2005,24 @@ function eventsPage(dir){
 }
 
 /* ── block detail view ── */
+function blockHashRows(header, results){
+  const rows = [
+    ["Previous App Hash", header.app_hash],
+    ["Execution App Hash", results.app_hash_hex],
+    ["Consensus Hash", header.consensus_hash],
+    ["Data Hash", header.data_hash],
+    ["Last Commit Hash", header.last_commit_hash],
+  ];
+  const parentHeight = Number(header.height)-1;
+  const parentHash = header.last_block_id?.hash;
+  const parent = parentHeight > 0 && parentHash
+    ? '<div class="data-row"><span class="data-key">Parent Block</span><span class="data-val"><a class="link"'+navAttrs('block',parentHeight)+'>'+escHtml(parentHash)+'</a></span></div>'
+    : '';
+  return parent + rows.filter(([, value]) => value).map(([label, value]) =>
+    '<div class="data-row"><span class="data-key">'+label+'</span><span class="data-val">'+escHtml(value)+'</span></div>'
+  ).join('');
+}
+
 async function viewBlock(height){
   const response = await loadExplorerDetail("block "+height, () => Promise.all([
     api("block/"+height),
@@ -2019,10 +2052,7 @@ async function viewBlock(height){
       <div class="data-row"><span class="data-key">Time</span><span class="data-val">${fmtTime(hdr.time)}</span></div>
       <div class="data-row"><span class="data-key">Proposer</span><span class="data-val">${escHtml(hdr.proposer_address)||"\u2014"}</span></div>
       <div class="data-row"><span class="data-key">Transactions</span><span class="data-val">${decodedTxs.length}</span></div>
-      <div class="data-row"><span class="data-key">App Hash</span><span class="data-val">${escHtml(hdr.app_hash)||"\u2014"}</span></div>
-      <div class="data-row"><span class="data-key">Consensus Hash</span><span class="data-val">${truncHash(hdr.consensus_hash,16)}</span></div>
-      <div class="data-row"><span class="data-key">Data Hash</span><span class="data-val">${escHtml(hdr.data_hash)||"\u2014"}</span></div>
-      <div class="data-row"><span class="data-key">Last Commit Hash</span><span class="data-val">${truncHash(hdr.last_commit_hash,16)}</span></div>
+      ${blockHashRows(hdr, results)}
     </div>
   </div>`;
 
@@ -2742,7 +2772,7 @@ async function refreshSlowData(){
     cards[0].innerHTML = '<div class="stat-label">Block Height</div><div class="stat-value">'+latestHeight.toLocaleString()+'</div><div class="stat-sub">'+subText+'</div>';
     cards[1].innerHTML = '<div class="stat-label">Peers</div><div class="stat-value">'+(netInfo.n_peers||"0")+'</div><div class="stat-sub">'+(netInfo.listening?"listening":"not listening")+'</div>';
     cards[2].innerHTML = '<div class="stat-label">Validator</div><div class="stat-value">'+(vi.address?truncHash(vi.address,8):"N/A")+'</div><div class="stat-sub">power: '+(vi.voting_power||"0")+'</div>';
-    cards[3].innerHTML = '<div class="stat-label">Moniker</div><div class="stat-value">'+(ni.moniker||"\u2014")+'</div><div class="stat-sub">CometBFT '+(ni.version||"?")+'</div>';
+    cards[3].innerHTML = '<div class="stat-label">Moniker</div><div class="stat-value">'+escHtml(ni.moniker||"\u2014")+'</div><div class="stat-sub">'+escHtml(consensusVersion(ni))+'</div>';
   }
 
   /* node info card */

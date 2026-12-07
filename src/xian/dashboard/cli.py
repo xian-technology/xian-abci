@@ -26,7 +26,7 @@ def build_parser() -> ArgumentParser:
     parser.add_argument(
         "--rpc-url",
         default="http://127.0.0.1:26657",
-        help="CometBFT RPC URL or laddr, for example http://127.0.0.1:26657",
+        help="Xian node RPC URL or laddr, for example http://127.0.0.1:26657",
     )
     parser.add_argument(
         "--host",

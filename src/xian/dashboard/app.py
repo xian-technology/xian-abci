@@ -79,6 +79,14 @@ class _DashboardWsClientState:
     client_key: str
 
 
+@dataclass
+class _NodeFeedState:
+    status: str = "offline"
+
+
+_NODE_FEED = web.AppKey("node_feed", _NodeFeedState)
+
+
 def _dashboard_client_key(request: web.Request) -> str:
     if request.remote:
         return request.remote
@@ -455,23 +463,23 @@ async def _allowed_rpc_urls(
 ) -> set[str]:
     allowed = {rpc_url}
     allowed.update(_resolved_rpc_url_variants(rpc_url))
-    current_moniker = None
     try:
         status = await _raw_rpc(session, rpc_url, "status")
         net_info = await _raw_rpc(session, rpc_url, "net_info")
     except Exception:
         return allowed
 
-    current_moniker = (
-        status.get("node_info", {}).get("moniker") if isinstance(status, dict) else None
-    )
+    node_info = status.get("node_info", {}) if isinstance(status, dict) else {}
+    current_moniker = node_info.get("moniker")
+    native = str(node_info.get("version", "")).startswith("xian-malachite/")
 
     for peer in net_info.get("peers", []) or []:
         peer_rpc_url = _normalize_peer_rpc_url(peer)
         if peer_rpc_url:
             allowed.add(peer_rpc_url)
-        peer_moniker = peer.get("node_info", {}).get("moniker") if isinstance(peer, dict) else None
-        allowed.update(_localnet_rpc_variants(rpc_url, current_moniker, peer_moniker))
+        if not native and isinstance(peer, dict):
+            peer_moniker = peer.get("node_info", {}).get("moniker")
+            allowed.update(_localnet_rpc_variants(rpc_url, current_moniker, peer_moniker))
 
     return allowed
 
@@ -530,7 +538,7 @@ async def _proxy(
         result = await _raw_rpc(session, rpc_url, path, params)
         return web.json_response(result)
     except aiohttp.ClientError as exc:
-        return web.json_response({"error": f"CometBFT RPC unavailable: {exc}"}, status=502)
+        return web.json_response({"error": f"Node RPC unavailable: {exc}"}, status=502)
     except Exception as exc:
         return web.json_response({"error": str(exc)}, status=500)
 
@@ -753,7 +761,7 @@ class SubscriptionManager:
         return matched
 
 
-# ── WebSocket: CometBFT subscriber ────────────────────────────
+# ── WebSocket: node event subscriber ─────────────────────────
 
 _SUBSCRIBE_NEW_BLOCK = json.dumps(
     {
@@ -776,54 +784,65 @@ _SUBSCRIBE_TX = json.dumps(
 _RECONNECT_DELAYS = [1, 2, 4, 8, 16, 30]
 
 
-async def _cometbft_subscriber(app: web.Application) -> None:
-    """Maintain a persistent WS to CometBFT and fan out events."""
+async def _node_event_subscriber(app: web.Application) -> None:
+    """Maintain the node event connection and fan out committed events."""
     ws_url = app["ws_url"]
     session = app["session"]
     delay_idx = 0
 
     while True:
         try:
-            logger.info("Connecting to CometBFT WebSocket")
+            logger.info("Connecting to node event WebSocket")
             async with session.ws_connect(ws_url, heartbeat=20.0) as ws:
-                delay_idx = 0
-                logger.info("CometBFT WebSocket connected, subscribing to NewBlock and Tx")
-                await _broadcast_status(app, "online")
-                await ws.send_str(_SUBSCRIBE_NEW_BLOCK)
-                await ws.send_str(_SUBSCRIBE_TX)
-
-                async for msg in ws:
-                    if msg.type == aiohttp.WSMsgType.TEXT:
-                        try:
-                            data = json.loads(msg.data)
-                            await _handle_cometbft_event(app, data)
-                        except Exception:
-                            logger.exception("Error handling CometBFT WS message")
-                    elif msg.type == aiohttp.WSMsgType.ERROR:
-                        logger.warning("CometBFT websocket error")
-                        break
-                    elif msg.type in (
-                        aiohttp.WSMsgType.CLOSE,
-                        aiohttp.WSMsgType.CLOSING,
-                        aiohttp.WSMsgType.CLOSED,
-                    ):
-                        break
+                await _read_node_events(app, ws)
 
         except asyncio.CancelledError:
-            logger.info("CometBFT subscriber task cancelled")
+            logger.info("Node event subscriber task cancelled")
             return
         except Exception:
-            logger.exception("CometBFT WS connection failed")
+            logger.exception("Node event WebSocket connection failed")
 
+        if app[_NODE_FEED].status == "online":
+            delay_idx = 0
         await _broadcast_status(app, "offline")
         delay = _RECONNECT_DELAYS[min(delay_idx, len(_RECONNECT_DELAYS) - 1)]
         delay_idx += 1
-        logger.info(f"Reconnecting to CometBFT WS in {delay}s...")
+        logger.info(f"Reconnecting to node event WebSocket in {delay}s")
         await asyncio.sleep(delay)
 
 
+async def _read_node_events(app: web.Application, ws: aiohttp.ClientWebSocketResponse) -> None:
+    pending = {0, 1}
+    await ws.send_str(_SUBSCRIBE_NEW_BLOCK)
+    await ws.send_str(_SUBSCRIBE_TX)
+    async for msg in ws:
+        if msg.type == aiohttp.WSMsgType.ERROR:
+            return
+        if msg.type != aiohttp.WSMsgType.TEXT:
+            continue
+        try:
+            data = json.loads(msg.data)
+        except ValueError:
+            logger.exception("Invalid node event message")
+            continue
+        if not isinstance(data, dict):
+            continue
+        reply_id = data.get("id")
+        if type(reply_id) is int and reply_id in pending:
+            if data.get("error"):
+                logger.warning("Node refused an event subscription")
+                return
+            pending.remove(reply_id)
+            if not pending:
+                await _broadcast_status(app, "online")
+        try:
+            await _handle_cometbft_event(app, data)
+        except Exception:
+            logger.exception("Error handling node event")
+
+
 async def _handle_cometbft_event(app: web.Application, data: dict) -> None:
-    """Parse CometBFT events and route to subscribers."""
+    """Route node events in the Tendermint JSON-RPC envelope."""
     result = data.get("result", {})
     event_data = result.get("data", {})
     event_type = event_data.get("type")
@@ -1023,8 +1042,13 @@ async def _broadcast(app: web.Application, message: str) -> None:
 
 
 async def _broadcast_status(app: web.Application, status: str) -> None:
-    """Notify browsers about CometBFT connection status."""
-    await _broadcast(app, json.dumps({"type": "node_status", "status": status}))
+    """Publish the upstream event connection status to browsers."""
+    app[_NODE_FEED].status = status
+    await _broadcast(app, _node_status_message(status))
+
+
+def _node_status_message(status: str) -> str:
+    return json.dumps({"type": "node_status", "status": status})
 
 
 # ── WebSocket: browser handler ─────────────────────────────────
@@ -1060,6 +1084,9 @@ async def handle_ws(request: web.Request) -> web.WebSocketResponse:
         _dashboard_ws_sender(request.app, ws, state.outbound_queue)
     )
     request.app["ws_client_states"][ws] = state
+    _queue_dashboard_ws_message(
+        request.app, ws, _node_status_message(request.app[_NODE_FEED].status)
+    )
     logger.debug(f"Browser WS connected ({len(request.app['ws_clients'])} total)")
 
     try:
@@ -1214,7 +1241,7 @@ async def handle_validator_dashboard(request: web.Request) -> web.Response:
         )
     except aiohttp.ClientError as exc:
         return web.json_response(
-            {"error": f"CometBFT RPC unavailable: {exc}"},
+            {"error": f"Node RPC unavailable: {exc}"},
             status=502,
         )
     except Exception as exc:
@@ -1260,7 +1287,7 @@ async def handle_block(request: web.Request) -> web.Response:
         return web.json_response(result)
     except aiohttp.ClientError as exc:
         return web.json_response(
-            {"error": f"CometBFT RPC unavailable: {exc}"},
+            {"error": f"Node RPC unavailable: {exc}"},
             status=502,
         )
     except Exception as exc:
@@ -1276,6 +1303,9 @@ async def handle_block_results(
 
     try:
         result = await _raw_rpc(session, rpc, "block_results", {"height": height})
+        root = _execution_root_hex(result.get("app_hash"))
+        if root is not None:
+            result["app_hash_hex"] = root
         for tx_res in result.get("txs_results") or []:
             if tx_res.get("data"):
                 decoded = _decode_abci_value(tx_res["data"])
@@ -1284,11 +1314,21 @@ async def handle_block_results(
         return web.json_response(result)
     except aiohttp.ClientError as exc:
         return web.json_response(
-            {"error": f"CometBFT RPC unavailable: {exc}"},
+            {"error": f"Node RPC unavailable: {exc}"},
             status=502,
         )
     except Exception as exc:
         return web.json_response({"error": str(exc)}, status=500)
+
+
+def _execution_root_hex(encoded: object) -> str | None:
+    if not isinstance(encoded, str):
+        return None
+    try:
+        root = base64.b64decode(encoded, validate=True)
+    except ValueError:
+        return None
+    return root.hex().upper() if len(root) == 32 else None
 
 
 async def _rpc_chain_id(session: aiohttp.ClientSession, rpc: str) -> str | None:
@@ -1332,7 +1372,7 @@ async def handle_tx(request: web.Request) -> web.Response:
         return web.json_response(result)
     except aiohttp.ClientError as exc:
         return web.json_response(
-            {"error": f"CometBFT RPC unavailable: {exc}"},
+            {"error": f"Node RPC unavailable: {exc}"},
             status=502,
         )
     except Exception as exc:
@@ -1376,7 +1416,7 @@ async def handle_contract(request: web.Request) -> web.Response:
         )
     except aiohttp.ClientError as exc:
         return web.json_response(
-            {"error": f"CometBFT RPC unavailable: {exc}"},
+            {"error": f"Node RPC unavailable: {exc}"},
             status=502,
         )
     except Exception as exc:
@@ -1412,7 +1452,7 @@ async def handle_address(request: web.Request) -> web.Response:
         )
     except aiohttp.ClientError as exc:
         return web.json_response(
-            {"error": f"CometBFT RPC unavailable: {exc}"},
+            {"error": f"Node RPC unavailable: {exc}"},
             status=502,
         )
     except Exception as exc:
@@ -1454,7 +1494,7 @@ async def handle_addresses(request: web.Request) -> web.Response:
         )
     except aiohttp.ClientError as exc:
         return web.json_response(
-            {"error": f"CometBFT RPC unavailable: {exc}"},
+            {"error": f"Node RPC unavailable: {exc}"},
             status=502,
         )
     except Exception as exc:
@@ -1494,7 +1534,7 @@ async def handle_contracts(request: web.Request) -> web.Response:
         )
     except aiohttp.ClientError as exc:
         return web.json_response(
-            {"error": f"CometBFT RPC unavailable: {exc}"},
+            {"error": f"Node RPC unavailable: {exc}"},
             status=502,
         )
     except Exception as exc:
@@ -1523,7 +1563,7 @@ async def handle_recent_events(request: web.Request) -> web.Response:
         return web.json_response(payload)
     except aiohttp.ClientError as exc:
         return web.json_response(
-            {"error": f"CometBFT RPC unavailable: {exc}"},
+            {"error": f"Node RPC unavailable: {exc}"},
             status=502,
         )
     except Exception as exc:
@@ -1560,7 +1600,7 @@ async def handle_abci_query(
         return web.json_response(result)
     except aiohttp.ClientError as exc:
         return web.json_response(
-            {"error": f"CometBFT RPC unavailable: {exc}"},
+            {"error": f"Node RPC unavailable: {exc}"},
             status=502,
         )
     except Exception as exc:
@@ -1638,7 +1678,8 @@ async def _on_startup(app: web.Application) -> None:
         max_state_subscriptions_per_client=app["max_state_subscriptions_per_client"],
         max_event_subscriptions_per_client=app["max_event_subscriptions_per_client"],
     )
-    app["_subscriber_task"] = asyncio.create_task(_cometbft_subscriber(app))
+    app[_NODE_FEED] = _NodeFeedState()
+    app["_subscriber_task"] = asyncio.create_task(_node_event_subscriber(app))
 
 
 async def _on_cleanup(app: web.Application) -> None:
