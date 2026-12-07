@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -16,6 +16,9 @@ use super::{
     ValidatorSet, Vote, XianContext,
 };
 use crate::signing_fence::{SigningFence, Step};
+
+mod remote;
+pub use remote::{SignerHome, SignerStart, signer_init, signer_keygen, signer_serve};
 
 const SIGNING_PREFIX: &[u8] = b"xian-malachite-signing-v2";
 
@@ -92,28 +95,68 @@ fn valid_proposal_scope(height: Height, round: Round, pol_round: Round) -> bool 
 #[derive(Clone)]
 pub struct XianSigner {
     domain: [u8; 32],
-    key: PrivateKey,
+    key: SigningKey,
+    public_key: PublicKey,
     address: Address,
-    fence: Option<Arc<SigningFence>>,
+}
+
+#[derive(Clone)]
+enum SigningKey {
+    Local(Arc<PrivateKey>, Option<Arc<SigningFence>>),
+    Remote(remote::Client),
 }
 
 impl XianSigner {
+    #[cfg(test)]
     pub fn new(domain: [u8; 32], key: PrivateKey) -> Self {
-        let address = Address::from_public_key(&key.public_key());
+        Self::local(domain, key, None)
+    }
+
+    pub fn with_fence(domain: [u8; 32], key: PrivateKey, fence: Arc<SigningFence>) -> Self {
+        Self::local(domain, key, Some(fence))
+    }
+
+    fn local(domain: [u8; 32], key: PrivateKey, fence: Option<Arc<SigningFence>>) -> Self {
+        let public_key = key.public_key();
+        let address = Address::from_public_key(&public_key);
         Self {
             domain,
-            key,
+            key: SigningKey::Local(Arc::new(key), fence),
+            public_key,
             address,
-            fence: None,
         }
     }
 
-    pub fn with_fence(mut self, fence: Arc<SigningFence>) -> Self {
-        self.fence = Some(fence);
-        self
+    pub async fn connect_remote(
+        socket: &Path,
+        domain: [u8; 32],
+        public_key: PublicKey,
+        peer: Vec<u8>,
+        head: u64,
+        start: SignerStart,
+    ) -> anyhow::Result<Self> {
+        let address = Address::from_public_key(&public_key);
+        let client = remote::Client::connect(socket, domain, address, peer, head, start).await?;
+        Ok(Self {
+            domain,
+            address,
+            public_key,
+            key: SigningKey::Remote(client),
+        })
     }
 
-    pub fn sign_part(
+    pub fn public_key(&self) -> &PublicKey {
+        &self.public_key
+    }
+
+    pub fn remote_signer_failure(&self) -> Option<tokio::sync::watch::Receiver<bool>> {
+        match &self.key {
+            SigningKey::Remote(client) => Some(client.failure()),
+            SigningKey::Local(..) => None,
+        }
+    }
+
+    pub async fn sign_part(
         &self,
         height: Height,
         round: Round,
@@ -129,7 +172,7 @@ impl XianSigner {
             valid_round,
             proposer,
             block,
-            signature: self.sign(Step::Part, height, round, &bytes)?,
+            signature: self.sign(Step::Part, height, round, bytes).await?,
         })
     }
 
@@ -143,22 +186,58 @@ impl XianSigner {
         }
     }
 
-    fn sign(
+    async fn sign(
         &self,
         step: Step,
         height: Height,
         round: Round,
-        bytes: &[u8],
+        bytes: Vec<u8>,
     ) -> Result<Signature, SigningError> {
-        if let Some(fence) = &self.fence {
-            let round = round
-                .as_u32()
-                .ok_or_else(|| SigningError::from_source("missing signing round"))?;
-            tokio::task::block_in_place(|| fence.record(step, height.0, round, bytes))
-                .map_err(|error| SigningError::from_source(error.to_string()))?;
+        match &self.key {
+            SigningKey::Local(key, fence) => {
+                if let Some(fence) = fence {
+                    record(fence, step, height, round, &bytes)?;
+                }
+                key.sign(&bytes)
+            }
+            SigningKey::Remote(client) => {
+                let signature = client.sign(&bytes).await.map_err(signing_error)?;
+                self.check_remote_response(&bytes, signature)
+            }
         }
-        self.key.sign(bytes)
     }
+
+    fn check_remote_response(
+        &self,
+        message: &[u8],
+        signature: Signature,
+    ) -> Result<Signature, SigningError> {
+        if self.public_key.verifies(message, &signature) {
+            Ok(signature)
+        } else {
+            Err(SigningError::from_source(
+                "invalid signature from the remote signer",
+            ))
+        }
+    }
+}
+
+fn signing_error(error: anyhow::Error) -> SigningError {
+    SigningError::from_source(error.to_string())
+}
+
+fn record(
+    fence: &SigningFence,
+    step: Step,
+    height: Height,
+    round: Round,
+    message: &[u8],
+) -> Result<(), SigningError> {
+    let round = round
+        .as_u32()
+        .ok_or_else(|| SigningError::from_source("missing signing round"))?;
+    tokio::task::block_in_place(|| fence.record(step, height.0, round, message))
+        .map_err(signing_error)
 }
 
 #[async_trait]
@@ -173,7 +252,9 @@ impl Signer<XianContext> for XianSigner {
             VoteType::Prevote => Step::Prevote,
             VoteType::Precommit => Step::Precommit,
         };
-        let signature = self.sign(step, vote.body.height, vote.body.round, &bytes)?;
+        let signature = self
+            .sign(step, vote.body.height, vote.body.round, bytes)
+            .await?;
         Ok(Some(SignedMessage::new(vote, signature)))
     }
 
@@ -186,7 +267,9 @@ impl Signer<XianContext> for XianSigner {
             valid_proposal_scope(proposal.height, proposal.round, proposal.pol_round),
         )?;
         let bytes = signing_bytes(self.domain, Purpose::Proposal, &proposal)?;
-        let signature = self.sign(Step::Proposal, proposal.height, proposal.round, &bytes)?;
+        let signature = self
+            .sign(Step::Proposal, proposal.height, proposal.round, bytes)
+            .await?;
         Ok(Some(SignedMessage::new(proposal, signature)))
     }
 
@@ -200,7 +283,9 @@ impl Signer<XianContext> for XianSigner {
             valid_scope(scope.height, scope.round),
         )?;
         let bytes = extension_sign_bytes(self.domain, &scope, &extension)?;
-        let signature = self.sign(Step::VoteExtension, scope.height, scope.round, &bytes)?;
+        let signature = self
+            .sign(Step::VoteExtension, scope.height, scope.round, bytes)
+            .await?;
         Ok(SignedMessage::new(extension, signature))
     }
 
@@ -209,17 +294,20 @@ impl Signer<XianContext> for XianSigner {
         public_key: Vec<u8>,
         peer_id: Vec<u8>,
     ) -> Result<ValidatorProof<XianContext>, SigningError> {
-        if public_key != self.key.public_key().as_bytes() {
+        if public_key != self.public_key.as_bytes() {
             return Err(SigningError::from_source(
                 "validator proof must bind this signer's public key",
             ));
         }
         let bytes = ValidatorProof::<XianContext>::signing_bytes(&public_key, &peer_id);
-        Ok(ValidatorProof::new(
-            public_key,
-            peer_id,
-            self.key.sign(&bytes)?,
-        ))
+        let signature = match &self.key {
+            SigningKey::Local(key, _) => key.sign(&bytes)?,
+            SigningKey::Remote(client) => {
+                let signature = client.peer_proof(&peer_id).await.map_err(signing_error)?;
+                self.check_remote_response(&bytes, signature)?
+            }
+        };
+        Ok(ValidatorProof::new(public_key, peer_id, signature))
     }
 }
 

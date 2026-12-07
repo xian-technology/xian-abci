@@ -8,6 +8,7 @@ use crate::consensus::Address;
 
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("signing_identity_v1");
 const MARKS: TableDefinition<u8, (u64, u32, &[u8; 32])> = TableDefinition::new("signatures_v1");
+const CHECKPOINT_FLOOR: &str = "checkpoint_floor";
 
 #[derive(Clone, Copy)]
 #[repr(u8)]
@@ -62,11 +63,16 @@ impl SigningFence {
 
     pub fn check_start(&self, head: u64, started: bool) -> Result<()> {
         let read = self.0.begin_read()?;
+        let floor = checkpoint_floor(&read.open_table(META)?)?;
         let table = read.open_table(MARKS)?;
         let (height, _, _) = watermark(&table)?;
         ensure!(
-            height == 0 || started,
+            height.max(floor) == 0 || started,
             "validator signing state requires its original consensus store and WAL"
+        );
+        ensure!(
+            head >= floor,
+            "chain store is behind the certified signing floor"
         );
         ensure!(
             height <= head.saturating_add(1),
@@ -75,10 +81,31 @@ impl SigningFence {
         Ok(())
     }
 
+    pub fn record_certified_checkpoint(&self, head: u64) -> Result<()> {
+        let write = self.0.begin_write()?;
+        {
+            let (height, _, _) = watermark(&write.open_table(MARKS)?)?;
+            let mut meta = write.open_table(META)?;
+            let floor = checkpoint_floor(&meta)?;
+            ensure!(
+                head > 0 && head >= height.max(floor),
+                "certified checkpoint is behind the signing watermark"
+            );
+            meta.insert(CHECKPOINT_FLOOR, head.to_be_bytes().as_slice())?;
+        }
+        write.commit()?;
+        Ok(())
+    }
+
     pub fn record(&self, step: Step, height: u64, round: u32, message: &[u8]) -> Result<()> {
         ensure!(height > 0, "invalid signing height");
         let digest: [u8; 32] = Sha256::digest(message).into();
         let write = self.0.begin_write()?;
+        let floor = checkpoint_floor(&write.open_table(META)?)?;
+        ensure!(
+            height > floor,
+            "refusing a signature at or below the certified signing floor"
+        );
         {
             let mut table = write.open_table(MARKS)?;
             if let Some(entry) = table.get(step as u8)? {
@@ -101,6 +128,13 @@ impl SigningFence {
         write.commit()?;
         Ok(())
     }
+}
+
+fn checkpoint_floor(table: &impl ReadableTable<&'static str, &'static [u8]>) -> Result<u64> {
+    let Some(bytes) = table.get(CHECKPOINT_FLOOR)? else {
+        return Ok(0);
+    };
+    Ok(u64::from_be_bytes(bytes.value().try_into()?))
 }
 
 fn watermark(
@@ -158,5 +192,25 @@ mod tests {
         assert!(open(&path, true).is_err());
         drop(open(&path, false).unwrap());
         assert!(SigningFence::open(&path, [1; 32], Address([8; 20]), b"peer", true).is_err());
+    }
+
+    #[test]
+    fn certified_recovery_requires_finalized_signatures_and_durably_advances_the_floor() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guard.redb");
+        let guard = open(&path, false).unwrap();
+        guard.record(Step::Prevote, 2, 0, b"vote").unwrap();
+        guard.check_start(1, true).unwrap();
+        assert!(guard.record_certified_checkpoint(1).is_err());
+        guard.record_certified_checkpoint(4).unwrap();
+        drop(guard);
+
+        let guard = open(&path, true).unwrap();
+        assert!(guard.check_start(3, true).is_err());
+        assert!(guard.record_certified_checkpoint(3).is_err());
+        assert!(guard.record(Step::Prevote, 2, 0, b"vote").is_err());
+        assert!(guard.record(Step::Prevote, 4, 0, b"vote").is_err());
+        guard.check_start(4, true).unwrap();
+        guard.record(Step::Prevote, 5, 0, b"vote").unwrap();
     }
 }

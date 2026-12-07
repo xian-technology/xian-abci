@@ -21,7 +21,9 @@ use codec::{decode, encode, invalid_data};
 pub use evidence::{DuplicateVoteEvidence, MAX_BLOCK_EVIDENCE};
 pub use keys::{PrivateKey, PublicKey, SignatureSuite};
 use keys::{Signature, XianSigningScheme};
-pub use signing::{XianSigner, XianVerifier};
+pub use signing::{
+    SignerHome, SignerStart, XianSigner, XianVerifier, signer_init, signer_keygen, signer_serve,
+};
 
 const BLOCK_PREFIX: &[u8] = b"xian-malachite-block-v2";
 const MAX_TOTAL_VOTING_POWER: u64 = i64::MAX as u64 / 8;

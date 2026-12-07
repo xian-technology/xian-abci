@@ -25,7 +25,7 @@ use malachitebft_app_channel::{
 use malachitebft_core_types::{Context, HeightParams, LinearTimeouts, Round, Validity};
 use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 use tokio::task::block_in_place;
 
 use crate::abci::{Application, wire};
@@ -33,8 +33,8 @@ use crate::backend::{Backend, MAX_PENDING_BYTES};
 use crate::chain::{BlockCommit, ExtendedCertificate, check_live_time, proposal_time, recover};
 use crate::config::{Genesis, MAX_TX_BYTES, Settings, timestamp};
 use crate::consensus::{
-    Address, BlockId, BlockValue, DuplicateVoteEvidence, Height, PrivateKey, ProposalPart,
-    SignatureSuite, XianCodec, XianContext, XianSigner, XianVerifier,
+    Address, BlockId, BlockValue, DuplicateVoteEvidence, Height, ProposalPart, SignatureSuite,
+    SignerStart, XianCodec, XianContext, XianSigner, XianVerifier,
 };
 use crate::signing_fence::SigningFence;
 use crate::store::{ChainState, Store};
@@ -96,14 +96,6 @@ pub async fn run(settings: Settings) -> Result<()> {
     let moniker = settings.moniker.unwrap_or_else(|| {
         validator.map_or_else(|| peer.to_string(), |address| hex::encode(address.0))
     });
-    let identity = network_identity(
-        moniker.clone(),
-        keys.network,
-        keys.validator.as_ref(),
-        genesis.domain,
-    )
-    .await?;
-
     let topic_prefix = format!("/xian/{}", URL_SAFE_NO_PAD.encode(genesis.domain));
     let config = EngineConfig {
         moniker: moniker.clone(),
@@ -147,13 +139,34 @@ pub async fn run(settings: Settings) -> Result<()> {
         .transpose()?;
     let mut app = Application::connect(&settings.abci_addr).await?;
     let state = recover(&mut app, &store, &genesis, &verifier).await?;
-    let signer = signing_fence
-        .zip(keys.validator)
-        .map(|(fence, key)| -> Result<_> {
-            fence.check_start(state.height, started)?;
-            Ok(XianSigner::new(genesis.domain, key).with_fence(Arc::new(fence)))
-        })
-        .transpose()?;
+    let signer = if let Some(remote) = settings.remote_signer {
+        let public_key = keys
+            .validator_public
+            .context("remote signer requires its public key")?;
+        let start = if started {
+            SignerStart::WalRestart
+        } else {
+            SignerStart::First
+        };
+        Some(
+            XianSigner::connect_remote(
+                &remote.socket,
+                genesis.domain,
+                public_key,
+                peer.to_bytes(),
+                state.height,
+                start,
+            )
+            .await?,
+        )
+    } else if let Some((fence, key)) = signing_fence.zip(keys.validator) {
+        fence.check_start(state.height, started)?;
+        Some(XianSigner::with_fence(genesis.domain, key, Arc::new(fence)))
+    } else {
+        None
+    };
+    let identity = network_identity(moniker.clone(), keys.network, signer.as_ref()).await?;
+    let signer_failure = signer.as_ref().and_then(XianSigner::remote_signer_failure);
     let consensus = match &signer {
         Some(signer) => {
             ConsensusContext::new_validator(address, Box::new(verifier), Box::new(signer.clone()))
@@ -205,6 +218,7 @@ pub async fn run(settings: Settings) -> Result<()> {
         result = crate::rpc::serve_metrics(metrics_listener) => result.map_err(Into::into),
         result = gossip => result.map_err(Into::into),
         result = &mut engine.handle => result.context("Malachite engine task failed").and_then(|_| Err(anyhow!("Malachite engine stopped"))),
+        result = remote_signer_failure(signer_failure) => result,
         result = tokio::signal::ctrl_c() => result.map_err(Into::into),
         _ = terminate.recv() => Ok(()),
     };
@@ -214,6 +228,14 @@ pub async fn run(settings: Settings) -> Result<()> {
         bail!("Malachite safety halt: {reason}");
     }
     result
+}
+
+async fn remote_signer_failure(failure: Option<watch::Receiver<bool>>) -> Result<()> {
+    let Some(mut failure) = failure else {
+        return std::future::pending().await;
+    };
+    let _ = failure.wait_for(|&failed| failed).await?;
+    bail!("validator lost its remote signer session");
 }
 
 fn replica_address(peer: &[u8]) -> Address {
@@ -228,23 +250,24 @@ fn replica_address(peer: &[u8]) -> Address {
 async fn network_identity(
     moniker: String,
     keypair: Keypair,
-    validator: Option<&PrivateKey>,
-    domain: [u8; 32],
+    validator: Option<&XianSigner>,
 ) -> Result<NetworkIdentity> {
     // Malachite 0.9 caps validator network proofs at 1024 bytes. ML-DSA-65
     // validators join the same authenticated peer network without that proof.
-    let Some(key) = validator.filter(|key| key.suite() == SignatureSuite::Ed25519) else {
+    let Some(signer) =
+        validator.filter(|signer| signer.public_key().suite() == SignatureSuite::Ed25519)
+    else {
         return Ok(NetworkIdentity::new(moniker, keypair, None));
     };
-    let public = key.public_key();
+    let public = signer.public_key();
     let peer = keypair.public().to_peer_id();
-    let proof = XianSigner::new(domain, key.clone())
+    let proof = signer
         .sign_validator_proof(public.as_bytes().to_vec(), peer.to_bytes())
         .await?;
     Ok(NetworkIdentity::new_validator(
         moniker,
         keypair,
-        Address::from_public_key(&public).to_string(),
+        Address::from_public_key(public).to_string(),
         XianCodec.encode(&proof)?,
     ))
 }
@@ -512,7 +535,9 @@ impl Host {
                 .await?,
             "application rejected its own prepared proposal"
         );
-        let part = signer.sign_part(height, round, Round::Nil, self.address, block)?;
+        let part = signer
+            .sign_part(height, round, Round::Nil, self.address, block)
+            .await?;
         block_in_place(|| {
             self.backend
                 .store()

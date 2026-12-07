@@ -131,6 +131,7 @@ async fn part_signature_binds_the_payload_round_and_chain() {
             proposer,
             block().encode().unwrap(),
         )
+        .await
         .unwrap();
     let wire = XianCodec.encode(&part).unwrap();
     let part = <XianCodec as Codec<ProposalPart>>::decode(&XianCodec, wire).unwrap();

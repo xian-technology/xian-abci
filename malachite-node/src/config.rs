@@ -28,6 +28,7 @@ pub struct Settings {
     pub network_key: PathBuf,
     pub validator_key: Option<PathBuf>,
     pub signing_state: Option<PathBuf>,
+    pub remote_signer: Option<RemoteSignerSettings>,
     pub abci_addr: PathBuf,
     pub rpc_addr: SocketAddr,
     pub metrics_addr: Option<SocketAddr>,
@@ -38,6 +39,13 @@ pub struct Settings {
     #[serde(default)]
     pub mempool_peers: Vec<SocketAddr>,
     pub moniker: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteSignerSettings {
+    pub socket: PathBuf,
+    public_key: String,
 }
 
 impl Settings {
@@ -61,13 +69,24 @@ impl Settings {
         }
         ensure!(
             settings.validator_key.is_some() || settings.signing_state.is_none(),
-            "replica configuration cannot specify validator signing state"
+            "validator signing state requires a local validator key"
         );
+        ensure!(
+            settings.validator_key.is_none() || settings.remote_signer.is_none(),
+            "select either a local validator key or a remote signer"
+        );
+        if let Some(remote) = &mut settings.remote_signer {
+            remote.socket = base.join(&remote.socket);
+        }
         ensure!(
             settings.mempool_peers.len() <= MAX_VALIDATORS,
             "too many mempool peers"
         );
         Ok(settings)
+    }
+
+    pub fn has_validator(&self) -> bool {
+        self.validator_key.is_some() || self.remote_signer.is_some()
     }
 
     pub fn keys(&self, suite: SignatureSuite) -> Result<NodeKeys> {
@@ -77,9 +96,22 @@ impl Settings {
             validator_seed != Some(network_seed),
             "network and validator keys must be independent"
         );
+        let network = Keypair::ed25519_from_bytes(network_seed)?;
+        let validator = validator_seed.map(|seed| PrivateKey::from_seed(suite, seed));
+        let validator_public = match &self.remote_signer {
+            Some(remote) => Some(PublicKey::decode(suite, &hex::decode(&remote.public_key)?)?),
+            None => validator.as_ref().map(PrivateKey::public_key),
+        };
+        if let Some(public) = &validator_public {
+            ensure!(
+                public.as_bytes() != network.public().try_into_ed25519()?.to_bytes(),
+                "network and validator keys must be independent"
+            );
+        }
         Ok(NodeKeys {
-            network: Keypair::ed25519_from_bytes(network_seed)?,
-            validator: validator_seed.map(|seed| PrivateKey::from_seed(suite, seed)),
+            network,
+            validator,
+            validator_public,
         })
     }
 
@@ -96,17 +128,16 @@ impl Settings {
 pub struct NodeKeys {
     pub network: Keypair,
     pub validator: Option<PrivateKey>,
+    pub validator_public: Option<PublicKey>,
 }
 
 impl NodeKeys {
     pub fn validator_address(&self) -> Option<Address> {
-        self.validator
-            .as_ref()
-            .map(|key| Address::from_public_key(&key.public_key()))
+        self.validator_public.as_ref().map(Address::from_public_key)
     }
 }
 
-fn read_seed(path: &Path) -> Result<[u8; 32]> {
+pub(crate) fn read_seed(path: &Path) -> Result<[u8; 32]> {
     let subject = || format!("reading key file {}", path.display());
     let metadata = std::fs::symlink_metadata(path).with_context(subject)?;
     ensure!(
@@ -470,5 +501,31 @@ mod identity_tests {
             panic!("reused key accepted")
         };
         assert!(error.to_string().contains("must be independent"));
+    }
+
+    #[test]
+    fn remote_validator_uses_only_the_pinned_public_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = settings(dir.path());
+        key(&dir.path().join("network.key"), 7);
+        let expected = PrivateKey::from([9; 32]).public_key();
+        let mut document: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        document["remote_signer"] = json!({
+            "socket": "signer.sock",
+            "public_key": hex::encode(expected.as_bytes()),
+        });
+        std::fs::write(&path, document.to_string()).unwrap();
+        let loaded = Settings::read(&path).unwrap();
+        assert!(loaded.has_validator());
+        let keys = loaded.keys(SignatureSuite::Ed25519).unwrap();
+        assert!(keys.validator.is_none());
+        assert_eq!(
+            keys.validator_address(),
+            Some(Address::from_public_key(&expected))
+        );
+
+        document["validator_key"] = json!("validator.key");
+        std::fs::write(&path, document.to_string()).unwrap();
+        assert!(Settings::read(&path).is_err());
     }
 }
