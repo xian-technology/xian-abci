@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 import pytest
 from abci_node import CHAIN_ID, local_genesis
 from google.protobuf.timestamp_pb2 import Timestamp
+from pqcrypto.sign import ml_dsa_65
 
 from abci.malachite.v1 import application_pb2 as native
 from abci.utils import read_message, write_message
@@ -20,14 +21,16 @@ from tendermint.abci.types_pb2 import (
 from tendermint.types.params_pb2 import ValidatorParams
 from xian.constants import Constants
 from xian.evidence_policy import validate_genesis_evidence_policy
-from xian.genesis_builder import write_genesis_block
+from xian.genesis_builder import build_local_network_genesis, write_genesis_block
 from xian.utils.block import stage_latest_block
 from xian.validator_keys import ValidatorSuite
 from xian.xian_abci import Xian
+from xian_accounts import Ed25519Account
 
 
-def make_genesis(home):
-    genesis = local_genesis()
+def make_genesis(home, genesis=None):
+    if genesis is None:
+        genesis = local_genesis()
     path = home / "config/genesis.json"
     path.parent.mkdir(parents=True)
     write_genesis_block(path, genesis)
@@ -39,9 +42,11 @@ def init_request(genesis):
     time.FromJsonString(genesis["genesis_time"])
     policy = validate_genesis_evidence_policy(genesis)
     params = policy.consensus_params(nanos=time.ToNanoseconds(), height=0)
-    params.validator.CopyFrom(ValidatorParams(pub_key_types=["ed25519"]))
-    req = RequestInitChain(chain_id=CHAIN_ID, time=time, initial_height=1, consensus_params=params)
-    suite = ValidatorSuite.ED25519
+    suite = ValidatorSuite.from_genesis(genesis)
+    params.validator.CopyFrom(ValidatorParams(pub_key_types=[suite.comet_name]))
+    req = RequestInitChain(
+        chain_id=genesis["chain_id"], time=time, initial_height=1, consensus_params=params
+    )
     for member in genesis["validators"]:
         req.validators.add(
             pub_key=suite.proto_key(suite.decode_json(member["pub_key"])),
@@ -77,6 +82,46 @@ def test_genesis_is_atomic_and_repeatable_across_application_restarts(tmp_path):
     asyncio.run(run())
 
 
+def test_ml_dsa_init_chain_rejects_another_validator_and_commits_the_configured_key(tmp_path):
+    founder = Ed25519Account.generate()
+    public_key, _ = ml_dsa_65.generate_keypair()
+    genesis = make_genesis(
+        tmp_path,
+        build_local_network_genesis(
+            chain_id=CHAIN_ID,
+            founder_private_key=founder.private_key,
+            validators=[
+                {
+                    "account_public_key": founder.public_key,
+                    "validator_public_key_hex": public_key.hex(),
+                    "validator_key_type": "ml_dsa_65",
+                }
+            ],
+            contracts_dir=Path(__file__).resolve().parents[3] / "xian-configs/contracts",
+        ),
+    )
+
+    async def run():
+        app = await Xian.create(Constants(tmp_path), malachite=True)
+        try:
+            wrong = init_request(genesis)
+            wrong.validators[0].pub_key.mldsa65 = ml_dsa_65.generate_keypair()[0]
+            with pytest.raises(ValueError, match="validators disagree"):
+                await app.init_chain(wrong)
+            assert (await app.info(RequestInfo())).last_block_app_hash == b""
+
+            expected = init_request(genesis)
+            accepted = await app.init_chain(expected)
+            assert accepted.app_hash.hex() == genesis["abci_genesis"]["hash"]
+            assert accepted.validators == expected.validators
+            assert accepted.validators[0].pub_key.mldsa65 == public_key
+            assert await app.init_chain(expected) == accepted
+        finally:
+            await app.close()
+
+    asyncio.run(run())
+
+
 def test_wrong_consensus_request_leaves_genesis_uninitialized(tmp_path):
     genesis = make_genesis(tmp_path)
 
@@ -93,11 +138,11 @@ def test_wrong_consensus_request_leaves_genesis_uninitialized(tmp_path):
                 await app.init_chain(req)
             req.initial_height = 1
             req.consensus_params.validator.pub_key_types[0] = "ml_dsa_65"
-            with pytest.raises(ValueError, match="must use Ed25519"):
+            with pytest.raises(ValueError, match="must use the consensus key type from genesis"):
                 await app.init_chain(req)
             req.consensus_params.validator.pub_key_types[0] = "ed25519"
             req.validators.add().CopyFrom(req.validators[0])
-            with pytest.raises(ValueError, match="duplicate Ed25519 consensus validators"):
+            with pytest.raises(ValueError, match="duplicate Malachite consensus validators"):
                 await app.init_chain(req)
             del req.validators[-1]
             req.validators[0].power += 1

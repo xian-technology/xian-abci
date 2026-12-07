@@ -61,8 +61,7 @@ def expected_commit(app, request: wire.CommitBlock) -> wire.Checkpoint:
 def validate_genesis(genesis: dict) -> None:
     if evidence_checkpoint_height(genesis["abci_genesis"]) != 0:
         raise ValueError("Malachite requires a fresh genesis at application height zero")
-    if ValidatorSuite.from_genesis(genesis) != ValidatorSuite.ED25519:
-        raise ValueError("Malachite requires Ed25519 consensus keys")
+    ValidatorSuite.from_genesis(genesis)
     if len(bytes.fromhex(genesis["abci_genesis"].get("hash", ""))) != 32:
         raise ValueError("Malachite genesis requires a 32-byte application state root")
 
@@ -97,42 +96,52 @@ def block_request_error(driver, req) -> str | None:
     return None
 
 
-def _powers(validators: Sequence[ValidatorUpdate]) -> dict[bytes, int]:
-    powers = {update.pub_key.ed25519: update.power for update in validators}
+def _powers(validators: Sequence[ValidatorUpdate], suite: ValidatorSuite) -> dict[bytes, int]:
+    powers = {}
+    for update in validators:
+        key = update.pub_key
+        if key.WhichOneof("sum") != suite.proto_name:
+            raise ValueError("Malachite consensus validator key type disagrees with genesis")
+        raw = getattr(key, suite.proto_name)
+        if len(raw) != suite.size or update.power <= 0:
+            raise ValueError("invalid Malachite consensus validator key or power")
+        powers[raw] = update.power
     if not powers or len(powers) != len(validators):
-        raise ValueError("empty or duplicate Ed25519 consensus validators")
+        raise ValueError("empty or duplicate Malachite consensus validators")
     return powers
 
 
-def _validate_request(req: RequestInitChain, genesis: dict) -> dict[bytes, int]:
+def _validate_request(
+    req: RequestInitChain, genesis: dict, suite: ValidatorSuite
+) -> dict[bytes, int]:
     if req.chain_id != genesis["chain_id"] or req.initial_height != 1:
         raise ValueError("Malachite InitChain must match the genesis chain ID and first height")
-    if list(req.consensus_params.validator.pub_key_types) != ["ed25519"]:
-        raise ValueError("Malachite InitChain must use Ed25519 consensus keys")
+    if list(req.consensus_params.validator.pub_key_types) != [suite.comet_name]:
+        raise ValueError("Malachite InitChain must use the consensus key type from genesis")
 
-    suite = ValidatorSuite.ED25519
     declared = [
         ValidatorUpdate(
             pub_key=suite.proto_key(suite.decode_json(v["pub_key"])), power=int(v["power"])
         )
         for v in genesis["validators"]
     ]
-    expected = _powers(declared)
-    if _powers(req.validators) != expected:
+    expected = _powers(declared, suite)
+    if _powers(req.validators, suite) != expected:
         raise ValueError("Malachite InitChain consensus validators disagree with genesis")
     return expected
 
 
 def _matching_validators(
-    validators: list[ValidatorUpdate], expected: dict[bytes, int]
+    validators: list[ValidatorUpdate], expected: dict[bytes, int], suite: ValidatorSuite
 ) -> list[ValidatorUpdate]:
-    if _powers(validators) != expected:
+    if _powers(validators, suite) != expected:
         raise ValueError("Malachite genesis consensus validators disagree with application state")
     return validators
 
 
 def initialize(app, req: RequestInitChain, *, nanos: int) -> tuple[bytes, list[ValidatorUpdate]]:
-    expected = _validate_request(req, app.genesis)
+    suite = ValidatorSuite.from_genesis(app.genesis)
+    expected = _validate_request(req, app.genesis, suite)
     block = app.genesis["abci_genesis"]
     root = bytes.fromhex(block["hash"])
     driver = app.client.raw_driver
@@ -141,12 +150,14 @@ def initialize(app, req: RequestInitChain, *, nanos: int) -> tuple[bytes, list[V
         raise ValueError("Malachite InitChain is only valid before the first block")
     if latest["hash"]:
         validate_committed_state(latest, app.state_root_cache.root_hash, app.genesis)
-        return root, _matching_validators(app.validator_handler.genesis_validators(), expected)
-    return root, _commit_genesis(app, expected, root, nanos=nanos)
+        return root, _matching_validators(
+            app.validator_handler.genesis_validators(), expected, suite
+        )
+    return root, _commit_genesis(app, expected, root, suite, nanos=nanos)
 
 
 def _commit_genesis(
-    app, expected: dict[bytes, int], root: bytes, *, nanos: int
+    app, expected: dict[bytes, int], root: bytes, suite: ValidatorSuite, *, nanos: int
 ) -> list[ValidatorUpdate]:
     driver = app.client.raw_driver
 
@@ -156,7 +167,7 @@ def _commit_genesis(
     try:
         stage_genesis_state(driver, app.genesis["abci_genesis"])
         validators = _matching_validators(
-            app.validator_handler.genesis_validators(committed=False), expected
+            app.validator_handler.genesis_validators(committed=False), expected, suite
         )
         if app.state_root_cache.rebuild_from_driver(driver) != root:
             raise ValueError("genesis state root does not match abci_genesis.hash")

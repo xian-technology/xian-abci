@@ -680,19 +680,22 @@ def build_local_network_genesis(
         validator_overrides["genesis_reward_keys"] = genesis_reward_keys
     if validator_constructor_overrides:
         validator_overrides.update(validator_constructor_overrides)
+    strict_accounts = (
+        account_policy is not None and RegistryPolicy.parse(account_policy).version == 2
+    )
+    if strict_accounts:
+        require_custody(
+            [founder_wallet.public_key, *genesis_nodes, *genesis_reward_keys.values()],
+            account_records or {},
+        )
     validator_entries = [_local_validator_entry(validator) for validator in validators]
     public_keys = [entry["pub_key"] for entry in validator_entries]
     suites = {ValidatorSuite.from_json_key(key) for key in public_keys}
     if len(suites) != 1:
         raise ValueError("genesis must allow exactly one validator key type")
     suite = suites.pop()
-    if account_policy is not None and RegistryPolicy.parse(account_policy).version == 2:
-        if suite is not ValidatorSuite.ML_DSA_65:
-            raise ValueError("strict genesis requires ML-DSA-65 validators")
-        require_custody(
-            [founder_wallet.public_key, *genesis_nodes, *genesis_reward_keys.values()],
-            account_records or {},
-        )
+    if strict_accounts and suite is not ValidatorSuite.ML_DSA_65:
+        raise ValueError("strict genesis requires ML-DSA-65 validators")
     if suite is ValidatorSuite.ML_DSA_65:
         validator_overrides.update(
             genesis_consensus_keys={
