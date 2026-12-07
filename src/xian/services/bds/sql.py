@@ -269,7 +269,8 @@ def insert_block():
         height, block_hash, block_time, block_time_iso, tx_count, app_hash, created_at
     )
     VALUES ($1, $2, $3, $4, $5, $6, $7)
-    ON CONFLICT (height) DO NOTHING;
+    ON CONFLICT DO NOTHING
+    RETURNING height;
     """
 
 
@@ -432,6 +433,14 @@ def select_block_identity():
     SELECT block_hash, app_hash
     FROM blocks
     WHERE height = $1;
+    """
+
+
+def select_block_identities():
+    return """
+    SELECT height, block_hash, app_hash
+    FROM blocks
+    WHERE height = ANY($1::bigint[]);
     """
 
 

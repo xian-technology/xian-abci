@@ -1,7 +1,11 @@
+import asyncio
 import json
+import os
 import unittest
 from datetime import UTC, datetime
+from uuid import uuid4
 
+import asyncpg
 from xian_runtime_types.time import Datetime
 
 from xian.execution_policy import current_execution_policy
@@ -20,12 +24,14 @@ class _FakeTransactionContext:
 
 
 class _FakeConnection:
-    def __init__(self):
+    def __init__(self, *, block_identity=None):
         self.execute_calls: list[tuple[str, tuple[object, ...]]] = []
         self.fetchval_calls: list[tuple[str, tuple[object, ...]]] = []
+        self.fetchrow_calls: list[tuple[str, tuple[object, ...]]] = []
         self.state_index: dict[str, tuple[int, str]] = {}
+        self.block_identity = block_identity
 
-    def transaction(self):
+    def transaction(self, *, isolation=None):
         return _FakeTransactionContext()
 
     async def execute(self, query: str, *args):
@@ -35,12 +41,16 @@ class _FakeConnection:
     async def fetchval(self, query: str, *args):
         if query == sql.select_execution_policy():
             return json.dumps(current_execution_policy())
+        if query == sql.insert_block():
+            self.execute_calls.append((query, args))
+            return args[0] if self.block_identity is None else None
         self.fetchval_calls.append((query, args))
         return len(self.fetchval_calls)
 
     async def fetchrow(self, query: str, *args):
         assert query == sql.select_block_identity()
-        return None
+        self.fetchrow_calls.append((query, args))
+        return self.block_identity
 
     async def fetch(self, query: str, keys: list[str]):
         assert "FROM state" in query
@@ -73,20 +83,89 @@ class _FakePool:
         return _FakeAcquireContext(self.connection)
 
 
-class _ExistingBlockDb:
-    def __init__(self, row):
-        self.row = row
-        self.fetchrow_calls: list[tuple[str, list[object]]] = []
+@unittest.skipUnless(os.environ.get("XIAN_TEST_BDS_DSN"), "requires PostgreSQL")
+class BdsConcurrentPersistenceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_concurrent_block_replay_projects_writes_once(self):
+        barrier = asyncio.Barrier(2)
 
-    async def fetchval(self, query: str, *args):
-        return json.dumps(current_execution_policy())
+        class ConcurrentInsertConnection(asyncpg.Connection):
+            async def execute(self, query, *args, **kwargs):
+                if query == sql.insert_block():
+                    await barrier.wait()
+                return await super().execute(query, *args, **kwargs)
 
-    async def fetchrow(self, query: str, args: list[object]):
-        self.fetchrow_calls.append((query, args))
-        return self.row
+            async def fetchval(self, query, *args, **kwargs):
+                if query == sql.insert_block():
+                    await barrier.wait()
+                return await super().fetchval(query, *args, **kwargs)
 
-    def acquire(self):
-        raise AssertionError("persist_block should not acquire when the height already exists")
+        dsn = os.environ["XIAN_TEST_BDS_DSN"]
+        schema = f"bds_replay_{uuid4().hex}"
+        admin = await asyncpg.connect(dsn)
+        self.addAsyncCleanup(admin.close)
+        await admin.execute(f"CREATE SCHEMA {schema}")
+        self.addAsyncCleanup(admin.execute, f"DROP SCHEMA {schema} CASCADE")
+
+        bds = BDS(BdsConfig())
+        bds.db.pool = await asyncpg.create_pool(
+            dsn,
+            min_size=2,
+            max_size=2,
+            server_settings={"search_path": schema},
+            connection_class=ConcurrentInsertConnection,
+        )
+        self.addAsyncCleanup(bds.close)
+        async with bds.db.acquire() as connection:
+            for create_table in (
+                sql.create_meta,
+                sql.create_blocks,
+                sql.create_transactions,
+                sql.create_addresses,
+                sql.create_state_changes,
+                sql.create_state,
+                sql.create_state_patches,
+            ):
+                await connection.execute(create_table())
+            now = datetime.now(UTC)
+            await connection.execute(
+                sql.upsert_execution_policy(), json.dumps(current_execution_policy()), now
+            )
+
+        key = "con_settings.enabled"
+        tx_data = {"sender": "alice", "nonce": 1, "contract": "con_settings", "function": "set"}
+        tx = BdsTransactionPayload(
+            tx_index=0,
+            envelope={"payload": tx_data},
+            payload=tx_data,
+            tx_result={
+                "hash": "TX-1",
+                "status": 0,
+                "chi_used": 12,
+                "state": [{"key": key, "value": False}],
+            },
+        )
+        payload = BdsBlockPayload(
+            block_meta={"height": 12, "hash": "BLOCK-12", "nanos": 12},
+            block_time=now,
+            app_hash="APP-12",
+            transactions=[tx],
+            state_patches=[{"changes": [{"key": key, "value": True}]}],
+            state_patch_hash="PATCH-12",
+        )
+
+        async with asyncio.timeout(10):
+            persisted = await asyncio.gather(bds.persist_block(payload), bds.persist_block(payload))
+
+        self.assertEqual(persisted, [True, True])
+        self.assertEqual(
+            await bds.db.fetchval("SELECT tx_count FROM addresses WHERE address = 'alice'"), 1
+        )
+        changes = await bds.db.fetch(
+            "SELECT origin_type, previous_tx_hash FROM state_changes ORDER BY tx_index"
+        )
+        self.assertEqual(
+            [tuple(row) for row in changes], [("transaction", None), ("state_patch", "TX-1")]
+        )
 
 
 class BdsPersistenceTests(unittest.IsolatedAsyncioTestCase):
@@ -397,13 +476,17 @@ def balance_of(address: str):
             transactions=[],
         )
         bds = BDS(BdsConfig())
-        bds.db = _ExistingBlockDb({"block_hash": "BLOCK-12", "app_hash": "APP-12"})
+        connection = _FakeConnection(
+            block_identity={"block_hash": "BLOCK-12", "app_hash": "APP-12"}
+        )
+        bds.db.pool = _FakePool(connection)
 
         self.assertTrue(await bds.persist_block(payload))
         self.assertEqual(
-            bds.db.fetchrow_calls,
-            [(sql.select_block_identity(), [12])],
+            connection.fetchrow_calls,
+            [(sql.select_block_identity(), (12,))],
         )
+        self.assertEqual([query for query, _ in connection.execute_calls], [sql.insert_block()])
 
     async def test_persist_block_rejects_existing_mismatched_block_identity(self):
         payload = BdsBlockPayload(
@@ -412,14 +495,20 @@ def balance_of(address: str):
             app_hash="APP-12",
             transactions=[],
         )
-        bds = BDS(BdsConfig())
-        bds.db = _ExistingBlockDb({"block_hash": "BLOCK-OLD", "app_hash": "APP-OLD"})
+        for indexed_identity in (
+            {"block_hash": "BLOCK-OLD", "app_hash": "APP-12"},
+            {"block_hash": "BLOCK-12", "app_hash": "APP-OLD"},
+        ):
+            with self.subTest(indexed_identity=indexed_identity):
+                bds = BDS(BdsConfig())
+                connection = _FakeConnection(block_identity=indexed_identity)
+                bds.db.pool = _FakePool(connection)
 
-        self.assertFalse(await bds.persist_block(payload))
-        self.assertEqual(
-            bds.db.fetchrow_calls,
-            [(sql.select_block_identity(), [12])],
-        )
+                self.assertFalse(await bds.persist_block(payload))
+                self.assertEqual(connection.fetchrow_calls, [(sql.select_block_identity(), (12,))])
+                self.assertEqual(
+                    [query for query, _ in connection.execute_calls], [sql.insert_block()]
+                )
 
     async def test_persist_transaction_accepts_null_rewards(self):
         bds = BDS(BdsConfig())

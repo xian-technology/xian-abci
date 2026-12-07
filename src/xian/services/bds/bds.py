@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
+from itertools import batched
 from pathlib import Path
 from timeit import default_timer as timer
 from typing import Any
@@ -148,6 +149,7 @@ class SpoolStatusSnapshot:
 
 class BDS:
     CATCHUP_RETRY_DELAY_SECONDS = 2.0
+    SPOOL_COMPACTION_BATCH_SIZE = 1_000
 
     def __init__(self, config: BdsConfig):
         self.config = config
@@ -250,14 +252,19 @@ class BDS:
     def _next_expected_height(self) -> int:
         return max((self._indexed_height or 0) + 1, self.first_height)
 
-    def _validated_spool_files(self) -> list[Path]:
-        paths = self._pending_spool_files()
-        for path in paths:
-            self._read_spool_file(path)
-        return paths
+    def _validated_spool_blocks(self) -> dict[Path, tuple[int, str, str]]:
+        blocks = {}
+        for path in self._pending_spool_files():
+            payload = self._read_spool_file(path)
+            blocks[path] = (
+                int(payload.block_meta["height"]),
+                payload.block_meta["hash"],
+                payload.app_hash,
+            )
+        return blocks
 
     async def compact_spool(self) -> dict[str, Any]:
-        paths = self._validated_spool_files()
+        blocks = self._validated_spool_blocks()
         indexed_height = await self.db.fetchval("SELECT MAX(height) FROM blocks")
         removed_files = 0
         removed_bytes = 0
@@ -267,25 +274,24 @@ class BDS:
             removed_temp_files += 1
             temp_path.unlink(missing_ok=True)
 
-        if indexed_height is None:
-            return {
-                "indexed_height": None,
-                "removed_files": removed_files,
-                "removed_bytes": removed_bytes,
-                "removed_temp_files": removed_temp_files,
-                "kept_files": len(self._pending_spool_files()),
-            }
-
-        for spool_path in paths:
-            spool_height = int(self._read_spool_file(spool_path).block_meta["height"])
-            if spool_height > int(indexed_height):
-                continue
-            removed_bytes += spool_path.stat().st_size
-            removed_files += 1
-            spool_path.unlink(missing_ok=True)
+        if indexed_height is not None:
+            candidates = (
+                (path, identity)
+                for path, identity in blocks.items()
+                if identity[0] <= indexed_height
+            )
+            for batch in batched(candidates, self.SPOOL_COMPACTION_BATCH_SIZE):
+                heights = [height for _, (height, _, _) in batch]
+                rows = await self.db.fetch(sql.select_block_identities(), [heights])
+                indexed = {(row["height"], row["block_hash"], row["app_hash"]) for row in rows}
+                for path, identity in batch:
+                    if identity in indexed:
+                        removed_bytes += path.stat().st_size
+                        removed_files += 1
+                        path.unlink(missing_ok=True)
 
         return {
-            "indexed_height": int(indexed_height),
+            "indexed_height": indexed_height,
             "removed_files": removed_files,
             "removed_bytes": removed_bytes,
             "removed_temp_files": removed_temp_files,
@@ -314,13 +320,11 @@ class BDS:
         }
 
     async def _drain_available_spool(self) -> bool:
-        for path in self._validated_spool_files():
-            payload = self._read_spool_file(path)
-            height = int(payload.block_meta["height"])
+        for path, (height, _, _) in self._validated_spool_blocks().items():
             expected = self._next_expected_height()
             if height < expected:
                 continue
-            if height != expected or not await self.persist_block(payload):
+            if height != expected or not await self.persist_block(self._read_spool_file(path)):
                 return False
             self._indexed_height = height
         return True
@@ -632,7 +636,7 @@ class BDS:
 
         async with self.db.acquire() as connection:
             async with connection.transaction():
-                await connection.execute(
+                inserted_height = await connection.fetchval(
                     sql.insert_block(),
                     0,
                     GENESIS_BLOCK_HASH,
@@ -642,6 +646,8 @@ class BDS:
                     GENESIS_BLOCK_HASH,
                     block_time,
                 )
+                if inserted_height is None:
+                    return
                 await connection.execute(
                     sql.insert_transaction(),
                     GENESIS_TX_HASH,
@@ -734,43 +740,28 @@ class BDS:
         start_time = timer()
         created_at = utc_datetime(payload.block_time)
         state_patches = payload.state_patches or []
+        height = payload.block_meta["height"]
+        block_hash = payload.block_meta["hash"]
 
         try:
-            existing_block = await self.db.fetchrow(
-                sql.select_block_identity(),
-                [payload.block_meta["height"]],
-            )
-            if existing_block is not None:
-                expected_block_hash = payload.block_meta["hash"]
-                expected_app_hash = payload.app_hash
-                if (
-                    existing_block["block_hash"] == expected_block_hash
-                    and existing_block["app_hash"] == expected_app_hash
-                ):
-                    return True
-                logger.error(
-                    "BDS block identity mismatch at height {}: indexed "
-                    "block_hash={} app_hash={}, incoming block_hash={} app_hash={}",
-                    payload.block_meta["height"],
-                    existing_block["block_hash"],
-                    existing_block["app_hash"],
-                    expected_block_hash,
-                    expected_app_hash,
-                )
-                return False
-
             async with self.db.acquire() as connection:
-                async with connection.transaction():
-                    await connection.execute(
+                # Read committed gives the identity query a fresh snapshot after
+                # the insert waits for another writer at the same height.
+                async with connection.transaction(isolation="read_committed"):
+                    inserted_height = await connection.fetchval(
                         sql.insert_block(),
-                        payload.block_meta["height"],
-                        payload.block_meta["hash"],
+                        height,
+                        block_hash,
                         payload.block_meta["nanos"],
                         created_at,
                         len(payload.transactions),
                         payload.app_hash,
                         created_at,
                     )
+                    if inserted_height is None:
+                        return await self._matches_indexed_block(
+                            connection, height, block_hash, payload.app_hash
+                        )
 
                     touched_keys = {
                         state_change["key"]
@@ -810,17 +801,35 @@ class BDS:
                             tx_index=patch_tx_index,
                         )
         except Exception:
-            logger.bind(block_height=payload.block_meta["height"]).exception(
-                "Failed to persist block to BDS"
-            )
+            logger.bind(block_height=height).exception("Failed to persist block to BDS")
             return False
 
         logger.debug(
             "Saved block {} to BDS in {:.3f} seconds",
-            payload.block_meta["height"],
+            height,
             timer() - start_time,
         )
         return True
+
+    @staticmethod
+    async def _matches_indexed_block(
+        connection, height: int, block_hash: str, app_hash: str
+    ) -> bool:
+        existing = await connection.fetchrow(sql.select_block_identity(), height)
+        if existing is None:
+            raise RuntimeError(f"BDS block insert conflicted but height {height} is absent")
+        if existing["block_hash"] == block_hash and existing["app_hash"] == app_hash:
+            return True
+        logger.error(
+            "BDS block identity mismatch at height {}: indexed "
+            "block_hash={} app_hash={}, incoming block_hash={} app_hash={}",
+            height,
+            existing["block_hash"],
+            existing["app_hash"],
+            block_hash,
+            app_hash,
+        )
+        return False
 
     async def _persist_transaction(
         self,

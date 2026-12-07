@@ -148,9 +148,7 @@ class BdsWorkerTests(unittest.IsolatedAsyncioTestCase):
                     "indexed_height": 16647,
                     "indexed_block_hash": "BLOCK-16647",
                     "indexed_block_time": 16647,
-                    "indexed_block_time_iso": datetime(
-                        2026, 1, 1, tzinfo=UTC
-                    ),
+                    "indexed_block_time_iso": datetime(2026, 1, 1, tzinfo=UTC),
                     "indexed_tx_count": 3,
                     "indexed_app_hash": "APP-16647",
                 }
@@ -165,9 +163,7 @@ class BdsWorkerTests(unittest.IsolatedAsyncioTestCase):
                 {
                     "level": "error",
                     "code": "indexed_height_ahead",
-                    "message": (
-                        "BDS indexed height is ahead of the current chain height"
-                    ),
+                    "message": ("BDS indexed height is ahead of the current chain height"),
                     "current_block_height": 60,
                     "indexed_height": 16647,
                     "value": 16587,
@@ -184,33 +180,43 @@ class BdsWorkerTests(unittest.IsolatedAsyncioTestCase):
 
             spool_entries = await bds.get_spool_entries(limit=10, offset=0)
 
-            self.assertEqual(
-                [entry["block_height"] for entry in spool_entries], [11, 12]
-            )
+            self.assertEqual([entry["block_height"] for entry in spool_entries], [11, 12])
             self.assertEqual(spool_entries[0]["block_hash"], "A")
             self.assertEqual(spool_entries[1]["block_hash"], "B")
 
-    async def test_compact_spool_removes_stale_entries_only(self):
+    async def test_compact_spool_removes_only_matching_indexed_blocks(self):
         with TemporaryDirectory() as spool_dir:
             bds = _RecordingBDS(spool_dir)
-            Path(spool_dir).mkdir(parents=True, exist_ok=True)
-            _legacy_spool(bds, _payload(8, "STALE"))
+            _legacy_spool(bds, _payload(7, "MISSING"))
+            _legacy_spool(bds, _payload(8, "MATCH"))
+            _legacy_spool(bds, _payload(9, "BLOCK-CONFLICT"))
+            _legacy_spool(bds, _payload(10, "APP-CONFLICT"))
             _legacy_spool(bds, _payload(12, "FRESH"))
-            (Path(spool_dir) / "orphan.json.tmp").write_text(
-                "temp", encoding="utf-8"
-            )
+            expected_bytes = next(bds.spool_dir.glob("*-MATCH.json")).stat().st_size
+            (Path(spool_dir) / "orphan.json.tmp").write_text("temp", encoding="utf-8")
             bds.db.fetchval = AsyncMock(return_value=10)
+            bds.db.fetch = AsyncMock(
+                return_value=[
+                    {"height": 8, "block_hash": "MATCH", "app_hash": "APP-8"},
+                    {"height": 9, "block_hash": "OTHER-BLOCK", "app_hash": "APP-9"},
+                    {"height": 10, "block_hash": "APP-CONFLICT", "app_hash": "OTHER-APP"},
+                ]
+            )
 
             result = await bds.compact_spool()
 
             self.assertEqual(result["indexed_height"], 10)
             self.assertEqual(result["removed_files"], 1)
+            self.assertEqual(result["removed_bytes"], expected_bytes)
             self.assertEqual(result["removed_temp_files"], 1)
-            self.assertEqual(result["kept_files"], 1)
+            self.assertEqual(result["kept_files"], 4)
             self.assertFalse((Path(spool_dir) / "orphan.json.tmp").exists())
             remaining = sorted(Path(spool_dir).glob("*.json"))
-            self.assertEqual(len(remaining), 1)
-            self.assertTrue(remaining[0].name.endswith("-FRESH.json"))
+            self.assertEqual(
+                [path.stem.split("-", 1)[1] for path in remaining],
+                ["MISSING", "BLOCK-CONFLICT", "APP-CONFLICT", "FRESH"],
+            )
+            bds.db.fetch.assert_awaited_once()
 
     async def test_drain_spool_replays_and_flushes_pending_entries(self):
         with TemporaryDirectory() as spool_dir:
@@ -219,15 +225,19 @@ class BdsWorkerTests(unittest.IsolatedAsyncioTestCase):
             _legacy_spool(bds, _payload(11, "A"))
             _legacy_spool(bds, _payload(12, "B"))
             bds.db.fetchval = AsyncMock(side_effect=[10, 12])
+            bds.db.fetch = AsyncMock(
+                return_value=[
+                    {"height": 11, "block_hash": "A", "app_hash": "APP-11"},
+                    {"height": 12, "block_hash": "B", "app_hash": "APP-12"},
+                ]
+            )
             bds.db.fetchrow = AsyncMock(
                 return_value={
                     "indexed_block_count": 12,
                     "indexed_height": 12,
                     "indexed_block_hash": "BLOCK-12",
                     "indexed_block_time": 12,
-                    "indexed_block_time_iso": datetime(
-                        2026, 1, 12, tzinfo=UTC
-                    ),
+                    "indexed_block_time_iso": datetime(2026, 1, 12, tzinfo=UTC),
                     "indexed_tx_count": 2,
                     "indexed_app_hash": "APP-12",
                 }
