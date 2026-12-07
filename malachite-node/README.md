@@ -70,12 +70,15 @@ conflicting votes. The protocol does not relay pending evidence separately
 and does not carry proposal-equivocation or light-client attack proofs.
 
 The application stages execution against the agreed parent height and root. The
-node journals the decided block and its receipts in redb, then asks the
-application to commit that exact block ID, height, and root. The application
-persists that checkpoint with the state in one LMDB transaction. On startup the
-node either replays the journal against the parent or publishes the saved
-receipts for the checkpoint already committed by the application. Keep the
-Rust store, consensus WAL, network and validator keys, validator signing journal,
+node durably writes the block, receipts, and transaction index directly to their
+final redb locations. A pending checkpoint hides those records until the
+application commits the exact block ID, height, and root in LMDB. The node clears
+that checkpoint and advances the durable head in one write transaction. On
+startup the node either replays the journal against the parent or publishes the
+records already committed by the application. An unfinished decision requires a
+runtime that understands its pending checkpoint format.
+
+Keep the Rust store, consensus WAL, network and validator keys, validator signing journal,
 and Xian application store together when restarting a validator. By default
 the journal lives at `<validator_key>.signing.redb`. One native process can
 hold a local journal at a time. If signing history is lost, retire the former

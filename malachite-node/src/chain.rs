@@ -424,7 +424,7 @@ impl<'a> BlockCommit<'a> {
         value: &BlockValue,
     ) -> Result<ChainState> {
         let stage_started = Instant::now();
-        block_in_place(|| self.store.stage(decision))?;
+        block_in_place(|| self.store.stage(decision, &value.txs))?;
         tracing::trace!(height = decision.height, elapsed = ?stage_started.elapsed(), "stage application decision");
         commit_application(app, decision).await?;
         let publish_started = Instant::now();

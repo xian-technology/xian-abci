@@ -3,7 +3,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
-use redb::{Database, ReadableTable, TableDefinition};
+use redb::{Database, ReadTransaction, ReadableTable, TableDefinition, WriteTransaction};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
@@ -18,6 +18,9 @@ const TXS: TableDefinition<&[u8; 32], (u64, u32)> = TableDefinition::new("transa
 const PARTS: TableDefinition<(u64, &[u8; 32]), &[u8]> = TableDefinition::new("proposal_parts");
 const SYNCED: TableDefinition<(u64, &[u8; 32]), &[u8]> = TableDefinition::new("synced_values");
 const LOCAL: TableDefinition<(u64, u32), &[u8; 32]> = TableDefinition::new("local_proposals");
+const PENDING: &str = "pending";
+// Legacy records in this slot start with a nonzero Postcard block height.
+const PENDING_BLOCK_PREFIX: &[u8] = b"\0xian-block/1";
 
 #[derive(Serialize, Deserialize)]
 pub struct ChainState {
@@ -48,6 +51,39 @@ pub struct Decision {
     pub response: Vec<u8>,
     #[serde(with = "serde_bytes")]
     pub app_hash: Vec<u8>,
+}
+
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
+struct PendingBlock {
+    height: u64,
+    hash: [u8; 32],
+    app_hash: [u8; 32],
+}
+
+impl PendingBlock {
+    fn for_decision(decision: &Decision) -> Result<Self> {
+        ensure!(decision.height > 0, "cannot stage block height zero");
+        Ok(Self {
+            height: decision.height,
+            hash: decision.hash,
+            app_hash: decision.app_hash.as_slice().try_into()?,
+        })
+    }
+
+    fn encode(&self) -> Result<Vec<u8>> {
+        let mut bytes = PENDING_BLOCK_PREFIX.to_vec();
+        bytes.extend(postcard::to_allocvec(self)?);
+        Ok(bytes)
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Option<Self>> {
+        let Some(payload) = bytes.strip_prefix(PENDING_BLOCK_PREFIX) else {
+            return Ok(None);
+        };
+        let pending: Self = postcard::from_bytes(payload)?;
+        ensure!(pending.height > 0, "invalid pending block height");
+        Ok(Some(pending))
+    }
 }
 
 pub struct Store(Database, watch::Sender<u64>);
@@ -131,7 +167,24 @@ impl Store {
     }
 
     pub fn pending(&self) -> Result<Option<Decision>> {
-        self.read_record("pending")
+        let read = self.0.begin_read()?;
+        let meta = read.open_table(STATE)?;
+        let Some(record) = meta.get(PENDING)? else {
+            return Ok(None);
+        };
+        let Some(pending) = PendingBlock::decode(record.value())? else {
+            return Ok(Some(postcard::from_bytes(record.value())?));
+        };
+        let blocks = read.open_table(BLOCKS)?;
+        let bytes = blocks
+            .get(pending.height)?
+            .context("missing staged block")?;
+        let decision = postcard::from_bytes(bytes.value())?;
+        ensure!(
+            PendingBlock::for_decision(&decision)? == pending,
+            "staged block does not match pending checkpoint"
+        );
+        Ok(Some(decision))
     }
 
     fn read_record<T: serde::de::DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
@@ -147,8 +200,24 @@ impl Store {
         self.insert_record("chain", genesis)
     }
 
-    pub fn stage(&self, decision: &Decision) -> Result<()> {
-        self.insert_record("pending", decision)
+    pub fn stage(&self, decision: &Decision, txs: &[Vec<u8>]) -> Result<()> {
+        let pending = PendingBlock::for_decision(decision)?.encode()?;
+        let record = postcard::to_allocvec(decision)?;
+        let write = self.0.begin_write()?;
+        {
+            let mut meta = write.open_table(STATE)?;
+            ensure!(meta.get(PENDING)?.is_none(), "a block is already staged");
+            let mut blocks = write.open_table(BLOCKS)?;
+            ensure!(
+                blocks.get(decision.height)?.is_none(),
+                "block height already exists in Rust chain store"
+            );
+            blocks.insert(decision.height, record.as_slice())?;
+            index_transactions(&write, decision.height, txs)?;
+            meta.insert(PENDING, pending.as_slice())?;
+        }
+        write.commit()?;
+        Ok(())
     }
 
     fn insert_record<T: Serialize>(&self, key: &str, data: &T) -> Result<()> {
@@ -206,35 +275,14 @@ impl Store {
         let write = self.0.begin_write()?;
         {
             let mut meta = write.open_table(STATE)?;
-            let mut blocks = write.open_table(BLOCKS)?;
-            let mut index = write.open_table(TXS)?;
-            let mut parts = write.open_table(PARTS)?;
-            let mut local = write.open_table(LOCAL)?;
-            let mut synced = write.open_table(SYNCED)?;
-            let pending = meta
-                .remove("pending")?
-                .context("pending decision disappeared")?;
-            blocks.insert(decision.height, pending.value())?;
-            drop(pending);
-            meta.insert("chain", postcard::to_allocvec(&state)?.as_slice())?;
-            for (position, tx) in txs.iter().enumerate() {
-                let key = tx_hash(tx);
-                if index.get(&key)?.is_none() {
-                    index.insert(&key, (decision.height, position.try_into()?))?;
-                }
+            {
+                let pending = meta
+                    .remove(PENDING)?
+                    .context("pending decision disappeared")?;
+                finish_pending(&write, pending.value(), decision, txs)?;
             }
-            parts.retain_in(
-                (decision.height, &[0; 32])..=(decision.height, &[255; 32]),
-                |_, _| false,
-            )?;
-            synced.retain_in(
-                (decision.height, &[0; 32])..=(decision.height, &[255; 32]),
-                |_, _| false,
-            )?;
-            local.retain_in(
-                (decision.height, 0)..=(decision.height, u32::MAX),
-                |_, _| false,
-            )?;
+            meta.insert("chain", postcard::to_allocvec(&state)?.as_slice())?;
+            remove_proposal_inputs(&write, decision.height)?;
             evidence::remove_included(&write, included_evidence)?;
         }
         write.commit()?;
@@ -244,6 +292,9 @@ impl Store {
 
     pub fn block(&self, height: u64) -> Result<Option<Decision>> {
         let read = self.0.begin_read()?;
+        if height > latest_visible_height(&read)? {
+            return Ok(None);
+        }
         let table = read.open_table(BLOCKS)?;
         table
             .get(height)?
@@ -253,9 +304,13 @@ impl Store {
 
     pub fn range(&self, range: RangeInclusive<u64>, limit: usize) -> Result<Vec<Decision>> {
         let read = self.0.begin_read()?;
+        let end = (*range.end()).min(latest_visible_height(&read)?);
+        if *range.start() > end {
+            return Ok(Vec::new());
+        }
         let table = read.open_table(BLOCKS)?;
         table
-            .range(range)?
+            .range(*range.start()..=end)?
             .take(limit)
             .map(|row| {
                 let (_, entry) = row?;
@@ -272,6 +327,9 @@ impl Store {
             return Ok(None);
         };
         let (height, offset) = location.value();
+        if height > latest_visible_height(&read)? {
+            return Ok(None);
+        }
         let data = blocks.get(height)?.context("missing indexed block")?;
         Ok(Some((postcard::from_bytes(data.value())?, offset as usize)))
     }
@@ -356,6 +414,65 @@ impl Store {
     }
 }
 
+fn latest_visible_height(read: &ReadTransaction) -> Result<u64> {
+    // Use the reader's own snapshot. A concurrent commit must not let it see
+    // a staged row through a separate, newer read of the published height.
+    let meta = read.open_table(STATE)?;
+    if let Some(record) = meta.get(PENDING)?
+        && let Some(pending) = PendingBlock::decode(record.value())?
+    {
+        return Ok(pending.height - 1);
+    }
+    Ok(u64::MAX)
+}
+
+fn finish_pending(
+    write: &WriteTransaction,
+    record: &[u8],
+    decision: &Decision,
+    txs: &[Vec<u8>],
+) -> Result<()> {
+    if let Some(pending) = PendingBlock::decode(record)? {
+        ensure!(
+            pending == PendingBlock::for_decision(decision)?,
+            "publication does not match staged checkpoint"
+        );
+        return Ok(());
+    }
+    // Finish a durable decision left by a node that staged its full record
+    // in the metadata table. Committed rows retain their existing format.
+    let legacy: Decision = postcard::from_bytes(record)?;
+    ensure!(
+        &legacy == decision,
+        "publication does not match legacy journal"
+    );
+    write.open_table(BLOCKS)?.insert(decision.height, record)?;
+    index_transactions(write, decision.height, txs)
+}
+
+fn index_transactions(write: &WriteTransaction, height: u64, txs: &[Vec<u8>]) -> Result<()> {
+    let mut index = write.open_table(TXS)?;
+    for (position, tx) in txs.iter().enumerate() {
+        let key = tx_hash(tx);
+        if index.get(&key)?.is_none() {
+            index.insert(&key, (height, position.try_into()?))?;
+        }
+    }
+    Ok(())
+}
+
+fn remove_proposal_inputs(write: &WriteTransaction, height: u64) -> Result<()> {
+    let bytes = (height, &[0; 32])..=(height, &[255; 32]);
+    write
+        .open_table(PARTS)?
+        .retain_in(bytes.clone(), |_, _| false)?;
+    write.open_table(SYNCED)?.retain_in(bytes, |_, _| false)?;
+    write
+        .open_table(LOCAL)?
+        .retain_in((height, 0)..=(height, u32::MAX), |_, _| false)?;
+    Ok(())
+}
+
 pub fn tx_hash(tx: &[u8]) -> [u8; 32] {
     Sha256::digest(tx).into()
 }
@@ -385,7 +502,7 @@ mod tests {
         }
     }
 
-    fn decision() -> Decision {
+    fn sample_decision() -> Decision {
         Decision {
             height: 1,
             time_nanos: 20,
@@ -403,15 +520,24 @@ mod tests {
     #[test]
     fn pending_record_survives_reopen_without_exposing_a_block() {
         let path = tempfile::tempdir().unwrap();
-        let decision = decision();
+        let decision = sample_decision();
         let store = Store::open(path.path()).unwrap();
         let before_commit = store.committed_heights();
         store.init(&genesis()).unwrap();
-        store.stage(&decision).unwrap();
+        let txs = [b"first".to_vec()];
+        let hash = tx_hash(&txs[0]);
+        store.stage(&decision, &txs).unwrap();
+        {
+            let read = store.0.begin_read().unwrap();
+            let blocks = read.open_table(BLOCKS).unwrap();
+            assert!(blocks.get(decision.height).unwrap().is_some());
+            let index = read.open_table(TXS).unwrap();
+            assert_eq!(index.get(&hash).unwrap().unwrap().value(), (1, 0));
+        }
         assert!(!before_commit.has_changed().unwrap());
-        let hash = tx_hash(b"first");
         assert!(store.transaction(&hash).unwrap().is_none());
         assert!(store.block(1).unwrap().is_none());
+        assert!(store.range(1..=1, 1).unwrap().is_empty());
         drop(store);
 
         let store = Store::open(path.path()).unwrap();
@@ -420,9 +546,12 @@ mod tests {
         let pending = store.pending().unwrap().unwrap();
         assert_eq!(pending.hash, decision.hash);
         let mut completed = store.committed_heights();
-        store
-            .complete(&state, &pending, &[b"first".to_vec()], &[])
-            .unwrap();
+        let mut wrong = sample_decision();
+        wrong.app_hash[0] ^= 1;
+        assert!(store.complete(&state, &wrong, &txs, &[]).is_err());
+        assert!(!completed.has_changed().unwrap());
+        assert!(store.transaction(&hash).unwrap().is_none());
+        store.complete(&state, &pending, &txs, &[]).unwrap();
         assert!(completed.has_changed().unwrap());
         assert_eq!(*completed.borrow_and_update(), 1);
         assert!(store.transaction(&hash).unwrap().is_some());
@@ -436,6 +565,30 @@ mod tests {
         assert_eq!(head.height, block.height);
         assert_eq!(head.app_hash, block.app_hash);
         assert_eq!(block.response, decision.response);
+    }
+
+    #[test]
+    fn publishes_pending_decision_written_by_an_older_node() {
+        let path = tempfile::tempdir().unwrap();
+        let prior = genesis();
+        let decision = sample_decision();
+        {
+            let store = Store::open(path.path()).unwrap();
+            store.init(&prior).unwrap();
+            store.insert_record("pending", &decision).unwrap();
+        }
+
+        let store = Store::open(path.path()).unwrap();
+        assert!(store.block(1).unwrap().is_none());
+        let pending = store.pending().unwrap().unwrap();
+        assert!(pending == decision);
+        store
+            .complete(&prior, &pending, &[b"legacy".to_vec()], &[])
+            .unwrap();
+        let (block, offset) = store.transaction(&tx_hash(b"legacy")).unwrap().unwrap();
+        assert_eq!(offset, 0);
+        assert!(block == decision);
+        assert_eq!(store.published_height(), 1);
     }
 
     #[test]

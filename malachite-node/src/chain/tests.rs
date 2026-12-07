@@ -67,7 +67,7 @@ async fn vote_evidence_uses_historical_validator_power_and_time_after_restart() 
     {
         let store = Store::open(dir.path()).unwrap();
         store.init(&prior).unwrap();
-        store.stage(&first).unwrap();
+        store.stage(&first, &[]).unwrap();
         store.complete(&prior, &first, &[], &[]).unwrap();
         store.record_evidence(std::slice::from_ref(&proof)).unwrap();
     }
@@ -250,7 +250,9 @@ async fn recover_with_pending(already_committed: bool, expected_error: Option<&s
     {
         let store = Store::open(&db_path).unwrap();
         store.init(&prior).unwrap();
-        store.stage(&decision).unwrap();
+        store
+            .stage(&decision, &[b"xian transaction".to_vec()])
+            .unwrap();
         assert!(store.block(1).unwrap().is_none());
     }
 
