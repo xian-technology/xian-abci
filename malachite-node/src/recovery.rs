@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Read, Seek, Write, sink};
+use std::io::{self, BufReader, BufWriter, Read, Seek, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
@@ -76,16 +76,18 @@ pub fn export(settings: &Settings, output: &Path) -> Result<Value> {
     );
 
     let mut temporary = tempfile::NamedTempFile::new_in(output_directory(output))?;
-    write_history(BufWriter::new(temporary.as_file_mut()), &store, &checkpoint)?;
+    let digest = write_history(BufWriter::new(temporary.as_file_mut()), &store, &checkpoint)?;
     temporary.as_file_mut().sync_all()?;
-    temporary.as_file_mut().rewind()?;
-    let digest = copy_and_hash(temporary.as_file_mut(), &mut sink())?;
     temporary.persist_noclobber(output)?;
     File::open(output_directory(output))?.sync_all()?;
     Ok(checkpoint.report(&genesis, digest))
 }
 
-fn write_history(mut output: impl Write, store: &Store, checkpoint: &Checkpoint) -> Result<()> {
+fn write_history(output: impl Write, store: &Store, checkpoint: &Checkpoint) -> Result<[u8; 32]> {
+    let mut output = DigestWriter {
+        inner: output,
+        digest: Sha256::new(),
+    };
     output.write_all(MAGIC)?;
     write_frame(&mut output, checkpoint, MAX_HEADER)?;
     for height in 1..=checkpoint.height {
@@ -95,7 +97,24 @@ fn write_history(mut output: impl Write, store: &Store, checkpoint: &Checkpoint)
         write_frame(&mut output, &decision, MAX_RECORD)?;
     }
     output.flush()?;
-    Ok(())
+    Ok(output.digest.finalize().into())
+}
+
+struct DigestWriter<W> {
+    inner: W,
+    digest: Sha256,
+}
+
+impl<W: Write> Write for DigestWriter<W> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let written = self.inner.write(data)?;
+        self.digest.update(&data[..written]);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
 }
 
 pub async fn restore(settings: &Settings, archive: &Path, trust: Trust) -> Result<Value> {
@@ -269,4 +288,43 @@ fn read_frame<T: serde::de::DeserializeOwned>(input: &mut impl Read, max: usize)
     let (value, remainder) = postcard::take_from_bytes(&buffer)?;
     ensure!(remainder.is_empty(), "checkpoint frame has trailing bytes");
     Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct ShortWriter(Vec<u8>);
+
+    impl Write for ShortWriter {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            self.0.write(&data[..data.len().min(7)])
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn archive_digest_matches_existing_wire_format_through_short_writes() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path()).unwrap();
+        let checkpoint = Checkpoint {
+            domain: [1; 32],
+            height: 0,
+            block_hash: [2; 32],
+            app_hash: [3; 32],
+        };
+        let mut reference = MAGIC.to_vec();
+        write_frame(&mut reference, &checkpoint, MAX_HEADER).unwrap();
+
+        let mut output = ShortWriter::default();
+        let digest: [u8; 32] = write_history(&mut output, &store, &checkpoint).unwrap();
+
+        assert_eq!(output.0, reference);
+        assert_eq!(digest, <[u8; 32]>::from(Sha256::digest(&reference)));
+        assert_eq!(read_header(&mut output.0.as_slice()).unwrap(), checkpoint);
+    }
 }

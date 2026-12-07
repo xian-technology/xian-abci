@@ -100,6 +100,23 @@ Transaction relay sends pending transactions to configured TCP peers,
 deduplicates received bytes, and rechecks the bounded queue against
 committed state.
 
+## Snapshot and retention responsibilities
+
+Malachite ValueSync fetches decided values and certificates. Xian supplies
+the retained history and owns application snapshots, their verification, and
+the storage retention policy. The native node serves the chain from height
+one. Replay requires an archival source until a verified snapshot path is
+available.
+
+A future fast restore can reuse Xian's state-root recomputation. To accept an
+image, bind the recomputed root at height H to the certified successor at H+1
+and authenticate the validator sets used to verify that certificate. Restore
+the matching Rust and LMDB checkpoints, the certificate, the current and
+next validator sets, and evidence history required by the committed policy.
+Only then can a replica advertise a higher history floor. Any pruning policy
+must also preserve an archival source and disclose the new earliest height to
+receipt and event consumers.
+
 ## Committed block and transaction feeds
 
 Use `GET /committed_blocks?after_height=0&limit=1&wait_ms=1000` to replay
