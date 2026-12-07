@@ -23,6 +23,7 @@ class _FakeConnection:
     def __init__(self):
         self.execute_calls: list[tuple[str, tuple[object, ...]]] = []
         self.fetchval_calls: list[tuple[str, tuple[object, ...]]] = []
+        self.state_index: dict[str, tuple[int, str]] = {}
 
     def transaction(self):
         return _FakeTransactionContext()
@@ -36,6 +37,18 @@ class _FakeConnection:
             return json.dumps(current_execution_policy())
         self.fetchval_calls.append((query, args))
         return len(self.fetchval_calls)
+
+    async def fetchrow(self, query: str, *args):
+        assert query == sql.select_block_identity()
+        return None
+
+    async def fetch(self, query: str, keys: list[str]):
+        assert "FROM state" in query
+        return [
+            {"key": key, "last_change_id": change_id, "last_tx_hash": tx_hash}
+            for key, (change_id, tx_hash) in self.state_index.items()
+            if key in keys
+        ]
 
 
 class _FakeAcquireContext:
@@ -77,6 +90,58 @@ class _ExistingBlockDb:
 
 
 class BdsPersistenceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_persist_block_links_patch_writes_to_previous_state(self):
+        key = "con_settings.enabled"
+        bds = BDS(BdsConfig())
+        connection = _FakeConnection()
+        connection.state_index[key] = (42, "PREVIOUS-TX")
+        bds.db.pool = _FakePool(connection)
+        payload = BdsBlockPayload(
+            block_meta={"height": 12, "hash": "BLOCK-12", "nanos": 12},
+            block_time=datetime(2026, 1, 1, tzinfo=UTC),
+            app_hash="APP-12",
+            state_patches=[{"changes": [{"key": key, "value": True}]}],
+            state_patch_hash="PATCH-12",
+        )
+
+        self.assertTrue(await bds.persist_block(payload))
+
+        change = next(
+            args for query, args in connection.fetchval_calls if query == sql.insert_state_change()
+        )
+        self.assertEqual(change[4], 0)
+        self.assertEqual(change[6], key)
+        self.assertEqual(change[8:11], (42, "PREVIOUS-TX", "state_patch"))
+
+    async def test_persist_block_places_patch_after_sparse_transaction_indices(self):
+        bds = BDS(BdsConfig())
+        connection = _FakeConnection()
+        bds.db.pool = _FakePool(connection)
+        tx_data = {"sender": "alice", "nonce": 1, "contract": "currency", "function": "transfer"}
+        tx = BdsTransactionPayload(
+            tx_index=1,
+            envelope={"payload": tx_data},
+            payload=tx_data,
+            tx_result={"hash": "TX-1", "status": 0, "chi_used": 12, "state": []},
+        )
+        payload = BdsBlockPayload(
+            block_meta={"height": 12, "hash": "BLOCK-12", "nanos": 12},
+            block_time=datetime(2026, 1, 1, tzinfo=UTC),
+            app_hash="APP-12",
+            transactions=[tx],
+            state_patches=[{"changes": [{"key": "con_settings.enabled", "value": True}]}],
+            state_patch_hash="PATCH-12",
+        )
+
+        self.assertTrue(await bds.persist_block(payload))
+
+        tx_indices = [
+            (args[0], args[4])
+            for query, args in connection.execute_calls
+            if query == sql.insert_transaction()
+        ]
+        self.assertEqual(tx_indices, [("TX-1", 1), ("PATCH-12", 2)])
+
     def test_xsc001_detection_accepts_formatted_standard_surface(self):
         bds = BDS(BdsConfig())
 

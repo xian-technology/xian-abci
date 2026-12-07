@@ -777,7 +777,11 @@ class BDS:
                         for tx in payload.transactions
                         for state_change in tx.tx_result["state"]
                     }
-                    touched_keys.update(patch["key"] for patch in state_patches if "key" in patch)
+                    touched_keys.update(
+                        change["key"]
+                        for patch in state_patches
+                        for change in patch.get("changes", [])
+                    )
                     current_index = await self._load_current_state_index(connection, touched_keys)
 
                     for tx in payload.transactions:
@@ -790,6 +794,11 @@ class BDS:
                         )
 
                     if state_patches:
+                        # RPC preserves the original transaction positions even
+                        # when a rejected transaction has no receipt to index.
+                        patch_tx_index = (
+                            max((tx.tx_index for tx in payload.transactions), default=-1) + 1
+                        )
                         await self._persist_state_patches(
                             connection,
                             block_meta=payload.block_meta,
@@ -798,7 +807,7 @@ class BDS:
                             state_patches=state_patches,
                             state_patch_hash=payload.state_patch_hash
                             or f"STATE_PATCH_{payload.block_meta['height']}",
-                            tx_index=len(payload.transactions),
+                            tx_index=patch_tx_index,
                         )
         except Exception:
             logger.bind(block_height=payload.block_meta["height"]).exception(
