@@ -237,6 +237,7 @@ impl Host {
     }
 
     async fn drive(&mut self, channels: &mut Channels<XianContext>) -> Result<()> {
+        let mut round_started = None;
         while let Some(message) = channels.consensus.recv().await {
             match message {
                 AppMsg::ConsensusReady { reply } => {
@@ -254,6 +255,7 @@ impl Host {
                         "Malachite started an unexpected height"
                     );
                     self.round = round;
+                    round_started = Some(std::time::Instant::now());
                     let values = self.recover_round(round, channels)?;
                     let _ = reply_value.send(values);
                 }
@@ -294,6 +296,11 @@ impl Host {
                         certificate,
                         extensions,
                     );
+                    if let Some(started) = round_started.take() {
+                        tracing::debug!(target: "xian_malachite::perf", height = %certificate.height,
+                            round = %self.round, proposal_round = %certificate.round,
+                            elapsed_ms = started.elapsed().as_secs_f64() * 1000.0, "consensus round decided");
+                    }
                     self.decide(certificate).await?;
                     let _ = reply.send(());
                 }

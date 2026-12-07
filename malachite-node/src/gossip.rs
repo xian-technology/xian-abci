@@ -3,9 +3,9 @@ use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use bytes::Bytes;
+use bytes::{Buf, Bytes};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, SemaphorePermit, broadcast};
@@ -21,6 +21,8 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
 const RETRY_DELAY: Duration = Duration::from_millis(500);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
+const LIVE_FRAMES_PER_SAMPLE: usize = 1024;
+const PERF_TARGET: &str = "xian_malachite::perf";
 
 /// Relay admitted transactions to static peers and feed received transactions
 /// into local admission. A bounded broadcast queue decouples admission from
@@ -116,9 +118,19 @@ async fn send_to_peer(
     // Subscribe before reading the snapshot so submissions during the
     // snapshot are retained. The receiving queue handles duplicates.
     let receiver = outbound.subscribe();
-    timeout(IO_TIMEOUT, send_snapshot(&mut stream, snapshot())).await??;
+    let pending = snapshot();
+    let snapshot_start = Instant::now();
+    let frames = pending.len();
+    let bytes = if tracing::enabled!(target: PERF_TARGET, tracing::Level::DEBUG) {
+        pending.iter().map(Bytes::len).sum::<usize>()
+    } else {
+        0
+    };
+    timeout(IO_TIMEOUT, send_snapshot(&mut stream, pending)).await??;
+    tracing::debug!(target: PERF_TARGET, %peer, frames, bytes,
+        elapsed_ms = snapshot_start.elapsed().as_secs_f64() * 1000.0, "relay snapshot sent");
     drop(permit);
-    send_live(&mut stream, receiver).await
+    send_live(peer, &mut stream, receiver).await
 }
 
 async fn send_snapshot(stream: &mut TcpStream, pending: Vec<Bytes>) -> io::Result<()> {
@@ -137,16 +149,38 @@ async fn connect_peer(peer: SocketAddr, domain: [u8; 32]) -> io::Result<TcpStrea
 }
 
 async fn send_live(
+    peer: SocketAddr,
     stream: &mut TcpStream,
     mut receiver: broadcast::Receiver<Bytes>,
 ) -> io::Result<()> {
+    let report_traffic = tracing::enabled!(target: PERF_TARGET, tracing::Level::DEBUG);
+    let mut sample_start = Instant::now();
+    let mut frames = 0;
+    let mut bytes = 0;
     loop {
         let tx = match timeout(HEARTBEAT_INTERVAL, receiver.recv()).await {
             Ok(Ok(tx)) => tx,
+            Ok(Err(broadcast::error::RecvError::Lagged(skipped))) => {
+                tracing::debug!(target: PERF_TARGET, %peer, skipped, "relay live queue lagged");
+                return Err(io::Error::other(broadcast::error::RecvError::Lagged(
+                    skipped,
+                )));
+            }
             Ok(Err(error)) => return Err(io::Error::other(error)),
             Err(_) => Bytes::new(),
         };
         send_frame(stream, &tx).await?;
+        if report_traffic {
+            frames += 1;
+            bytes += tx.len();
+            if frames == LIVE_FRAMES_PER_SAMPLE {
+                tracing::debug!(target: PERF_TARGET, %peer, frames, bytes,
+                    elapsed_ms = sample_start.elapsed().as_secs_f64() * 1000.0, "relay live frames sent");
+                sample_start = Instant::now();
+                frames = 0;
+                bytes = 0;
+            }
+        }
     }
 }
 
@@ -204,8 +238,11 @@ async fn read_hello(stream: &mut (impl AsyncReadExt + Unpin), domain: [u8; 32]) 
 async fn write_frame(stream: &mut (impl AsyncWriteExt + Unpin), tx: &[u8]) -> io::Result<()> {
     let len = u32::try_from(tx.len())
         .map_err(|_| io::Error::other("transaction exceeds gossip frame range"))?;
-    stream.write_u32(len).await?;
-    stream.write_all(tx).await
+    let header = len.to_be_bytes();
+    // Let TCP write the header and body together without allocating a contiguous buffer.
+    stream
+        .write_all_buf(&mut Buf::chain(header.as_slice(), tx))
+        .await
 }
 
 #[derive(Debug)]
@@ -394,6 +431,27 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(frame.tx, &b"abcd"[..]);
+    }
+
+    #[tokio::test]
+    async fn partial_writes_preserve_heartbeat_and_transaction_boundaries() -> io::Result<()> {
+        let (mut client, mut server) = duplex(3);
+        let budget = Semaphore::new(1);
+        let send = async {
+            write_frame(&mut client, b"").await?;
+            write_frame(&mut client, b"abcd").await
+        };
+        let receive = async {
+            assert!(read_frame(&mut server, 4, &budget).await?.is_none());
+            let frame = read_frame(&mut server, 4, &budget).await?.unwrap();
+            assert_eq!(frame.tx, &b"abcd"[..]);
+            Ok(())
+        };
+        timeout(Duration::from_secs(1), async {
+            tokio::try_join!(send, receive)
+        })
+        .await??;
+        Ok(())
     }
 
     #[tokio::test]
