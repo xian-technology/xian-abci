@@ -348,11 +348,18 @@ def committed_evidence_policy_response(driver) -> dict:
     """
     import re
 
+    from xian.checkpoint_validation import canonical_hex
     from xian.constants import Constants
 
     marker = driver.value_from_disk(Constants.LATEST_BLOCK_KEY)
-    if not isinstance(marker, Mapping) or set(marker) != {"height", "hash", "nanos"}:
+    if not isinstance(marker, Mapping) or set(marker) - {"consensus_block_id"} != {
+        "height",
+        "hash",
+        "nanos",
+    }:
         raise ValueError("evidence policy requires a valid committed block marker")
+    if "consensus_block_id" in marker:
+        canonical_hex(marker["consensus_block_id"], "evidence policy committed consensus block ID")
     height = _integer(marker["height"], "committed height")
     nanos = _integer(
         marker["nanos"], "committed nanos", minimum=TIMESTAMP_MIN_NS, maximum=TIMESTAMP_MAX_NS
