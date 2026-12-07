@@ -2,7 +2,9 @@
 
 from collections.abc import Sequence
 
+from abci.malachite.v1 import application_pb2 as wire
 from tendermint.abci.types_pb2 import RequestInitChain, ValidatorUpdate
+from xian.constants import Constants
 from xian.evidence_policy import comet_time_nanos, evidence_checkpoint_height
 from xian.utils.block import (
     get_committed_latest_block,
@@ -11,6 +13,49 @@ from xian.utils.block import (
     try_write_latest_block,
 )
 from xian.validator_keys import ValidatorSuite
+
+MAX_RECHECK_TRANSACTIONS = 16
+
+
+def committed_block_id(driver) -> bytes:
+    marker = driver.value_from_disk(Constants.LATEST_BLOCK_KEY) or {}
+    value = bytes.fromhex(marker.get("consensus_block_id", ""))
+    if value and len(value) != 32:
+        raise ValueError("invalid committed Malachite block ID")
+    return value
+
+
+def committed_checkpoint(driver) -> wire.Checkpoint:
+    marker = get_committed_latest_block(driver)
+    return wire.Checkpoint(height=marker["height"], app_hash=bytes.fromhex(marker["hash"]))
+
+
+def check_parent(driver, parent: wire.Checkpoint) -> None:
+    if len(parent.app_hash) != 32 or parent != committed_checkpoint(driver):
+        raise ValueError("Malachite checkpoint disagrees with committed application state")
+
+
+def expected_commit(app, request: wire.CommitBlock) -> wire.Checkpoint:
+    checkpoint = request.checkpoint
+    if not checkpoint.height or len(request.block_id) != 32:
+        raise ValueError("invalid Malachite commit checkpoint")
+
+    block_meta = app.current_block_meta
+    if block_meta is None:
+        driver = app.client.raw_driver
+        expected = wire.CommitBlock(
+            checkpoint=committed_checkpoint(driver), block_id=committed_block_id(driver)
+        )
+    else:
+        expected = wire.CommitBlock(
+            checkpoint=wire.Checkpoint(height=block_meta["height"], app_hash=app.merkle_root_hash),
+            block_id=bytes.fromhex(block_meta["hash"]),
+        )
+    if request != expected:
+        raise ValueError(
+            "Malachite commit does not match the finalized block or committed checkpoint"
+        )
+    return checkpoint
 
 
 def validate_genesis(genesis: dict) -> None:

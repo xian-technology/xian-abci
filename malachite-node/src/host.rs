@@ -17,29 +17,48 @@ use malachitebft_app_channel::app::engine::util::streaming::{
 };
 use malachitebft_app_channel::app::types::codec::Codec;
 use malachitebft_app_channel::app::types::sync::RawDecidedValue;
-use malachitebft_app_channel::app::types::{Keypair, ProposedValue};
+use malachitebft_app_channel::app::types::{Keypair, MisbehaviorEvidence, ProposedValue};
 use malachitebft_app_channel::{
     AppMsg, Channels, ConsensusContext, EngineBuilder, NetworkContext, NetworkIdentity, NetworkMsg,
     RequestContext, Signer, SyncContext, WalContext,
 };
 use malachitebft_core_types::{Context, HeightParams, LinearTimeouts, Round, Validity};
+use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 use tokio::task::block_in_place;
 
 use crate::abci::{Application, wire};
 use crate::backend::{Backend, MAX_PENDING_BYTES};
-use crate::chain::{BlockCommit, ExtendedCertificate, MAX_TIME_STEP_NANOS, recover};
+use crate::chain::{BlockCommit, ExtendedCertificate, check_live_time, proposal_time, recover};
 use crate::config::{Genesis, MAX_TX_BYTES, Settings, timestamp};
 use crate::consensus::{
-    Address, BlockId, BlockValue, Height, ProposalPart, XianCodec, XianContext, XianSigner,
-    XianVerifier,
+    Address, BlockId, BlockValue, DuplicateVoteEvidence, Height, PrivateKey, ProposalPart,
+    SignatureSuite, XianCodec, XianContext, XianSigner, XianVerifier,
 };
+use crate::signing_fence::SigningFence;
 use crate::store::{ChainState, Store};
 
 const BLOCK_INTERVAL: Duration = Duration::from_secs(1);
 const MAX_PROPOSAL_BYTES: usize = crate::config::MAX_BLOCK_BYTES + 512 * 1024;
 const MAX_TRACKED_VALUES: usize = 96;
+
+fn wall_clock_nanos() -> Result<u64> {
+    Ok(SystemTime::now()
+        .duration_since(UNIX_EPOCH)?
+        .as_nanos()
+        .try_into()?)
+}
+
+async fn wait_for_genesis_clock(genesis_time: u64) -> Result<()> {
+    loop {
+        let remaining = genesis_time.saturating_sub(wall_clock_nanos()?);
+        if remaining == 0 {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_nanos(remaining).min(Duration::from_secs(60))).await;
+    }
+}
 
 #[derive(Clone)]
 struct EngineConfig {
@@ -68,23 +87,22 @@ impl NodeConfig for EngineConfig {
 
 pub async fn run(settings: Settings) -> Result<()> {
     let genesis = Genesis::read(&settings.genesis_path)?;
-    let private = settings.key()?;
-    let public = private.public_key();
-    let address = Address::from_public_key(&public);
-    let signer = XianSigner::new(genesis.domain, private.clone());
+    let keys = settings.keys(genesis.validators.suite())?;
+    let fence_path = settings.signing_state_path();
+    let validator = keys.validator_address();
+    let peer = keys.network.public().to_peer_id();
+    let address = validator.unwrap_or_else(|| replica_address(&peer.to_bytes()));
     let verifier = XianVerifier::new(genesis.domain);
-    let keypair = Keypair::ed25519_from_bytes(private.inner().to_bytes())?;
-    let peer = keypair.public().to_peer_id();
-    let moniker = settings.moniker.unwrap_or_else(|| hex::encode(address.0));
-    let proof = signer
-        .sign_validator_proof(public.as_bytes().to_vec(), peer.to_bytes())
-        .await?;
-    let identity = NetworkIdentity::new_validator(
+    let moniker = settings.moniker.unwrap_or_else(|| {
+        validator.map_or_else(|| peer.to_string(), |address| hex::encode(address.0))
+    });
+    let identity = network_identity(
         moniker.clone(),
-        keypair,
-        address.to_string(),
-        XianCodec.encode(&proof)?,
-    );
+        keys.network,
+        keys.validator.as_ref(),
+        genesis.domain,
+    )
+    .await?;
 
     let topic_prefix = format!("/xian/{}", URL_SAFE_NO_PAD.encode(genesis.domain));
     let config = EngineConfig {
@@ -113,20 +131,39 @@ pub async fn run(settings: Settings) -> Result<()> {
     };
 
     let rpc_listener = TcpListener::bind(settings.rpc_addr).await?;
+    let metrics_listener = match settings.metrics_addr {
+        Some(addr) => Some(TcpListener::bind(addr).await?),
+        None => None,
+    };
     let mempool_listener = TcpListener::bind(settings.mempool_addr).await?;
     let store = Store::open(&settings.data_dir)?;
     let wal = settings.data_dir.join("consensus.wal");
-    store.bind_validator(&address.0, &wal)?;
+    let started = store.bind_identity(&peer.to_bytes(), validator, &wal)?;
+    let signing_fence = fence_path
+        .zip(validator)
+        .map(|(path, address)| {
+            SigningFence::open(&path, genesis.domain, address, &peer.to_bytes(), started)
+        })
+        .transpose()?;
     let mut app = Application::connect(&settings.abci_addr).await?;
     let state = recover(&mut app, &store, &genesis, &verifier).await?;
+    let signer = signing_fence
+        .zip(keys.validator)
+        .map(|(fence, key)| -> Result<_> {
+            fence.check_start(state.height, started)?;
+            Ok(XianSigner::new(genesis.domain, key).with_fence(Arc::new(fence)))
+        })
+        .transpose()?;
+    let consensus = match &signer {
+        Some(signer) => {
+            ConsensusContext::new_validator(address, Box::new(verifier), Box::new(signer.clone()))
+        }
+        None => ConsensusContext::new_full_node(address, Box::new(verifier)),
+    };
     let (mut channels, mut engine) = EngineBuilder::new(XianContext, config)
         .with_default_wal(WalContext::new(wal, XianCodec))
         .with_default_network(NetworkContext::new(identity, XianCodec))
-        .with_default_consensus(ConsensusContext::new_validator(
-            address,
-            Box::new(XianVerifier::new(genesis.domain)),
-            Box::new(XianSigner::new(genesis.domain, private)),
-        ))
+        .with_default_consensus(consensus)
         .with_default_sync(SyncContext::new(XianCodec))
         .with_default_request(RequestContext::new(100))
         .build()
@@ -139,7 +176,7 @@ pub async fn run(settings: Settings) -> Result<()> {
         app,
         store,
         genesis,
-        (address, peer.to_string(), moniker),
+        (validator, peer.to_string(), moniker),
         channels.net_requests.clone(),
         outbound.clone(),
     );
@@ -165,6 +202,7 @@ pub async fn run(settings: Settings) -> Result<()> {
     let result = tokio::select! {
         result = host.drive(&mut channels) => result,
         result = crate::rpc::serve(rpc_listener, Arc::new(backend)) => result.map_err(Into::into),
+        result = crate::rpc::serve_metrics(metrics_listener) => result.map_err(Into::into),
         result = gossip => result.map_err(Into::into),
         result = &mut engine.handle => result.context("Malachite engine task failed").and_then(|_| Err(anyhow!("Malachite engine stopped"))),
         result = tokio::signal::ctrl_c() => result.map_err(Into::into),
@@ -178,11 +216,44 @@ pub async fn run(settings: Settings) -> Result<()> {
     result
 }
 
+fn replica_address(peer: &[u8]) -> Address {
+    let mut hash = Sha256::new();
+    hash.update(b"xian-malachite/replica-address/v1\0");
+    hash.update(peer);
+    let mut address = [0; 20];
+    address.copy_from_slice(&hash.finalize()[..20]);
+    Address(address)
+}
+
+async fn network_identity(
+    moniker: String,
+    keypair: Keypair,
+    validator: Option<&PrivateKey>,
+    domain: [u8; 32],
+) -> Result<NetworkIdentity> {
+    // Malachite 0.9 caps validator network proofs at 1024 bytes. ML-DSA-65
+    // validators join the same authenticated peer network without that proof.
+    let Some(key) = validator.filter(|key| key.suite() == SignatureSuite::Ed25519) else {
+        return Ok(NetworkIdentity::new(moniker, keypair, None));
+    };
+    let public = key.public_key();
+    let peer = keypair.public().to_peer_id();
+    let proof = XianSigner::new(domain, key.clone())
+        .sign_validator_proof(public.as_bytes().to_vec(), peer.to_bytes())
+        .await?;
+    Ok(NetworkIdentity::new_validator(
+        moniker,
+        keypair,
+        Address::from_public_key(&public).to_string(),
+        XianCodec.encode(&proof)?,
+    ))
+}
+
 struct Host {
     backend: Backend,
     state: ChainState,
     address: Address,
-    signer: XianSigner,
+    signer: Option<XianSigner>,
     verifier: XianVerifier,
     round: Round,
     checked: BTreeMap<BlockId, (Round, Validity)>,
@@ -194,7 +265,7 @@ impl Host {
         backend: Backend,
         state: ChainState,
         address: Address,
-        signer: XianSigner,
+        signer: Option<XianSigner>,
         verifier: XianVerifier,
     ) -> Result<Self> {
         let checked = backend
@@ -232,7 +303,7 @@ impl Host {
             self.backend.store(),
             &self.state,
             &self.verifier,
-            self.backend.genesis_data().block_bytes,
+            self.backend.genesis_data(),
         )
     }
 
@@ -241,6 +312,9 @@ impl Host {
         while let Some(message) = channels.consensus.recv().await {
             match message {
                 AppMsg::ConsensusReady { reply } => {
+                    if self.state.height == 0 {
+                        wait_for_genesis_clock(self.state.time_nanos).await?;
+                    }
                     block_in_place(|| self.backend.store().mark_started())?;
                     let _ = reply.send((self.height(), self.params()));
                 }
@@ -307,14 +381,14 @@ impl Host {
                 AppMsg::Finalized {
                     certificate,
                     extensions,
+                    evidence,
                     reply,
-                    ..
                 } => {
                     let certificate = ExtendedCertificate::from_commit_certificate_and_extensions(
                         certificate,
                         extensions,
                     );
-                    self.finalize(certificate)?;
+                    self.finalize(certificate, &evidence)?;
                     let _ = reply.send(self.params());
                 }
                 AppMsg::GetHistoryMinHeight { reply } => {
@@ -375,6 +449,10 @@ impl Host {
     }
 
     async fn build_part(&mut self, round: Round) -> Result<(BlockId, ProposalPart)> {
+        let signer = self
+            .signer
+            .as_ref()
+            .context("replica cannot propose a block")?;
         let height = self.height();
         let round_number = round.as_u32().context("missing proposal round")?;
         if let Some(existing) = self.backend.store().local_part(height.0, round_number)? {
@@ -387,16 +465,11 @@ impl Host {
             .into_iter()
             .map(|tx| tx.to_vec())
             .collect();
-        let now: u64 = SystemTime::now()
-            .duration_since(UNIX_EPOCH)?
-            .as_nanos()
-            .try_into()?;
-        let time_nanos = now.clamp(
-            self.state.time_nanos.saturating_add(1),
-            self.state.time_nanos.saturating_add(MAX_TIME_STEP_NANOS),
-        );
-        let mut app = self.backend.app().lock().await;
-        let response = app
+        let time_nanos = proposal_time(self.state.time_nanos, wall_clock_nanos()?)?;
+        let response = self
+            .backend
+            .app("prepare_proposal")
+            .await
             .prepare_proposal(wire::RequestPrepareProposal {
                 max_tx_bytes: max_bytes.try_into()?,
                 txs,
@@ -419,19 +492,27 @@ impl Host {
             previous_app_hash: self.state.app_hash.clone(),
             txs: response.txs,
             previous_commit,
+            evidence: self
+                .backend
+                .store()
+                .pending_evidence(self.backend.genesis_data().evidence_bytes)?,
         };
         let commit = self.block_commit();
         let votes = commit.check(&value).await?;
         let block = value.encode()?;
         let id = BlockId::from_block_bytes(&block);
         ensure!(
-            commit.process(&mut app, &value, id, votes).await?,
+            commit
+                .process(
+                    &mut *self.backend.app("process_proposal").await,
+                    &value,
+                    id,
+                    votes
+                )
+                .await?,
             "application rejected its own prepared proposal"
         );
-        drop(app);
-        let part = self
-            .signer
-            .sign_part(height, round, Round::Nil, self.address, block)?;
+        let part = signer.sign_part(height, round, Round::Nil, self.address, block)?;
         block_in_place(|| {
             self.backend
                 .store()
@@ -488,6 +569,11 @@ impl Host {
         if value.proposer != part.proposer {
             return Ok(None);
         }
+        // This is a live voting rule. A value that is early by this node's
+        // clock may be received again. Do not cache a time-based rejection.
+        if check_live_time(self.state.time_nanos, value.time_nanos, wall_clock_nanos()?).is_err() {
+            return Ok(None);
+        }
         let validity = self.validate_value(&value, id).await?;
         if validity == Validity::Valid {
             block_in_place(|| self.backend.store().save_part(&part, id, None))?;
@@ -506,7 +592,12 @@ impl Host {
             }
         };
         let valid = commit
-            .process(&mut *self.backend.app().lock().await, value, id, votes)
+            .process(
+                &mut *self.backend.app("process_proposal").await,
+                value,
+                id,
+                votes,
+            )
             .await?;
         Ok(if valid {
             Validity::Valid
@@ -568,23 +659,32 @@ impl Host {
             "stored decision value does not match certificate"
         );
         let value = BlockValue::decode(&bytes)?;
-        let mut app = self.backend.app().lock().await;
+        let mut app = self.backend.app("decide").await;
         let mut commit = self.block_commit();
         let next = commit.persist(&mut app, certificate, bytes, &value).await?;
         self.backend.finish_block(&value.txs);
-        self.backend.recheck(&mut app).await?;
+        self.backend.recheck(&mut app, &next).await?;
+        drop(app);
         self.backend.set_catching_up(synced);
         self.state = next;
         self.checked.clear();
         Ok(())
     }
 
-    fn finalize(&mut self, certificate: ExtendedCertificate) -> Result<()> {
+    fn finalize(
+        &mut self,
+        certificate: ExtendedCertificate,
+        evidence: &MisbehaviorEvidence<XianContext>,
+    ) -> Result<()> {
         ensure!(
             certificate.height.0 == self.state.height
                 && Some(certificate.value_id.0) == self.state.hash,
             "Malachite finalized a different block than the Rust store"
         );
+        if self.backend.genesis_data().evidence_bytes > 0 {
+            let proofs = DuplicateVoteEvidence::from_observations(evidence)?;
+            block_in_place(|| self.backend.store().record_evidence(&proofs))?;
+        }
         let encoded = XianCodec.encode(&certificate)?;
         if encoded != self.state.certificate {
             self.state.certificate = encoded;

@@ -6,8 +6,11 @@ use bytes::Bytes;
 use redb::{Database, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use tokio::sync::watch;
 
-use crate::consensus::{BlockId, ProposalPart, ValidatorSet};
+use crate::consensus::{Address, BlockId, DuplicateVoteEvidence, ProposalPart, ValidatorSet};
+
+mod evidence;
 
 const STATE: TableDefinition<&str, &[u8]> = TableDefinition::new("state");
 const BLOCKS: TableDefinition<u64, &[u8]> = TableDefinition::new("blocks");
@@ -31,7 +34,7 @@ pub struct ChainState {
     pub next_validators: ValidatorSet,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
 pub struct Decision {
     pub height: u64,
     pub time_nanos: u64,
@@ -47,9 +50,14 @@ pub struct Decision {
     pub app_hash: Vec<u8>,
 }
 
-pub struct Store(Database);
+pub struct Store(Database, watch::Sender<u64>);
 
 impl Store {
+    pub fn open_existing(dir: &Path) -> Result<Self> {
+        let database = Database::open(dir.join("chain.redb"))?;
+        Ok(Self(database, watch::Sender::new(0)))
+    }
+
     pub fn open(dir: &Path) -> Result<Self> {
         std::fs::create_dir_all(dir)?;
         let db = Database::create(dir.join("chain.redb"))?;
@@ -60,30 +68,55 @@ impl Store {
         write.open_table(PARTS)?;
         write.open_table(LOCAL)?;
         write.open_table(SYNCED)?;
+        write.open_table(evidence::EVIDENCE)?;
         write.commit()?;
-        Ok(Self(db))
+        let store = Self(db, watch::Sender::new(0));
+        store
+            .1
+            .send_replace(store.state()?.map_or(0, |state| state.height));
+        Ok(store)
     }
 
-    pub fn bind_validator(&self, address: &[u8; 20], wal: &Path) -> Result<()> {
+    pub fn committed_heights(&self) -> watch::Receiver<u64> {
+        self.1.subscribe()
+    }
+
+    pub fn published_height(&self) -> u64 {
+        *self.1.borrow()
+    }
+
+    pub fn bind_identity(
+        &self,
+        peer: &[u8],
+        validator: Option<Address>,
+        wal: &Path,
+    ) -> Result<bool> {
+        let identity = postcard::to_allocvec(&(peer, validator))?;
         let write = self.0.begin_write()?;
-        {
+        let started = {
             let mut table = write.open_table(STATE)?;
-            let saved = table.get("validator")?.map(|key| key.value().to_vec());
-            if let Some(key) = saved {
+            let started = table.get("started")?.is_some();
+            let saved = table.get("identity")?.map(|key| key.value().to_vec());
+            if let Some(saved) = saved {
                 ensure!(
-                    key == address,
-                    "validator key differs from initialized node"
+                    saved == identity,
+                    "node identity differs from initialized node"
                 );
             } else {
-                table.insert("validator", address.as_slice())?;
+                ensure!(
+                    !started && table.get("validator")?.is_none(),
+                    "existing chain store requires its original bound identity"
+                );
+                table.insert("identity", identity.as_slice())?;
             }
             ensure!(
-                table.get("started")?.is_none() || wal.is_file(),
+                !started || wal.is_file(),
                 "consensus WAL is missing from an initialized node"
             );
-        }
+            started
+        };
         write.commit()?;
-        Ok(())
+        Ok(started)
     }
 
     pub fn mark_started(&self) -> Result<()> {
@@ -146,6 +179,7 @@ impl Store {
         prior: &ChainState,
         decision: &Decision,
         txs: &[Vec<u8>],
+        included_evidence: &[DuplicateVoteEvidence],
     ) -> Result<ChainState> {
         ensure!(
             decision.height == prior.height + 1,
@@ -201,8 +235,10 @@ impl Store {
                 (decision.height, 0)..=(decision.height, u32::MAX),
                 |_, _| false,
             )?;
+            evidence::remove_included(&write, included_evidence)?;
         }
         write.commit()?;
+        self.1.send_replace(state.height);
         Ok(state)
     }
 
@@ -369,8 +405,10 @@ mod tests {
         let path = tempfile::tempdir().unwrap();
         let decision = decision();
         let store = Store::open(path.path()).unwrap();
+        let before_commit = store.committed_heights();
         store.init(&genesis()).unwrap();
         store.stage(&decision).unwrap();
+        assert!(!before_commit.has_changed().unwrap());
         let hash = tx_hash(b"first");
         assert!(store.transaction(&hash).unwrap().is_none());
         assert!(store.block(1).unwrap().is_none());
@@ -381,9 +419,13 @@ mod tests {
         assert_eq!(state.height, 0);
         let pending = store.pending().unwrap().unwrap();
         assert_eq!(pending.hash, decision.hash);
+        let mut completed = store.committed_heights();
         store
-            .complete(&state, &pending, &[b"first".to_vec()])
+            .complete(&state, &pending, &[b"first".to_vec()], &[])
             .unwrap();
+        assert!(completed.has_changed().unwrap());
+        assert_eq!(*completed.borrow_and_update(), 1);
+        assert!(store.transaction(&hash).unwrap().is_some());
         drop(store);
 
         let store = Store::open(path.path()).unwrap();
@@ -397,16 +439,24 @@ mod tests {
     }
 
     #[test]
-    fn refuses_changed_key_and_missing_wal_after_consensus_start() {
+    fn refuses_changed_identity_or_missing_wal_after_consensus_start() {
         let path = tempfile::tempdir().unwrap();
         let wal = path.path().join("consensus.wal");
         let store = Store::open(path.path()).unwrap();
-        assert!(store.bind_validator(&[1; 20], &wal).is_ok());
-        assert!(store.bind_validator(&[2; 20], &wal).is_err());
-        assert!(store.bind_validator(&[1; 20], &wal).is_ok());
+        let signer = Some(Address([1; 20]));
+        assert!(store.bind_identity(b"peer", signer, &wal).is_ok());
+        assert!(store.bind_identity(b"other", signer, &wal).is_err());
+        assert!(store.bind_identity(b"peer", None, &wal).is_err());
+        assert!(
+            store
+                .bind_identity(b"peer", Some(Address([2; 20])), &wal)
+                .is_err()
+        );
         store.mark_started().unwrap();
-        assert!(store.bind_validator(&[1; 20], &wal).is_err());
+        drop(store);
+        let store = Store::open(path.path()).unwrap();
+        assert!(store.bind_identity(b"peer", signer, &wal).is_err());
         std::fs::write(&wal, b"test wal").unwrap();
-        assert!(store.bind_validator(&[1; 20], &wal).is_ok());
+        assert!(store.bind_identity(b"peer", signer, &wal).is_ok());
     }
 }

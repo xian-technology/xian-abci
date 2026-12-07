@@ -44,20 +44,21 @@ Dependency direction:
 
 ## Consensus and execution boundary
 
-The Rust node and application exchange length-delimited ABCI protobuf messages
-over a private Unix socket. The node owns consensus and the transaction queue.
-The application reuses its native transaction admission, proposal validation,
-block execution and state root. Each proposed value binds its height, block
-time, transactions and previous-commit certificate. Given the same committed
-state and decided value, every application derives the same next state root.
+The Rust node and application negotiate a versioned protobuf protocol over a
+private Unix socket. The node owns consensus and the transaction queue. One
+consensus session drives admission, proposal validation and block execution.
+Public application reads use independent, bounded read sessions and the RPC
+checks their height against the Rust publication head. Read sessions can
+close independently of the consensus session.
 
 Genesis state and its height-zero application root are written in one LMDB
-transaction. `Info` reports this root when the application restarts before the
-first block. For later blocks, `FinalizeBlock` stages writes and returns
-receipts, the application root, and validator updates. `Commit` writes state
-and the height/root marker atomically. The node journals the decided block and
-execution response before requesting `Commit`, then uses `Info` on startup to
-reconcile any pending journal entry.
+transaction. For later blocks, `FinalizeBlock` confirms the agreed parent
+height and root, stages writes and returns receipts, the new application root
+and validator updates. The node journals the decided block and execution
+response before requesting `CommitBlock`. The application checks that the
+requested block ID, height and root match the staged state, then records them
+atomically with that state. It accepts repeat commits of the same checkpoint.
+The node uses `Info` on startup to reconcile any pending journal entry.
 
 Validator updates from block `h` take effect at height `h + 2`. Each block
 after the first carries a verified certificate for the previous block. A

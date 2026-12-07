@@ -1,6 +1,8 @@
 use axum::body::{Body, to_bytes};
 use axum::extract::Request;
 use axum::http::{HeaderValue, Method, Uri};
+use futures_util::{SinkExt, StreamExt};
+use tokio_tungstenite::tungstenite::Message;
 
 use tower::ServiceExt;
 
@@ -10,17 +12,40 @@ use super::*;
 struct TestChain {
     submissions: Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>,
     release_admission: Option<Arc<tokio::sync::Notify>>,
+    commits: Option<watch::Sender<u64>>,
 }
 
 impl RpcBackend for TestChain {
+    fn committed_heights(&self) -> watch::Receiver<u64> {
+        self.commits
+            .as_ref()
+            .map_or_else(|| watch::channel(0).1, watch::Sender::subscribe)
+    }
+
     async fn status(&self) -> Result<NodeStatus, RpcError> {
+        let latest = self.commits.as_ref().map_or(9, |commits| *commits.borrow());
         Ok(NodeStatus {
             chain_id: "xian-rpc-test".into(),
             moniker: "test-validator".into(),
             earliest: Some(block_header()),
-            latest: Some(block_header()),
+            latest: Some(BlockHeader {
+                height: latest,
+                ..block_header()
+            }),
             ..NodeStatus::default()
         })
+    }
+
+    async fn readiness(&self) -> Result<Value, RpcError> {
+        let status = self.status().await?;
+        let height = header_height(status.latest.as_ref());
+        if height == 0 {
+            Err(RpcError::unavailable(
+                "consensus has no recent committed block",
+            ))
+        } else {
+            Ok(json!({"height": height.to_string()}))
+        }
     }
 
     async fn abci_info(&self) -> Result<Value, RpcError> {
@@ -62,11 +87,12 @@ impl RpcBackend for TestChain {
     }
 
     async fn block(&self, height: Option<u64>) -> Result<Option<Block>, RpcError> {
-        if height.is_some_and(|height| height != 9) {
+        let height = height.unwrap_or(9);
+        if height < 9 || height > self.commits.as_ref().map_or(9, |commits| *commits.borrow()) {
             return Ok(None);
         }
         Ok(Some(Block {
-            height: 9,
+            height,
             hash: [1; 32],
             time: "2026-12-07T04:12:34.123Z".into(),
             previous_hash: Some([2; 32]),
@@ -80,10 +106,30 @@ impl RpcBackend for TestChain {
         }))
     }
 
+    async fn signed_header(&self, height: Option<u64>) -> Result<Option<Value>, RpcError> {
+        Ok(self.block(height).await?.map(|block| {
+            json!({
+                "header": block.rpc_header("xian-rpc-test"),
+                "commit": {
+                    "height": block.height.to_string(),
+                    "block_id": {"hash": hash_hex(block.hash)},
+                    "malachite": {"certificate": "AQID"},
+                },
+            })
+        }))
+    }
+
     async fn transaction(&self, hash: [u8; 32]) -> Result<Option<Tx>, RpcError> {
-        let bytes = b"7b7d".to_vec();
-        Ok((hash == hash_bytes(&bytes)).then(|| Tx {
-            height: 9,
+        let latest = self.commits.as_ref().map_or(9, |commits| *commits.borrow());
+        let (height, bytes) = if hash == hash_bytes(b"new") && latest >= 10 {
+            (10, b"new".to_vec())
+        } else if hash == hash_bytes(b"7b7d") {
+            (9, b"7b7d".to_vec())
+        } else {
+            return Ok(None);
+        };
+        Ok(Some(Tx {
+            height,
             index: 0,
             bytes,
             result: execution_result(),
@@ -106,7 +152,9 @@ fn execution_result() -> ExecutionResult {
     ExecutionResult {
         data: b"{}".to_vec(),
         gas_used: 11,
-        events: vec![json!({"type": "transfer", "attributes": []})],
+        events: vec![
+            json!({"type": "transfer", "attributes": [{"key": "contract", "value": "currency", "index": true}]}),
+        ],
         ..ExecutionResult::default()
     }
 }
@@ -180,6 +228,150 @@ async fn block_and_results_expose_distinct_app_hashes_and_same_order() {
     assert_eq!(results["app_hash"], BASE64.encode([4; 32]));
     assert_eq!(results["txs_results"][0]["events"][0]["type"], "transfer");
     assert_eq!(results["finalize_block_events"][0]["type"], "block");
+}
+
+#[tokio::test]
+async fn committed_pages_resume_in_order_across_coalesced_commits() {
+    let commits = watch::Sender::new(9);
+    let rpc = Rpc::new(Arc::new(TestChain {
+        commits: Some(commits.clone()),
+        ..TestChain::default()
+    }));
+    let response = call(
+        Request::get("/committed_blocks?after_height=8")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    let first = &response["result"];
+    assert_eq!(
+        first["blocks"][0]["block"]["header"]["app_hash"],
+        "03".repeat(32)
+    );
+    assert_eq!(
+        first["blocks"][0]["block_results"]["app_hash"],
+        BASE64.encode([4; 32])
+    );
+    assert_eq!(first["next_after_height"], "9");
+
+    let wait = async {
+        let params = json!({"after_height": 9, "limit": 2, "wait_ms": 1000});
+        rpc.committed_blocks(params.as_object().unwrap())
+            .await
+            .unwrap()
+    };
+    let publish = async {
+        tokio::task::yield_now().await;
+        commits.send_replace(11);
+    };
+    let (page, ()) = tokio::join!(wait, publish);
+    assert_eq!(page["next_after_height"], "11");
+    assert_eq!(page["blocks"][0]["block_results"]["height"], "10");
+    assert_eq!(page["blocks"][1]["block_results"]["height"], "11");
+    let tail = json!({"after_height": 11, "wait_ms": 1});
+    let page = rpc
+        .committed_blocks(tail.as_object().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(page["next_after_height"], "11");
+    assert_eq!(page["blocks"], json!([]));
+    for invalid in [
+        json!({"after_height":12}),
+        json!({"after_height":7}),
+        json!({"limit":5}),
+    ] {
+        assert_eq!(
+            rpc.committed_blocks(invalid.as_object().unwrap())
+                .await
+                .unwrap_err()
+                .code,
+            -32602
+        );
+    }
+}
+
+#[tokio::test]
+async fn commit_waiter_seeks_index_only_after_notifications() {
+    let commits = watch::Sender::new(9);
+    let rpc = Rpc::new(Arc::new(TestChain {
+        commits: Some(commits.clone()),
+        ..TestChain::default()
+    }));
+    let hash = hash_bytes(b"new");
+    let wait = async {
+        timeout(Duration::from_secs(1), rpc.wait_for_tx(hash))
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let publish = async {
+        tokio::task::yield_now().await;
+        commits.send_replace(10);
+    };
+    let (receipt, ()) = tokio::join!(wait, publish);
+    assert_eq!(receipt.height, 10);
+    assert_eq!(receipt.result, execution_result());
+}
+
+#[tokio::test]
+async fn websocket_publishes_new_commits_to_existing_clients_in_subscription_order() {
+    let commits = watch::Sender::new(9);
+    let backend = Arc::new(TestChain {
+        commits: Some(commits.clone()),
+        ..TestChain::default()
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/websocket", listener.local_addr().unwrap());
+    let server = tokio::spawn(serve(listener, backend));
+
+    let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    for (id, query) in [
+        (1, "tm.event='NewBlock'"),
+        (2, "tm.event='Tx' AND transfer.contract='currency'"),
+        (3, "tm.event='Tx' AND transfer.contract='other'"),
+    ] {
+        let command =
+            json!({"jsonrpc": "2.0", "id": id, "method": "subscribe", "params": {"query": query}});
+        socket
+            .send(Message::Text(command.to_string().into()))
+            .await
+            .unwrap();
+        let ack = socket_reply(&mut socket).await;
+        assert_eq!(ack["id"], id);
+        assert_eq!(ack["result"], json!({}));
+    }
+    commits.send_replace(11);
+    for height in ["10", "11"] {
+        let new_block = socket_reply(&mut socket).await;
+        assert_eq!(new_block["id"], 1);
+        assert_eq!(
+            new_block["result"]["data"]["value"]["block"]["header"]["height"],
+            height
+        );
+        let transaction = socket_reply(&mut socket).await;
+        assert_eq!(transaction["id"], 2);
+        assert_eq!(
+            transaction["result"]["data"]["value"]["TxResult"]["height"],
+            height
+        );
+        assert_eq!(
+            transaction["result"]["events"]["tx.hash"][0],
+            hash_hex(hash_bytes(b"7b7d"))
+        );
+    }
+    socket.close(None).await.unwrap();
+    server.abort();
+}
+
+async fn socket_reply(
+    socket: &mut (impl StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin),
+) -> Value {
+    let frame = timeout(Duration::from_secs(2), socket.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    serde_json::from_str(frame.to_text().unwrap()).unwrap()
 }
 
 #[tokio::test]
@@ -337,10 +529,14 @@ async fn async_broadcast_returns_before_admission_and_respects_backpressure() {
         backend: Arc::new(TestChain {
             submissions: Some(observed),
             release_admission: Some(Arc::clone(&release)),
+            ..TestChain::default()
         }),
         admission: Arc::new(Semaphore::new(1)),
         admission_waiters: Arc::new(Semaphore::new(1)),
         admission_bytes: Arc::new(Semaphore::new(MAX_PENDING_SUBMISSION_BYTES)),
+        commit_waiters: Semaphore::new(MAX_COMMIT_WAITERS),
+        feed_requests: Semaphore::new(MAX_FEED_REQUESTS),
+        subscribers: Arc::new(Semaphore::new(events::MAX_CONNECTIONS)),
     };
     let params = json!({"tx": BASE64.encode("next")});
     let params = params.as_object().unwrap();
@@ -368,6 +564,48 @@ async fn async_broadcast_returns_before_admission_and_respects_backpressure() {
 async fn block_lookup_does_not_replace_a_missing_explicit_height_with_latest() {
     let response = call(Request::get("/block?height=1").body(Body::empty()).unwrap()).await;
     assert_eq!(response["error"]["data"], "block (1) not found");
+}
+
+#[tokio::test]
+async fn readiness_reports_the_committed_height() {
+    let response = call(Request::get("/ready").body(Body::empty()).unwrap()).await;
+    assert_eq!(response["result"]["height"], "9");
+
+    let response = router(Arc::new(TestChain {
+        commits: Some(watch::Sender::new(0)),
+        ..TestChain::default()
+    }))
+    .oneshot(Request::get("/ready").body(Body::empty()).unwrap())
+    .await
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn committed_header_lookup_preserves_explicit_height_and_wallet_shape() {
+    let response = call(
+        Request::get("/commit?height=9")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    let signed = &response["result"]["signed_header"];
+    assert_eq!(signed["header"]["chain_id"], "xian-rpc-test");
+    assert_eq!(signed["header"]["height"], "9");
+    assert_eq!(signed["header"]["app_hash"], "03".repeat(32));
+    assert_eq!(signed["header"]["last_block_id"]["hash"], "02".repeat(32));
+    assert_eq!(signed["commit"]["height"], "9");
+    assert_eq!(signed["commit"]["block_id"]["hash"], "01".repeat(32));
+    assert_eq!(signed["commit"]["malachite"]["certificate"], "AQID");
+    assert!(signed["commit"].get("signatures").is_none());
+
+    let missing = call(
+        Request::get("/commit?height=8")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(missing["error"]["data"], "commit (8) not found");
 }
 
 #[tokio::test]
@@ -424,7 +662,7 @@ async fn mempool_count_reports_pending_transactions_without_payloads() {
 
 #[tokio::test]
 async fn sync_submissions_wait_in_the_bounded_rpc_queue_during_a_block() {
-    use crate::abci::{Application, wire};
+    use crate::abci::{Application, native, wire};
     use crate::backend::Backend;
     use crate::config::Genesis;
     use crate::consensus::{Address, PrivateKey, Validator, ValidatorSet};
@@ -441,18 +679,22 @@ async fn sync_submissions_wait_in_the_bounded_rpc_queue_during_a_block() {
     let listener = UnixListener::bind(&socket).unwrap();
     let server = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
-        for _ in 0..SUBMISSIONS {
+        for expected in 0..=SUBMISSIONS {
             let length = stream.read_u8().await.unwrap();
             let mut payload = vec![0; usize::from(length)];
             stream.read_exact(&mut payload).await.unwrap();
-            assert!(matches!(
-                wire::Request::decode(payload.as_slice()).unwrap().value,
-                Some(wire::request::Value::CheckTx(_))
-            ));
-            let response = wire::Response {
-                value: Some(wire::response::Value::CheckTx(
-                    wire::ResponseCheckTx::default(),
-                )),
+            let request = native::Request::decode(payload.as_slice()).unwrap().value;
+            let response = native::Response {
+                value: Some(match request {
+                    Some(native::request::Value::Open(open)) if expected == 0 => {
+                        assert_eq!(open.role, native::Role::Consensus as i32);
+                        native::response::Value::Open(open)
+                    }
+                    Some(native::request::Value::CheckTx(_)) if expected != 0 => {
+                        native::response::Value::CheckTx(wire::ResponseCheckTx::default())
+                    }
+                    _ => panic!("unexpected application frame: {request:?}"),
+                }),
             };
             stream
                 .write_all(&response.encode_length_delimited_to_vec())
@@ -462,6 +704,7 @@ async fn sync_submissions_wait_in_the_bounded_rpc_queue_during_a_block() {
     });
     let application = Application::connect(&socket).await.unwrap();
     let public = PrivateKey::from([5; 32]).public_key();
+    let address = Address::from_public_key(&public);
     let genesis = Genesis {
         document: json!({"chain_id": "test"}),
         chain_id: "test".into(),
@@ -470,6 +713,7 @@ async fn sync_submissions_wait_in_the_bounded_rpc_queue_during_a_block() {
         expected_app_hash: None,
         validators: ValidatorSet::new(vec![Validator::new(public, 1)]).unwrap(),
         block_bytes: 4096,
+        evidence_bytes: 4096,
     };
     let (network, _requests) = mpsc::channel(1);
     let (outbound, _relay) = broadcast::channel(1);
@@ -477,15 +721,11 @@ async fn sync_submissions_wait_in_the_bounded_rpc_queue_during_a_block() {
         application,
         Store::open(home.path()).unwrap(),
         genesis,
-        (
-            Address::from_public_key(&public),
-            "peer".into(),
-            "test".into(),
-        ),
+        (Some(address), "peer".into(), "test".into()),
         network,
         outbound,
     ));
-    let block = backend.app().lock().await;
+    let block = backend.app("test").await;
     let service = router(backend.clone());
     let mut pending = JoinSet::new();
     for index in 0..SUBMISSIONS {
@@ -516,7 +756,7 @@ async fn sync_submissions_wait_in_the_bounded_rpc_queue_during_a_block() {
     }
     server.await.unwrap();
 
-    let _block = backend.app().lock().await;
+    let _block = backend.app("test").await;
     timeout(
         Duration::from_secs(1),
         backend.admit_peer(bytes::Bytes::from_static(&[0])),
@@ -532,6 +772,7 @@ async fn submission_byte_budget_preserves_capacity_for_smaller_transactions() {
         admission: Arc::new(Semaphore::new(1)),
         admission_waiters: Arc::new(Semaphore::new(1)),
         admission_bytes: Arc::new(Semaphore::new(3)),
+        ..Rpc::new(Arc::new(TestChain::default()))
     };
     let oversized = json!({"tx": BASE64.encode("four")});
     let error = rpc
@@ -563,6 +804,7 @@ async fn synchronous_submission_wait_queue_has_a_count_limit() {
         admission: Arc::new(Semaphore::new(1)),
         admission_waiters: Arc::new(Semaphore::new(1)),
         admission_bytes: Arc::new(Semaphore::new(MAX_PENDING_SUBMISSION_BYTES)),
+        ..Rpc::new(Arc::new(TestChain::default()))
     });
     let working = rpc.admission.clone().acquire_owned().await.unwrap();
     let queue = rpc.clone();

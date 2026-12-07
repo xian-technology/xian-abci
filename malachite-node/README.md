@@ -2,9 +2,10 @@
 
 This crate runs Malachite consensus for a fresh Xian chain. It owns validator
 networking, transaction relay and admission queues, the block and receipt store,
-and the HTTP endpoints used by Xian clients. The Xian application still
-executes contracts in the native VM and exposes its deterministic state machine
-over a private ABCI socket.
+and the HTTP endpoints used by Xian clients. The Xian application executes
+contracts in the native VM and exposes its state machine over a versioned
+private Unix protocol. Build the Rust node and install the Xian application
+from the same revision.
 
 Use the [localnet commands](../../xian-stack/README.md) to create validator
 keys and genesis, start the Rust node and application together, and stop the
@@ -16,19 +17,71 @@ cargo build --locked --release --manifest-path malachite-node/Cargo.toml
 cargo test --locked --manifest-path malachite-node/Cargo.toml
 ```
 
-Consensus votes and proposals are scoped to a digest of the genesis document.
+Consensus votes and proposals are scoped to the v2 genesis signing domain.
 Validators check signed proposal parts against the committed Xian application
 root before voting. Validator updates returned by Xian take effect two heights
-after the block that committed them.
+after the block that committed them. All validators use the signing suite
+selected by genesis.
 
-A decided block is staged in redb before the application commits. On startup,
-the node compares both stores. If the application has the previous height and
-root, it replays the staged decision. If the application already committed the
-staged height and root, it publishes the saved receipts and block index. Keep
-the Rust store, consensus WAL, validator key, and Xian application store
-together when restarting a node.
+The node waits until the scheduled genesis time before starting consensus. A
+live proposal may be up to five seconds ahead of the receiving validator's
+clock. When a certified parent is already beyond that limit, a proposal may
+advance its time by one nanosecond. Synchronization and replay validate
+monotonic committed time so historical verification stays independent of the
+local clock.
 
-The fresh-chain path uses Ed25519 validators and static peers.
+The node persists duplicate votes observed by Malachite and can include up to
+16 proofs in a later proposal, within the genesis evidence byte budget. Each
+proof is checked against the validator set from the height of the duplicate
+vote. The application uses the committed parent and the rooted evidence
+policy to decide if the proof is eligible for a penalty. A proof expires
+when both the height and time limits have elapsed. A quorum certificate
+reports participation only for its signers. Malachite currently leaves
+downtime penalties disabled.
+
+Proof inclusion currently depends on a proposer observing and retaining the
+conflicting votes. The protocol does not relay pending evidence separately
+and does not carry proposal-equivocation or light-client attack proofs.
+
+The application stages execution against the agreed parent height and root. The
+node journals the decided block and its receipts in redb, then asks the
+application to commit that exact block ID, height, and root. The application
+persists that checkpoint with the state in one LMDB transaction. On startup the
+node either replays the journal against the parent or publishes the saved
+receipts for the checkpoint already committed by the application. Keep the
+Rust store, consensus WAL, validator key, and Xian application store together
+when restarting a node.
+
+Public application reads use separate bounded sessions so they can close or
+wait on an indexer independently of consensus. The RPC only returns
+application checkpoints that have been published by the Rust node. A read that
+lands in the publication window receives a retryable RPC error.
+
 Transaction relay sends pending transactions to configured TCP peers,
 deduplicates received bytes, and rechecks the bounded queue against
 committed state.
+
+## Committed block and transaction feeds
+
+Use `GET /committed_blocks?after_height=0&limit=1&wait_ms=1000` to replay
+committed blocks from the beginning of a fresh chain. The response includes the
+chain ID, earliest and latest available heights, and `next_after_height`. Each
+entry contains the RPC `block_id`, `block`, and `block_results` for the same
+durably published block. The header carries the previous application hash, and
+the result carries the application hash after executing the block.
+
+Persist `next_after_height` after consuming the page and use it as the next
+request's `after_height`. An empty page leaves the cursor unchanged. Omit the
+cursor to start at the current tip. The maximum page size is four blocks, and
+the maximum wait at the tip is ten seconds. A cursor outside the retained range
+returns an RPC error. Confirm the chain ID when resuming from another endpoint.
+For a BDS-enabled application, point `[bds].rpc_url` in the node's `xian.toml`
+at its Malachite RPC listener. The follower reads through this published feed
+so that index rows only refer to blocks with committed receipts.
+
+Existing subscribers can connect to `/websocket` and subscribe with
+`tm.event='NewBlock'`, `tm.event='Tx'`, or
+`tm.event='Tx' AND EventName.contract='contract_name'`. The connection starts
+each subscription after the published tip and emits only committed data.
+Clients that need to resume after a disconnect can replay committed history with
+the paged feed. Slow WebSocket subscribers can be disconnected.

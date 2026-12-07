@@ -1,0 +1,76 @@
+syntax = "proto3";
+package xian.malachite.v1;
+
+import "tendermint/abci/types.proto";
+
+enum Role {
+  ROLE_UNSPECIFIED = 0;
+  ROLE_CONSENSUS = 1;
+  ROLE_READ = 2;
+}
+
+message Open {
+  uint32 version = 1;
+  Role role = 2;
+}
+
+message Checkpoint {
+  uint64 height = 1;
+  bytes app_hash = 2;
+}
+
+message ApplicationInfo {
+  tendermint.abci.ResponseInfo info = 1;
+  bytes committed_block_id = 2;
+}
+
+message FinalizeBlock {
+  Checkpoint parent = 1;
+  tendermint.abci.RequestFinalizeBlock block = 2;
+}
+
+message CommitBlock {
+  Checkpoint checkpoint = 1;
+  bytes block_id = 2;
+}
+
+message RecheckBatch {
+  Checkpoint checkpoint = 1;
+  repeated bytes transactions = 2;
+}
+
+message RecheckResult {
+  repeated uint32 codes = 1;
+}
+
+// The open frame is outside the legacy ABCI envelope's field range.
+message Request {
+  oneof value {
+    Open open = 40;
+    tendermint.abci.RequestInfo info = 21;
+    tendermint.abci.RequestInitChain init_chain = 22;
+    tendermint.abci.RequestCheckTx check_tx = 23;
+    tendermint.abci.RequestPrepareProposal prepare_proposal = 24;
+    tendermint.abci.RequestProcessProposal process_proposal = 25;
+    FinalizeBlock finalize_block = 26;
+    CommitBlock commit_block = 27;
+    tendermint.abci.RequestQuery query = 28;
+    RecheckBatch recheck_batch = 29;
+  }
+}
+
+message Response {
+  oneof value {
+    Open open = 40;
+    ApplicationInfo info = 21;
+    tendermint.abci.ResponseInitChain init_chain = 22;
+    tendermint.abci.ResponseCheckTx check_tx = 23;
+    tendermint.abci.ResponsePrepareProposal prepare_proposal = 24;
+    tendermint.abci.ResponseProcessProposal process_proposal = 25;
+    tendermint.abci.ResponseFinalizeBlock finalize_block = 26;
+    Checkpoint commit_block = 27;
+    tendermint.abci.ResponseQuery query = 28;
+    RecheckResult recheck_batch = 29;
+    string error = 30;
+  }
+}

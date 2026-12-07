@@ -1,9 +1,12 @@
 use std::collections::BTreeSet;
+use std::io::{Read, Write};
 use std::net::SocketAddr;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use malachitebft_app_channel::app::types::Keypair;
 use multiaddr::Multiaddr;
 use serde::Deserialize;
 use serde_json::Value;
@@ -11,7 +14,7 @@ use sha2::{Digest, Sha256};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use crate::abci::{tendermint, wire};
-use crate::consensus::{PrivateKey, PublicKey, Validator, ValidatorSet};
+use crate::consensus::{Address, PrivateKey, PublicKey, SignatureSuite, Validator, ValidatorSet};
 
 pub const MAX_BLOCK_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_TX_BYTES: usize = 4 * 1024 * 1024;
@@ -22,9 +25,12 @@ pub const MAX_VALIDATORS: usize = 256;
 pub struct Settings {
     pub genesis_path: PathBuf,
     pub data_dir: PathBuf,
-    pub validator_key: PathBuf,
+    pub network_key: PathBuf,
+    pub validator_key: Option<PathBuf>,
+    pub signing_state: Option<PathBuf>,
     pub abci_addr: PathBuf,
     pub rpc_addr: SocketAddr,
+    pub metrics_addr: Option<SocketAddr>,
     pub p2p_addr: Multiaddr,
     #[serde(default)]
     pub peers: Vec<Multiaddr>,
@@ -42,11 +48,21 @@ impl Settings {
         for entry in [
             &mut settings.genesis_path,
             &mut settings.data_dir,
-            &mut settings.validator_key,
+            &mut settings.network_key,
             &mut settings.abci_addr,
         ] {
             *entry = base.join(&*entry);
         }
+        for path in [&mut settings.validator_key, &mut settings.signing_state]
+            .into_iter()
+            .flatten()
+        {
+            *path = base.join(&*path);
+        }
+        ensure!(
+            settings.validator_key.is_some() || settings.signing_state.is_none(),
+            "replica configuration cannot specify validator signing state"
+        );
         ensure!(
             settings.mempool_peers.len() <= MAX_VALIDATORS,
             "too many mempool peers"
@@ -54,17 +70,87 @@ impl Settings {
         Ok(settings)
     }
 
-    pub fn key(&self) -> Result<PrivateKey> {
-        let contents = std::fs::read_to_string(&self.validator_key).with_context(|| {
-            format!(
-                "reading validator key file {}",
-                self.validator_key.display()
-            )
-        })?;
-        let mut seed = [0; 32];
-        hex::decode_to_slice(contents.trim(), &mut seed).context("invalid Ed25519 seed file")?;
-        Ok(PrivateKey::from(seed))
+    pub fn keys(&self, suite: SignatureSuite) -> Result<NodeKeys> {
+        let network_seed = read_seed(&self.network_key)?;
+        let validator_seed = self.validator_key.as_deref().map(read_seed).transpose()?;
+        ensure!(
+            validator_seed != Some(network_seed),
+            "network and validator keys must be independent"
+        );
+        Ok(NodeKeys {
+            network: Keypair::ed25519_from_bytes(network_seed)?,
+            validator: validator_seed.map(|seed| PrivateKey::from_seed(suite, seed)),
+        })
     }
+
+    pub fn signing_state_path(&self) -> Option<PathBuf> {
+        let key = self.validator_key.as_ref()?;
+        Some(self.signing_state.clone().unwrap_or_else(|| {
+            let mut filename = key.as_os_str().to_os_string();
+            filename.push(".signing.redb");
+            PathBuf::from(filename)
+        }))
+    }
+}
+
+pub struct NodeKeys {
+    pub network: Keypair,
+    pub validator: Option<PrivateKey>,
+}
+
+impl NodeKeys {
+    pub fn validator_address(&self) -> Option<Address> {
+        self.validator
+            .as_ref()
+            .map(|key| Address::from_public_key(&key.public_key()))
+    }
+}
+
+fn read_seed(path: &Path) -> Result<[u8; 32]> {
+    let subject = || format!("reading key file {}", path.display());
+    let metadata = std::fs::symlink_metadata(path).with_context(subject)?;
+    ensure!(
+        metadata.is_file(),
+        "{} must be a regular key file",
+        path.display()
+    );
+    let file = std::fs::File::open(path).with_context(subject)?;
+    let metadata = file.metadata()?;
+    ensure!(
+        metadata.permissions().mode() & 0o077 == 0,
+        "{} must be a private key file (mode 0600)",
+        path.display(),
+    );
+    ensure!(
+        metadata.len() <= 128,
+        "{} is too large for a seed file",
+        path.display()
+    );
+    let mut contents = String::new();
+    file.take(128)
+        .read_to_string(&mut contents)
+        .with_context(subject)?;
+    let mut seed = [0; 32];
+    hex::decode_to_slice(contents.trim(), &mut seed).with_context(subject)?;
+    Ok(seed)
+}
+
+pub fn generate_seed(path: &Path) -> Result<serde_json::Value> {
+    let keypair = Keypair::generate_ed25519();
+    let peer = keypair.public().to_peer_id();
+    let secret = keypair.try_into_ed25519()?.secret();
+    let mut temporary = tempfile::NamedTempFile::new_in(output_directory(path))?;
+    writeln!(temporary, "{}", hex::encode(secret.as_ref()))?;
+    temporary.as_file().sync_all()?;
+    temporary.persist_noclobber(path)?;
+    std::fs::File::open(output_directory(path))?.sync_all()?;
+    Ok(serde_json::json!({"key_file": path, "peer_id": peer.to_string()}))
+}
+
+pub fn output_directory(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
 }
 
 pub struct Genesis {
@@ -75,6 +161,7 @@ pub struct Genesis {
     pub expected_app_hash: Option<[u8; 32]>,
     pub validators: ValidatorSet,
     pub block_bytes: usize,
+    pub evidence_bytes: usize,
 }
 
 impl Genesis {
@@ -116,8 +203,13 @@ impl Genesis {
             .transpose()?;
         let validators = genesis_validators(&document)?;
         let block_bytes = genesis_block_limit(&document)?;
+        let evidence_bytes = usize::try_from(integer(
+            document
+                .pointer("/consensus_params/evidence/max_bytes")
+                .context("genesis requires an evidence byte limit")?,
+        )?)?;
         let mut domain = Sha256::new();
-        domain.update(b"xian-malachite/genesis/v1\0");
+        domain.update(b"xian-malachite/genesis/v2\0");
         domain.update(serde_json::to_vec(&document)?);
         Ok(Self {
             document,
@@ -127,6 +219,7 @@ impl Genesis {
             expected_app_hash,
             validators,
             block_bytes,
+            evidence_bytes,
         })
     }
 
@@ -144,7 +237,7 @@ impl Genesis {
                 .collect::<Result<_>>()?,
             consensus_params: Some(ConsensusParams {
                 validator: Some(ValidatorParams {
-                    pub_key_types: vec!["ed25519".into()],
+                    pub_key_types: vec![self.validators.suite().genesis_name().into()],
                 }),
                 ..Default::default()
             }),
@@ -154,30 +247,25 @@ impl Genesis {
 }
 
 fn genesis_validators(document: &Value) -> Result<ValidatorSet> {
+    let suite = genesis_suite(document)?;
     let entries = document["validators"]
         .as_array()
         .context("missing genesis validators")?;
     ensure!(
-        !entries.is_empty() && entries.len() <= MAX_VALIDATORS,
+        !entries.is_empty() && entries.len() <= suite.max_validators(),
         "invalid genesis validator count"
     );
     let mut seen = BTreeSet::new();
     let mut validators = Vec::new();
     for entry in entries {
         ensure!(
-            entry["pub_key"]["type"] == "tendermint/PubKeyEd25519",
-            "Malachite requires Ed25519 genesis validators"
+            entry["pub_key"]["type"] == suite.genesis_key_type(),
+            "validator key type disagrees with genesis"
         );
         let key = entry["pub_key"]["value"]
             .as_str()
             .context("missing genesis validator key")?;
-        let key = PublicKey::from_bytes(
-            STANDARD
-                .decode(key)?
-                .try_into()
-                .map_err(|_| anyhow::anyhow!("invalid Ed25519 public key length"))?,
-        )
-        .map_err(|error| anyhow::anyhow!("invalid Ed25519 public key: {error}"))?;
+        let key = PublicKey::decode(suite, &STANDARD.decode(key)?)?;
         let power = u64::try_from(integer(&entry["power"])?)?;
         let validator = Validator::new(key, power);
         ensure!(
@@ -187,6 +275,23 @@ fn genesis_validators(document: &Value) -> Result<ValidatorSet> {
         validators.push(validator);
     }
     Ok(ValidatorSet::new(validators)?)
+}
+
+fn genesis_suite(document: &Value) -> Result<SignatureSuite> {
+    let types = document
+        .pointer("/consensus_params/validator/pub_key_types")
+        .context("genesis requires an explicit validator key type")?;
+    let names = types
+        .as_array()
+        .context("invalid genesis validator key types")?;
+    let [name] = names.as_slice() else {
+        anyhow::bail!("genesis must allow exactly one validator key type");
+    };
+    match name.as_str() {
+        Some("ed25519") => Ok(SignatureSuite::Ed25519),
+        Some("ml_dsa_65") => Ok(SignatureSuite::MlDsa65),
+        _ => anyhow::bail!("unsupported genesis validator key type"),
+    }
 }
 
 fn genesis_block_limit(document: &Value) -> Result<usize> {
@@ -222,10 +327,13 @@ pub fn timestamp(nanos: u64) -> prost_types::Timestamp {
 
 pub fn validator_update(validator: &Validator) -> Result<wire::ValidatorUpdate> {
     use tendermint::crypto::{PublicKey, public_key::Sum};
+    let bytes = validator.public_key.as_bytes().to_vec();
+    let key = match validator.public_key.suite() {
+        SignatureSuite::Ed25519 => Sum::Ed25519(bytes),
+        SignatureSuite::MlDsa65 => Sum::Mldsa65(bytes),
+    };
     Ok(wire::ValidatorUpdate {
-        pub_key: Some(PublicKey {
-            sum: Some(Sum::Ed25519(validator.public_key.as_bytes().to_vec())),
-        }),
+        pub_key: Some(PublicKey { sum: Some(key) }),
         power: validator.power.try_into()?,
     })
 }
@@ -235,15 +343,84 @@ pub fn read_validator_updates(updates: &[wire::ValidatorUpdate]) -> Result<Vec<V
     updates
         .iter()
         .map(|update| {
-            let Some(Sum::Ed25519(key)) = update.pub_key.as_ref().and_then(|key| key.sum.as_ref())
-            else {
-                anyhow::bail!("application requested a non-Ed25519 validator");
+            let (suite, key) = match update.pub_key.as_ref().and_then(|key| key.sum.as_ref()) {
+                Some(Sum::Ed25519(key)) => (SignatureSuite::Ed25519, key),
+                Some(Sum::Mldsa65(key)) => (SignatureSuite::MlDsa65, key),
+                _ => anyhow::bail!("application requested an unsupported validator key type"),
             };
             Ok(Validator::new(
-                PublicKey::from_bytes(key.as_slice().try_into()?)
-                    .map_err(|error| anyhow::anyhow!("invalid Ed25519 public key: {error}"))?,
+                PublicKey::decode(suite, key)?,
                 update.power.try_into()?,
             ))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn settings(dir: &Path) -> PathBuf {
+        let path = dir.join("node.json");
+        std::fs::write(
+            &path,
+            json!({
+                "genesis_path": "genesis.json", "data_dir": "data",
+                "network_key": "network.key", "abci_addr": "abci.sock",
+                "rpc_addr": "127.0.0.1:26657", "mempool_addr": "127.0.0.1:26658",
+                "p2p_addr": "/ip4/127.0.0.1/tcp/26656",
+            })
+            .to_string(),
+        )
+        .unwrap();
+        path
+    }
+
+    fn key(path: &Path, seed: u8) {
+        use std::{io::Write, os::unix::fs::OpenOptionsExt};
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .unwrap()
+            .write_all(hex::encode([seed; 32]).as_bytes())
+            .unwrap();
+    }
+
+    #[test]
+    fn replica_has_a_persistent_network_identity_without_a_signer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = settings(dir.path());
+        key(&dir.path().join("network.key"), 7);
+
+        let keys = Settings::read(&path)
+            .unwrap()
+            .keys(SignatureSuite::Ed25519)
+            .unwrap();
+        assert!(keys.validator.is_none());
+        let peer = keys.network.public().to_peer_id();
+        let reopened = Settings::read(&path)
+            .unwrap()
+            .keys(SignatureSuite::Ed25519)
+            .unwrap();
+        assert_eq!(peer, reopened.network.public().to_peer_id());
+    }
+
+    #[test]
+    fn signing_identity_cannot_reuse_the_network_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = settings(dir.path());
+        key(&dir.path().join("network.key"), 7);
+        let mut settings = Settings::read(&path).unwrap();
+        let validator = dir.path().join("validator.key");
+        key(&validator, 7);
+        settings.validator_key = Some(validator);
+
+        let Err(error) = settings.keys(SignatureSuite::Ed25519) else {
+            panic!("reused key accepted")
+        };
+        assert!(error.to_string().contains("must be independent"));
+    }
 }

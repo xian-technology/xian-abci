@@ -13,14 +13,17 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::net::TcpListener;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
-use tokio::time::{sleep, timeout};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
+use tokio::time::timeout;
 use tower_http::cors::CorsLayer;
 
 use crate::store::tx_hash as hash_bytes;
 
+mod committed;
+mod events;
 mod wire;
-pub use wire::{Block, BlockHeader, ExecutionResult, NodeStatus, Tx};
+pub(crate) use wire::project_header;
+pub use wire::{Block, BlockHeader, ExecutionResult, NodeStatus, Tx, TxReceipt};
 use wire::{hash_hex, header_height};
 
 const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
@@ -29,7 +32,8 @@ const MAX_WAITING_SUBMISSIONS: usize = 64;
 const MAX_PENDING_SUBMISSION_BYTES: usize = 64 * 1024 * 1024;
 const SUBMISSION_WAIT: Duration = Duration::from_secs(2);
 const COMMIT_DEADLINE: Duration = Duration::from_secs(10);
-const COMMIT_POLL_INTERVAL: Duration = Duration::from_millis(100);
+const MAX_COMMIT_WAITERS: usize = 256;
+const MAX_FEED_REQUESTS: usize = 64;
 const MAX_BLOCK_METAS: u64 = 20;
 
 #[derive(Debug)]
@@ -92,7 +96,9 @@ impl RpcError {
 }
 
 pub trait RpcBackend: Send + Sync + 'static {
+    fn committed_heights(&self) -> watch::Receiver<u64>;
     fn status(&self) -> impl Future<Output = Result<NodeStatus, RpcError>> + Send;
+    fn readiness(&self) -> impl Future<Output = Result<Value, RpcError>> + Send;
     fn genesis(&self) -> impl Future<Output = Result<Value, RpcError>> + Send;
     fn abci_info(&self) -> impl Future<Output = Result<Value, RpcError>> + Send;
     fn query(
@@ -111,10 +117,26 @@ pub trait RpcBackend: Send + Sync + 'static {
         &self,
         height: Option<u64>,
     ) -> impl Future<Output = Result<Option<Block>, RpcError>> + Send;
+    fn signed_header(
+        &self,
+        height: Option<u64>,
+    ) -> impl Future<Output = Result<Option<Value>, RpcError>> + Send;
     fn transaction(
         &self,
         hash: [u8; 32],
     ) -> impl Future<Output = Result<Option<Tx>, RpcError>> + Send;
+
+    fn transaction_result(
+        &self,
+        hash: [u8; 32],
+    ) -> impl Future<Output = Result<Option<TxReceipt>, RpcError>> + Send {
+        async move {
+            Ok(self.transaction(hash).await?.map(|tx| TxReceipt {
+                height: tx.height,
+                result: tx.result,
+            }))
+        }
+    }
 
     fn net_info(&self) -> impl Future<Output = Result<Value, RpcError>> + Send {
         ready(Err(RpcError::unknown("net_info")))
@@ -150,6 +172,9 @@ struct Rpc<B> {
     admission: Arc<Semaphore>,
     admission_waiters: Arc<Semaphore>,
     admission_bytes: Arc<Semaphore>,
+    commit_waiters: Semaphore,
+    feed_requests: Semaphore,
+    subscribers: Arc<Semaphore>,
 }
 
 impl<B: RpcBackend> Rpc<B> {
@@ -159,6 +184,9 @@ impl<B: RpcBackend> Rpc<B> {
             admission: Arc::new(Semaphore::new(MAX_PENDING_SUBMISSIONS)),
             admission_waiters: Arc::new(Semaphore::new(MAX_WAITING_SUBMISSIONS)),
             admission_bytes: Arc::new(Semaphore::new(MAX_PENDING_SUBMISSION_BYTES)),
+            commit_waiters: Semaphore::new(MAX_COMMIT_WAITERS),
+            feed_requests: Semaphore::new(MAX_FEED_REQUESTS),
+            subscribers: Arc::new(Semaphore::new(events::MAX_CONNECTIONS)),
         }
     }
 
@@ -193,6 +221,7 @@ impl<B: RpcBackend> Rpc<B> {
     ) -> Result<Value, RpcError> {
         match method {
             "health" => self.backend.status().await.map(|_| json!({})),
+            "ready" => self.backend.readiness().await,
             "status" => self.backend.status().await.map(|status| status.rpc_value()),
             "genesis" => self
                 .backend
@@ -219,7 +248,9 @@ impl<B: RpcBackend> Rpc<B> {
                 Ok(block.rpc_block(&self.backend.status().await?.chain_id))
             }
             "block_results" => Ok(self.block(params).await?.rpc_results()),
+            "commit" => self.commit(params).await,
             "blockchain" => self.blockchain(params).await,
+            "committed_blocks" => self.committed_blocks(params).await,
             "tx" => self.transaction(params, encoding).await,
             _ => Err(RpcError::unknown(method)),
         }
@@ -245,6 +276,23 @@ impl<B: RpcBackend> Rpc<B> {
                 Some(height) => RpcError::backend(format!("block ({height}) not found")),
                 None => RpcError::backend("no committed block"),
             })
+    }
+
+    async fn commit(&self, params: &Params) -> Result<Value, RpcError> {
+        let height = height_param(params, "height")?;
+        let _request = self
+            .feed_requests
+            .try_acquire()
+            .map_err(|_| RpcError::unavailable("too many pending committed block requests"))?;
+        let signed_header =
+            self.backend
+                .signed_header(height)
+                .await?
+                .ok_or_else(|| match height {
+                    Some(height) => RpcError::backend(format!("commit ({height}) not found")),
+                    None => RpcError::backend("no committed block"),
+                })?;
+        Ok(json!({"signed_header": signed_header, "canonical": true}))
     }
 
     async fn transaction(&self, params: &Params, encoding: Encoding) -> Result<Value, RpcError> {
@@ -306,6 +354,14 @@ impl<B: RpcBackend> Rpc<B> {
         if tx.is_empty() {
             return Err(RpcError::invalid("empty tx"));
         }
+        let _commit_waiter =
+            if mode == BroadcastMode::Commit {
+                Some(self.commit_waiters.try_acquire().map_err(|_| {
+                    RpcError::unavailable("too many pending transaction confirmations")
+                })?)
+            } else {
+                None
+            };
         let hash = hash_bytes(&tx);
         let permit = self.submission_permit(tx.len(), mode).await?;
         if mode == BroadcastMode::Async {
@@ -384,13 +440,14 @@ impl<B: RpcBackend> Rpc<B> {
         }))
     }
 
-    async fn wait_for_tx(&self, hash: [u8; 32]) -> Result<Tx, RpcError> {
+    async fn wait_for_tx(&self, hash: [u8; 32]) -> Result<TxReceipt, RpcError> {
+        let mut commits = self.backend.committed_heights();
         timeout(COMMIT_DEADLINE, async {
             loop {
-                if let Some(result) = self.backend.transaction(hash).await? {
+                if let Some(result) = self.backend.transaction_result(hash).await? {
                     return Ok(result);
                 }
-                sleep(COMMIT_POLL_INTERVAL).await;
+                committed::next_commit(&mut commits).await?;
             }
         })
         .await
@@ -589,9 +646,30 @@ pub async fn serve<B: RpcBackend>(listener: TcpListener, backend: Arc<B>) -> std
     axum::serve(listener, router(backend)).await
 }
 
+pub async fn serve_metrics(listener: Option<TcpListener>) -> std::io::Result<()> {
+    let Some(listener) = listener else {
+        return std::future::pending().await;
+    };
+    let router = Router::new().route("/metrics", get(engine_metrics));
+    axum::serve(listener, router).await
+}
+
+async fn engine_metrics() -> ([(header::HeaderName, &'static str); 1], String) {
+    let mut output = String::new();
+    malachitebft_app_channel::app::metrics::export(&mut output);
+    (
+        [(
+            header::CONTENT_TYPE,
+            "application/openmetrics-text; version=1.0.0; charset=utf-8",
+        )],
+        output,
+    )
+}
+
 fn router<B: RpcBackend>(backend: Arc<B>) -> Router {
     Router::new()
         .route("/", post(json_rpc::<B>))
+        .route("/websocket", get(events::upgrade::<B>))
         .route("/{method}", get(http_rpc::<B>).post(http_rpc::<B>))
         .with_state(Arc::new(Rpc::new(backend)))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))

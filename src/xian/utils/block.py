@@ -108,6 +108,7 @@ def stage_latest_block(
     block_hash: bytes,
     height: int,
     nanos: int,
+    consensus_block_id: str | None = None,
 ) -> dict:
     """Stage block metadata in the same durable transaction as block state."""
     latest_block = _normalize_latest_block(
@@ -117,7 +118,10 @@ def stage_latest_block(
             "nanos": nanos,
         }
     )
-    raw_driver.apply_writes({c.LATEST_BLOCK_KEY: latest_block})
+    stored_marker = latest_block.copy()
+    if consensus_block_id is not None:
+        stored_marker["consensus_block_id"] = consensus_block_id
+    raw_driver.apply_writes({c.LATEST_BLOCK_KEY: stored_marker})
     return latest_block
 
 

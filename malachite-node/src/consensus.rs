@@ -3,25 +3,28 @@ use std::fmt;
 use std::io;
 
 use bytes::Bytes;
-use curve25519_dalek_ng::{edwards::CompressedEdwardsY, traits::IsIdentity};
 use malachitebft_core_types::{
     self as core, Context, LinearTimeouts, NilOrVal, Round, SignedExtension, VoteType,
 };
-use malachitebft_signing_ed25519::Ed25519;
-pub use malachitebft_signing_ed25519::{PrivateKey, PublicKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 mod codec;
+mod evidence;
+mod keys;
 mod signing;
 #[cfg(test)]
 mod tests;
 
 pub use codec::XianCodec;
-use codec::{WireSignature, decode, encode, invalid_data};
+use codec::{decode, encode, invalid_data};
+pub use evidence::{DuplicateVoteEvidence, MAX_BLOCK_EVIDENCE};
+pub use keys::{PrivateKey, PublicKey, SignatureSuite};
+use keys::{Signature, XianSigningScheme};
 pub use signing::{XianSigner, XianVerifier};
 
-const BLOCK_PREFIX: &[u8] = b"xian-malachite-block-v1";
+const BLOCK_PREFIX: &[u8] = b"xian-malachite-block-v2";
+const MAX_TOTAL_VOTING_POWER: u64 = i64::MAX as u64 / 8;
 pub const MAX_BLOCK_TXS: usize = 8192;
 
 #[derive(
@@ -108,6 +111,8 @@ pub struct BlockValue {
     #[serde(with = "transaction_bytes")]
     pub txs: Vec<Vec<u8>>,
     pub previous_commit: Option<Vec<u8>>,
+    #[serde(deserialize_with = "evidence::deserialize_proofs")]
+    pub evidence: Vec<DuplicateVoteEvidence>,
 }
 
 impl BlockValue {
@@ -125,7 +130,7 @@ impl BlockValue {
 
     #[cfg(test)]
     pub fn id(&self) -> BlockId {
-        BlockId::from_block_bytes(&postcard::to_allocvec(self).expect("serializable block"))
+        BlockId::from_block_bytes(&self.encode().expect("serializable block"))
     }
 }
 
@@ -184,8 +189,10 @@ mod transaction_bytes {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Proposal {
     height: Height,
+    #[serde(deserialize_with = "codec::deserialize_round")]
     round: Round,
     value: BlockId,
+    #[serde(deserialize_with = "codec::deserialize_optional_round")]
     pol_round: Round,
     proposer: Address,
 }
@@ -219,11 +226,13 @@ impl core::Proposal<XianContext> for Proposal {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProposalPart {
     pub height: Height,
+    #[serde(deserialize_with = "codec::deserialize_round")]
     pub round: Round,
+    #[serde(deserialize_with = "codec::deserialize_optional_round")]
     pub valid_round: Round,
     pub proposer: Address,
     pub block: Bytes,
-    signature: WireSignature,
+    signature: Signature,
 }
 
 impl core::ProposalPart<XianContext> for ProposalPart {
@@ -239,6 +248,7 @@ impl core::ProposalPart<XianContext> for ProposalPart {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct VoteBody {
     height: Height,
+    #[serde(deserialize_with = "codec::deserialize_round")]
     round: Round,
     value: NilOrVal<BlockId>,
     validator: Address,
@@ -299,8 +309,8 @@ impl core::Vote<XianContext> for Vote {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "WireValidator", into = "WireValidator")]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "WireValidator", into = "WireValidator")]
 pub struct Validator {
     pub address: Address,
     pub public_key: PublicKey,
@@ -315,21 +325,20 @@ impl Validator {
             power,
         }
     }
-}
 
-fn check_validator_key(public_key: &PublicKey) -> io::Result<()> {
-    let compressed = CompressedEdwardsY(*public_key.as_bytes());
-    let point = compressed
-        .decompress()
-        .ok_or_else(|| invalid_data("validator public key is not an Edwards point"))?;
-    // The upstream signature API accepts ZIP 215 encodings. Validator identities
-    // require a canonical, non-identity point in the prime-order subgroup.
-    if point.compress() != compressed || point.is_identity() || !point.is_torsion_free() {
-        return Err(invalid_data(
-            "validator public key is not a canonical prime-order key",
-        ));
+    fn check_identity(&self, suite: SignatureSuite) -> io::Result<()> {
+        if self.public_key.suite() != suite {
+            return Err(invalid_data(
+                "validator key uses a different signature suite",
+            ));
+        }
+        if self.address != Address::from_public_key(&self.public_key) {
+            return Err(invalid_data(
+                "validator address does not match the public key",
+            ));
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 impl core::Validator<XianContext> for Validator {
@@ -348,23 +357,20 @@ impl core::Validator<XianContext> for Validator {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct WireValidator {
-    public_key: [u8; 32],
+    public_key: PublicKey,
     power: u64,
 }
 
-impl TryFrom<WireValidator> for Validator {
-    type Error = io::Error;
-
-    fn try_from(value: WireValidator) -> Result<Self, Self::Error> {
-        let key = PublicKey::from_bytes(value.public_key).map_err(invalid_data)?;
-        Ok(Self::new(key, value.power))
+impl From<WireValidator> for Validator {
+    fn from(value: WireValidator) -> Self {
+        Self::new(value.public_key, value.power)
     }
 }
 
 impl From<Validator> for WireValidator {
     fn from(value: Validator) -> Self {
         Self {
-            public_key: *value.public_key.as_bytes(),
+            public_key: value.public_key,
             power: value.power,
         }
     }
@@ -379,32 +385,38 @@ pub struct ValidatorSet {
 
 impl ValidatorSet {
     pub fn new(mut validators: Vec<Validator>) -> io::Result<Self> {
-        if validators.is_empty() {
-            return Err(invalid_data("the validator set is empty"));
+        let first = validators
+            .first()
+            .ok_or_else(|| invalid_data("the validator set is empty"))?;
+        let suite = first.public_key.suite();
+        if validators.len() > suite.max_validators() {
+            return Err(invalid_data(
+                "validator count exceeds its signature suite limit",
+            ));
         }
-        let power = Self::validate(&validators)?;
+        let power = Self::validate(&validators, suite)?;
         validators.sort_unstable_by_key(|v| (std::cmp::Reverse(v.power), v.address));
         Ok(Self { validators, power })
     }
 
-    fn validate(validators: &[Validator]) -> io::Result<u64> {
+    fn validate(validators: &[Validator], suite: SignatureSuite) -> io::Result<u64> {
         let mut known = BTreeSet::new();
         let mut total = 0u64;
         for validator in validators {
-            if validator.address != Address::from_public_key(&validator.public_key) {
-                return Err(invalid_data(
-                    "validator address does not match the public key",
-                ));
-            }
+            validator.check_identity(suite)?;
             if validator.power == 0 || !known.insert(validator.address) {
                 return Err(invalid_data("duplicate or zero-power validator"));
             }
-            check_validator_key(&validator.public_key)?;
             total = total
                 .checked_add(validator.power)
-                .ok_or_else(|| invalid_data("total voting power is too large"))?;
+                .filter(|&power| power <= MAX_TOTAL_VOTING_POWER)
+                .ok_or_else(|| invalid_data("total validator voting power is too large"))?;
         }
         Ok(total)
+    }
+
+    pub fn suite(&self) -> SignatureSuite {
+        self.validators[0].public_key.suite()
     }
 
     pub fn validators(&self) -> &[Validator] {
@@ -418,10 +430,11 @@ impl ValidatorSet {
         let mut validators = self
             .validators
             .iter()
-            .map(|v| (v.address, *v))
+            .map(|v| (v.address, v.clone()))
             .collect::<BTreeMap<_, _>>();
         let mut updated = BTreeSet::new();
         for update in updates {
+            update.check_identity(self.suite())?;
             if !updated.insert(update.address) {
                 return Err(invalid_data("duplicate validator update"));
             }
@@ -481,7 +494,7 @@ impl Context for XianContext {
     type Value = BlockId;
     type Vote = Vote;
     type Extension = Bytes;
-    type SigningScheme = Ed25519;
+    type SigningScheme = XianSigningScheme;
 
     fn select_proposer<'a>(
         &self,

@@ -7,15 +7,14 @@ import pytest
 from abci_node import CHAIN_ID, local_genesis
 from google.protobuf.timestamp_pb2 import Timestamp
 
+from abci.malachite.v1 import application_pb2 as native
 from abci.utils import read_message, write_message
 from tendermint.abci.types_pb2 import (
-    Request,
-    RequestCommit,
     RequestFinalizeBlock,
     RequestInfo,
     RequestInitChain,
     RequestProcessProposal,
-    Response,
+    RequestQuery,
     ResponseProcessProposal,
 )
 from tendermint.types.params_pb2 import ValidatorParams
@@ -176,7 +175,7 @@ def test_stale_and_future_blocks_cannot_mutate_the_application(tmp_path):
         app = await Xian.create(Constants(tmp_path), malachite=True)
         try:
             req = init_request(genesis)
-            await app.init_chain(req)
+            initialized = await app.init_chain(req)
             block = {"height": 2, "time": req.time, "hash": b"\x02" * 32}
             proposal = await app.process_proposal(RequestProcessProposal(**block))
             assert proposal.status == ResponseProcessProposal.REJECT
@@ -192,10 +191,19 @@ def test_stale_and_future_blocks_cannot_mutate_the_application(tmp_path):
             ):
                 proposal = await app.process_proposal(RequestProcessProposal(**bad_block))
                 assert proposal.status == ResponseProcessProposal.REJECT
-            await app.finalize_block(RequestFinalizeBlock(**block))
+            finalized = await app.finalize_decided_block(
+                native.FinalizeBlock(
+                    parent=native.Checkpoint(app_hash=initialized.app_hash),
+                    block=RequestFinalizeBlock(**block),
+                )
+            )
             with pytest.raises(ValueError, match="awaiting Commit"):
                 await app.finalize_block(RequestFinalizeBlock(**block))
-            await app.commit()
+            commit = native.CommitBlock(
+                checkpoint=native.Checkpoint(height=1, app_hash=finalized.app_hash),
+                block_id=block["hash"],
+            )
+            assert await app.commit_decided_block(commit) == commit.checkpoint
             with pytest.raises(ValueError, match="before the first block"):
                 await app.init_chain(req)
             proposal = await app.process_proposal(RequestProcessProposal(**block))
@@ -241,19 +249,83 @@ def test_unix_application_reports_committed_state_after_process_restart(tmp_path
     async def call(reader, writer, request, kind):
         writer.write(write_message(request))
         await writer.drain()
-        response = await asyncio.wait_for(read_message(reader, Response), timeout=10)
+        response = await asyncio.wait_for(read_message(reader, native.Response), timeout=10)
         assert response.WhichOneof("value") == kind
         return getattr(response, kind)
+
+    async def open_role(reader, writer, role):
+        requested = native.Open(version=1, role=role)
+        assert await call(reader, writer, native.Request(open=requested), "open") == requested
 
     async def run(socket_path):
         child, reader, writer = await start_application(tmp_path, socket_path)
         try:
             assert socket_path.stat().st_mode & 0o077 == 0
-            await call(reader, writer, Request(init_chain=init), "init_chain")
+            await open_role(reader, writer, native.ROLE_CONSENSUS)
+            initialized = await call(reader, writer, native.Request(init_chain=init), "init_chain")
             time = Timestamp(seconds=init.time.seconds + 1, nanos=init.time.nanos)
             block = RequestFinalizeBlock(height=1, time=time, hash=b"\x01" * 32)
-            finalized = await call(reader, writer, Request(finalize_block=block), "finalize_block")
-            await call(reader, writer, Request(commit=RequestCommit()), "commit")
+            parent = native.Checkpoint(app_hash=initialized.app_hash)
+            finalize = native.FinalizeBlock(parent=parent, block=block)
+            wrong_parent = native.FinalizeBlock(
+                parent=native.Checkpoint(app_hash=b"\xff" * 32), block=block
+            )
+            assert "checkpoint" in await call(
+                reader, writer, native.Request(finalize_block=wrong_parent), "error"
+            )
+            finalized = await call(
+                reader, writer, native.Request(finalize_block=finalize), "finalize_block"
+            )
+            checkpoint = native.Checkpoint(height=1, app_hash=finalized.app_hash)
+            commit = native.CommitBlock(checkpoint=checkpoint, block_id=block.hash)
+            read_reader, read_writer = await asyncio.open_unix_connection(socket_path)
+            await open_role(read_reader, read_writer, native.ROLE_READ)
+            staged_read = await call(
+                read_reader, read_writer, native.Request(info=RequestInfo()), "info"
+            )
+            assert staged_read.info.last_block_height == 0
+            assert staged_read.info.last_block_app_hash == parent.app_hash
+            read_writer.close()
+            await read_writer.wait_closed()
+
+            read_reader, read_writer = await asyncio.open_unix_connection(socket_path)
+            await open_role(read_reader, read_writer, native.ROLE_READ)
+            error = await call(
+                read_reader, read_writer, native.Request(commit_block=commit), "error"
+            )
+            assert "read" in error
+            read_writer.close()
+            await read_writer.wait_closed()
+            wrong_commit = native.CommitBlock(checkpoint=checkpoint, block_id=b"\xff" * 32)
+            assert "finalized block" in await call(
+                reader, writer, native.Request(commit_block=wrong_commit), "error"
+            )
+            await call(reader, writer, native.Request(commit_block=commit), "commit_block")
+            assert (
+                await call(reader, writer, native.Request(commit_block=commit), "commit_block")
+                == checkpoint
+            )
+            stale_batch = native.RecheckBatch(checkpoint=parent, transactions=[b"invalid"])
+            assert "checkpoint" in await call(
+                reader, writer, native.Request(recheck_batch=stale_batch), "error"
+            )
+            batch = native.RecheckBatch(checkpoint=checkpoint, transactions=[b"invalid", b""])
+            checked = await call(
+                reader, writer, native.Request(recheck_batch=batch), "recheck_batch"
+            )
+            assert len(checked.codes) == 2 and all(checked.codes)
+            read_reader, read_writer = await asyncio.open_unix_connection(socket_path)
+            await open_role(read_reader, read_writer, native.ROLE_READ)
+            queried = await call(
+                read_reader,
+                read_writer,
+                native.Request(query=RequestQuery(path="/get/__execution_policy")),
+                "query",
+            )
+            assert queried.height == 1
+            assert queried.code == 0
+            read_writer.close()
+            await read_writer.wait_closed()
         finally:
             child.kill()
             await child.communicate()
@@ -262,9 +334,15 @@ def test_unix_application_reports_committed_state_after_process_restart(tmp_path
 
         child, reader, writer = await start_application(tmp_path, socket_path)
         try:
-            info = await call(reader, writer, Request(info=RequestInfo()), "info")
-            assert info.last_block_height == 1
-            assert info.last_block_app_hash == finalized.app_hash
+            await open_role(reader, writer, native.ROLE_CONSENSUS)
+            status = await call(reader, writer, native.Request(info=RequestInfo()), "info")
+            assert status.info.last_block_height == 1
+            assert status.info.last_block_app_hash == finalized.app_hash
+            assert status.committed_block_id == block.hash
+            assert (
+                await call(reader, writer, native.Request(commit_block=commit), "commit_block")
+                == checkpoint
+            )
         finally:
             writer.close()
             await writer.wait_closed()

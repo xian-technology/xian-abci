@@ -1,7 +1,9 @@
+mod evidence;
 #[cfg(test)]
 mod tests;
 
 use std::collections::BTreeSet;
+use std::time::Instant;
 
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
@@ -11,14 +13,30 @@ use prost::Message;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::task::block_in_place;
 
-use crate::abci::{Application, wire};
+use crate::abci::{Application, native, wire};
 use crate::config::{Genesis, MAX_TX_BYTES, MAX_VALIDATORS, read_validator_updates, timestamp};
 use crate::consensus::{BlockId, BlockValue, XianCodec, XianContext, XianVerifier};
 use crate::store::{ChainState, Decision, Store};
 
 pub type Certificate = CommitCertificate<XianContext>;
 pub type ExtendedCertificate = ExtendedCommitCertificate<XianContext>;
-pub const MAX_TIME_STEP_NANOS: u64 = 30_000_000_000;
+pub const MAX_CLOCK_DRIFT_NANOS: u64 = 5_000_000_000;
+
+pub fn proposal_time(parent: u64, now: u64) -> Result<u64> {
+    let earliest = parent.checked_add(1).context("chain clock is exhausted")?;
+    Ok(now.max(earliest))
+}
+
+pub fn check_live_time(parent: u64, proposed: u64, now: u64) -> Result<()> {
+    // A certified parent can be ahead of the local clock after an adjustment.
+    // In that case only the minimum monotonic successor is allowed.
+    let limit = proposal_time(parent, now.saturating_add(MAX_CLOCK_DRIFT_NANOS))?;
+    ensure!(
+        proposed <= limit,
+        "block time is too far ahead of the local clock"
+    );
+    Ok(())
+}
 
 pub async fn recover(
     app: &mut Application,
@@ -26,10 +44,11 @@ pub async fn recover(
     genesis: &Genesis,
     verifier: &XianVerifier,
 ) -> Result<ChainState> {
-    let info = app.info(wire::RequestInfo::default()).await?;
+    let status = app.info(wire::RequestInfo::default()).await?;
+    let info = status.info.as_ref().context("missing application info")?;
     let Some(state) = store.state()? else {
         ensure!(
-            info.last_block_height == 0,
+            info.last_block_height == 0 && status.committed_block_id.is_empty(),
             "missing Rust chain store for existing application state"
         );
         let initialized = app.init_chain(genesis.init_request()?).await?;
@@ -75,39 +94,82 @@ pub async fn recover(
             value.height == state.height + 1,
             "pending block does not extend chain"
         );
-        if same_app_point(&info, state.height, &state.app_hash) {
-            let mut commit = BlockCommit::new(store, &state, verifier, genesis.block_bytes);
+        if same_app_point(
+            info,
+            &status.committed_block_id,
+            state.height,
+            &state.app_hash,
+            state.hash,
+        ) {
+            let mut commit = BlockCommit::new(store, &state, verifier, genesis);
             let restored = commit.execute(app, &value, BlockId(decision.hash)).await?;
             let saved = wire::ResponseFinalizeBlock::decode(decision.response.as_slice())?;
             ensure!(
                 restored == saved,
                 "replay produced a different finalize response"
             );
-            app.commit(wire::RequestCommit {}).await?;
+            commit_application(app, &decision).await?;
         } else {
             ensure!(
-                same_app_point(&info, decision.height, &decision.app_hash),
+                same_app_point(
+                    info,
+                    &status.committed_block_id,
+                    decision.height,
+                    &decision.app_hash,
+                    Some(decision.hash)
+                ),
                 "application head disagrees with pending Rust decision"
             );
         }
-        return block_in_place(|| store.complete(&state, &decision, &value.txs));
+        return block_in_place(|| store.complete(&state, &decision, &value.txs, &value.evidence));
     }
     ensure!(
-        same_app_point(&info, state.height, &state.app_hash),
+        same_app_point(
+            info,
+            &status.committed_block_id,
+            state.height,
+            &state.app_hash,
+            state.hash
+        ),
         "application head disagrees with completed Rust chain"
     );
     Ok(state)
 }
 
-fn same_app_point(info: &wire::ResponseInfo, height: u64, hash: &[u8]) -> bool {
-    u64::try_from(info.last_block_height) == Ok(height) && info.last_block_app_hash == hash
+fn same_app_point(
+    info: &wire::ResponseInfo,
+    block_id: &[u8],
+    height: u64,
+    hash: &[u8],
+    expected_id: Option<[u8; 32]>,
+) -> bool {
+    // Older stores have no block ID alongside the committed application root.
+    (block_id.is_empty() || expected_id.as_ref().is_some_and(|id| id == block_id))
+        && u64::try_from(info.last_block_height) == Ok(height)
+        && info.last_block_app_hash == hash
+}
+
+async fn commit_application(app: &mut Application, decision: &Decision) -> Result<()> {
+    app.commit_decision(
+        native::Checkpoint {
+            height: decision.height,
+            app_hash: decision.app_hash.clone(),
+        },
+        decision.hash,
+    )
+    .await
 }
 
 pub struct BlockCommit<'a> {
     store: &'a Store,
     state: &'a ChainState,
     verifier: &'a XianVerifier,
-    block_bytes: usize,
+    genesis: &'a Genesis,
+}
+
+pub struct VerifiedBlock {
+    previous_votes: Option<wire::CommitInfo>,
+    evidence: Vec<wire::Misbehavior>,
 }
 
 impl<'a> BlockCommit<'a> {
@@ -115,17 +177,17 @@ impl<'a> BlockCommit<'a> {
         store: &'a Store,
         state: &'a ChainState,
         verifier: &'a XianVerifier,
-        block_bytes: usize,
+        genesis: &'a Genesis,
     ) -> Self {
         Self {
             store,
             state,
             verifier,
-            block_bytes,
+            genesis,
         }
     }
 
-    pub async fn check(&self, value: &BlockValue) -> Result<Option<wire::CommitInfo>> {
+    pub async fn check(&self, value: &BlockValue) -> Result<VerifiedBlock> {
         ensure!(
             value.height == self.state.height + 1,
             "unexpected block height"
@@ -135,9 +197,8 @@ impl<'a> BlockCommit<'a> {
             "incorrect previous application hash"
         );
         ensure!(
-            value.time_nanos > self.state.time_nanos
-                && value.time_nanos - self.state.time_nanos <= MAX_TIME_STEP_NANOS,
-            "block time must advance by at most 30 seconds"
+            value.time_nanos > self.state.time_nanos,
+            "block time must advance past the committed parent"
         );
         ensure!(
             self.state
@@ -158,10 +219,13 @@ impl<'a> BlockCommit<'a> {
                 .context("block transaction bytes overflowed")?;
         }
         ensure!(
-            total <= self.block_bytes,
+            total <= self.genesis.block_bytes,
             "block exceeds transaction byte budget"
         );
-        self.previous_votes(value).await
+        Ok(VerifiedBlock {
+            previous_votes: self.previous_votes(value).await?,
+            evidence: self.verify_evidence(&value.evidence).await?,
+        })
     }
 
     async fn previous_votes(&self, value: &BlockValue) -> Result<Option<wire::CommitInfo>> {
@@ -203,7 +267,8 @@ impl<'a> BlockCommit<'a> {
                 block_id_flag: if signers.contains(&entry.address) {
                     2
                 } else {
-                    1
+                    // A certificate can omit a healthy validator's vote.
+                    0
                 },
             })
             .collect();
@@ -218,12 +283,13 @@ impl<'a> BlockCommit<'a> {
         app: &mut Application,
         value: &BlockValue,
         id: BlockId,
-        votes: Option<wire::CommitInfo>,
+        verified: VerifiedBlock,
     ) -> Result<bool> {
         let verdict = app
             .process_proposal(wire::RequestProcessProposal {
                 txs: value.txs.clone(),
-                proposed_last_commit: votes,
+                proposed_last_commit: verified.previous_votes,
+                misbehavior: verified.evidence,
                 hash: id.0.to_vec(),
                 height: value.height.try_into()?,
                 time: Some(timestamp(value.time_nanos)),
@@ -240,16 +306,23 @@ impl<'a> BlockCommit<'a> {
         value: &BlockValue,
         id: BlockId,
     ) -> Result<wire::ResponseFinalizeBlock> {
-        let votes = self.check(value).await?;
+        let verified = self.check(value).await?;
         let result = app
-            .finalize_block(wire::RequestFinalizeBlock {
-                txs: value.txs.clone(),
-                decided_last_commit: votes,
-                hash: id.0.to_vec(),
-                height: value.height.try_into()?,
-                time: Some(timestamp(value.time_nanos)),
-                proposer_address: value.proposer.0.to_vec(),
-                ..Default::default()
+            .finalize_block(native::FinalizeBlock {
+                parent: Some(native::Checkpoint {
+                    height: self.state.height,
+                    app_hash: self.state.app_hash.clone(),
+                }),
+                block: Some(wire::RequestFinalizeBlock {
+                    txs: value.txs.clone(),
+                    decided_last_commit: verified.previous_votes,
+                    misbehavior: verified.evidence,
+                    hash: id.0.to_vec(),
+                    height: value.height.try_into()?,
+                    time: Some(timestamp(value.time_nanos)),
+                    proposer_address: value.proposer.0.to_vec(),
+                    ..Default::default()
+                }),
             })
             .await?;
         ensure!(
@@ -266,6 +339,61 @@ impl<'a> BlockCommit<'a> {
         value_bytes: Bytes,
         value: &BlockValue,
     ) -> Result<ChainState> {
+        let decision = self
+            .prepare_decision(app, certificate, value_bytes, value)
+            .await?;
+        self.commit_decision(app, &decision, value).await
+    }
+
+    pub async fn replay_checkpoint(
+        &mut self,
+        app: &mut Application,
+        archived: &Decision,
+    ) -> Result<ChainState> {
+        let value = BlockValue::decode(&archived.value)?;
+        let id = BlockId::from_block_bytes(&archived.value);
+        let certificate: ExtendedCertificate = XianCodec.decode(archived.certificate.clone())?;
+        ensure!(
+            id.0 == archived.hash
+                && certificate.value_id == id
+                && certificate.height.0 == value.height,
+            "archive contains a mismatched commit certificate"
+        );
+        ensure!(
+            certificate
+                .commit_signatures
+                .iter()
+                .all(|signature| signature.extension.is_none()),
+            "archive contains an unsupported vote extension"
+        );
+        self.verifier
+            .verify_certificate(
+                &certificate.trim_vote_extensions(),
+                &self.state.current_validators,
+            )
+            .await?;
+        let verified = self.check(&value).await?;
+        ensure!(
+            self.process(app, &value, id, verified).await?,
+            "application rejected archived proposal"
+        );
+        let decision = self
+            .prepare_decision(app, certificate, archived.value.clone(), &value)
+            .await?;
+        ensure!(
+            &decision == archived,
+            "replayed application decision differs from archived history"
+        );
+        self.commit_decision(app, &decision, &value).await
+    }
+
+    async fn prepare_decision(
+        &mut self,
+        app: &mut Application,
+        certificate: ExtendedCertificate,
+        value_bytes: Bytes,
+        value: &BlockValue,
+    ) -> Result<Decision> {
         let result = self.execute(app, value, certificate.value_id).await?;
         let upcoming_validators = self
             .state
@@ -275,7 +403,7 @@ impl<'a> BlockCommit<'a> {
             upcoming_validators.validators().len() <= MAX_VALIDATORS,
             "validator update exceeds validator limit"
         );
-        let decision = Decision {
+        Ok(Decision {
             height: value.height,
             time_nanos: value.time_nanos,
             hash: certificate.value_id.0,
@@ -286,10 +414,26 @@ impl<'a> BlockCommit<'a> {
             upcoming_validators,
             response: result.encode_to_vec(),
             app_hash: result.app_hash,
-        };
-        block_in_place(|| self.store.stage(&decision))?;
-        app.commit(wire::RequestCommit {}).await?;
-        block_in_place(|| self.store.complete(self.state, &decision, &value.txs))
+        })
+    }
+
+    async fn commit_decision(
+        &self,
+        app: &mut Application,
+        decision: &Decision,
+        value: &BlockValue,
+    ) -> Result<ChainState> {
+        let stage_started = Instant::now();
+        block_in_place(|| self.store.stage(decision))?;
+        tracing::trace!(height = decision.height, elapsed = ?stage_started.elapsed(), "stage application decision");
+        commit_application(app, decision).await?;
+        let publish_started = Instant::now();
+        let state = block_in_place(|| {
+            self.store
+                .complete(self.state, decision, &value.txs, &value.evidence)
+        })?;
+        tracing::trace!(height = decision.height, elapsed = ?publish_started.elapsed(), "publish application decision");
+        Ok(state)
     }
 }
 

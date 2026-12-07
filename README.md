@@ -49,11 +49,11 @@ uv run xian-bds-spool --help
 
 The native VM (`xian-tech-vm-core`) is a required dependency: it executes
 blocks and is the one transaction admission implementation (CheckTx,
-PrepareProposal, ProcessProposal and FinalizeBlock). Optional extra:
-
-- `zk` — installs the off-chain Python proving toolkit. The VM already links
-  the native verifier; enabling the chain's `zk` feature is a genesis or
-  governed state decision, not a package-extra switch.
+PrepareProposal, ProcessProposal and FinalizeBlock). It includes the native
+MatRiCT verifier. Fresh networks start with private transfers disabled. The
+MatRiCT genesis profile opts into native private XIAN with strict accounts,
+paid metering, and ML-DSA-65 validators. The historical BN254 pool requires
+the immutable release used by its original network for replay or recovery.
 
 Use [`xian-stack`](../xian-stack) to build the node and start a local Malachite
 network. The private application process reads `config/genesis.json` and the
@@ -66,11 +66,11 @@ directly, pass the same private Unix socket path to both processes:
 uv run xian-abci --malachite-home /path/to/node-home --socket /path/to/private/abci.sock
 ```
 
-Malachite genesis uses Ed25519 validators. Automatic downtime penalties,
-equivocation evidence, and historical CometBFT block store migration require
-separate support. The no-argument `xian-abci` entrypoint
-continues to serve existing CometBFT workflows, including ML-DSA-65 chains and
-[verified full-node-store backups](docs/SNAPSHOTS_AND_PRUNING.md).
+Malachite starts from a fresh genesis. The node can include verified duplicate
+votes in decided blocks and apply the configured evidence penalties. See the
+[Malachite node guide](malachite-node/README.md) for proof collection and clock
+rules. The no-argument `xian-abci` entrypoint serves existing CometBFT
+workflows, including [verified full-node-store backups](docs/SNAPSHOTS_AND_PRUNING.md).
 
 ## Principles
 

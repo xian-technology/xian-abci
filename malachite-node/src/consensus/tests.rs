@@ -4,7 +4,7 @@ use malachitebft_app_channel::app::types::codec::{Codec, HasEncodedLen};
 use malachitebft_app_channel::app::types::{PeerId, SignedConsensusMsg, sync};
 use malachitebft_core_types::{
     CommitCertificate, CommitSignature, ExtendedCommitCertificate, PolkaCertificate,
-    RoundCertificate, RoundCertificateType, Vote as _, VoteExtensionScope,
+    RoundCertificate, RoundCertificateType, SigningScheme, Vote as _, VoteExtensionScope,
 };
 use malachitebft_signing::{Signer, Verifier};
 
@@ -16,6 +16,7 @@ fn block() -> BlockValue {
         previous_app_hash: vec![1; 32],
         txs: vec![vec![42, 0]],
         previous_commit: Some(vec![5; 64]),
+        evidence: Vec::new(),
     }
 }
 
@@ -31,8 +32,25 @@ fn block_hash_commits_to_canonical_wire_bytes() {
     assert!(BlockValue::decode(&trailing).is_err());
 
     let mut overlong = encoded.to_vec();
-    overlong.splice(..1, [0x87, 0]);
+    overlong.splice(1..2, [0x87, 0]);
     assert!(BlockValue::decode(&overlong).is_err());
+}
+
+#[test]
+fn certificate_codec_requires_a_concrete_application_round() {
+    let mut certificate = CommitCertificate::<XianContext> {
+        height: Height(1),
+        round: Round::ZERO,
+        value_id: block().id(),
+        commit_signatures: Vec::new(),
+    };
+    assert_eq!(codec_roundtrip(&certificate), certificate);
+    for unsupported in [Round::Nil, Round::new(i32::MAX as u32 + 1)] {
+        certificate.round = unsupported;
+        let bytes = XianCodec.encode(&certificate).unwrap();
+        let decoded: io::Result<CommitCertificate<XianContext>> = XianCodec.decode(bytes);
+        assert!(decoded.is_err());
+    }
 }
 
 #[test]
@@ -46,12 +64,14 @@ fn rejects_wire_blocks_over_the_transaction_count_limit() {
 
     value.txs.push(vec![42]);
     let raw = postcard::to_allocvec(&(
+        codec::WIRE_VERSION,
         value.height,
         value.time_nanos,
         value.proposer,
         &value.previous_app_hash,
         &value.txs,
         &value.previous_commit,
+        &value.evidence,
     ))
     .unwrap();
     assert!(BlockValue::decode(&raw).is_err());
@@ -62,15 +82,15 @@ fn rejects_wire_blocks_over_the_transaction_count_limit() {
 fn validator_updates_preserve_order_and_reject_invalid_sets() {
     let first = Validator::new(PrivateKey::from([1; 32]).public_key(), 1);
     let second = Validator::new(PrivateKey::from([2; 32]).public_key(), 2);
-    let set = ValidatorSet::new(vec![first, second]).unwrap();
-    assert_eq!(set.validators(), &[second, first]);
-    assert!(ValidatorSet::new(vec![first, first]).is_err());
+    let set = ValidatorSet::new(vec![first.clone(), second.clone()]).unwrap();
+    assert_eq!(set.validators(), &[second.clone(), first.clone()]);
+    assert!(ValidatorSet::new(vec![first.clone(), first.clone()]).is_err());
     assert!(ValidatorSet::new(Vec::new()).is_err());
-    assert!(ValidatorSet::new(vec![Validator::new(first.public_key, 0)]).is_err());
+    assert!(ValidatorSet::new(vec![Validator::new(first.public_key.clone(), 0)]).is_err());
 
     let changed = set
         .apply_updates(vec![
-            Validator::new(first.public_key, 3),
+            Validator::new(first.public_key.clone(), 3),
             Validator::new(second.public_key, 0),
         ])
         .unwrap();
@@ -86,12 +106,13 @@ fn validator_updates_preserve_order_and_reject_invalid_sets() {
 fn rejects_validator_keys_that_do_not_prove_ownership() {
     let mut identity = [0; 32];
     identity[0] = 1;
-    let key = PublicKey::from_bytes(identity).unwrap();
-    assert!(ValidatorSet::new(vec![Validator::new(key, 1)]).is_err());
+    assert!(PublicKey::from_bytes(identity).is_err());
 
     let key = PrivateKey::from([1; 32]).public_key();
-    let set = ValidatorSet::new(vec![Validator::new(key, 1)]).unwrap();
-    let invalid = Validator::new(PublicKey::from_bytes(identity).unwrap(), 1);
+    let validator = Validator::new(key, 1);
+    let set = ValidatorSet::new(vec![validator.clone()]).unwrap();
+    let mut invalid = validator;
+    invalid.address = Address([0; 20]);
     assert!(set.apply_updates(vec![invalid]).is_err());
 }
 
@@ -233,6 +254,45 @@ async fn liveness_gossip_preserves_the_votes_needed_to_change_rounds() {
     }
 }
 
+#[tokio::test]
+async fn validator_proof_pins_the_public_key_and_peer_identity() {
+    for suite in [SignatureSuite::Ed25519, SignatureSuite::MlDsa65] {
+        let key = PrivateKey::from_seed(suite, [7; 32]);
+        let public = key.public_key().as_bytes().to_vec();
+        let other_public = PrivateKey::from_seed(suite, [8; 32])
+            .public_key()
+            .as_bytes()
+            .to_vec();
+        let signer = XianSigner::new([1; 32], key);
+        let verifier = XianVerifier::new([2; 32]);
+        let peer = b"example-peer-binding".to_vec();
+
+        assert!(
+            signer
+                .sign_validator_proof(other_public, peer.clone())
+                .await
+                .is_err()
+        );
+        let proof = signer.sign_validator_proof(public, peer).await.unwrap();
+        let mut proof = codec_roundtrip(&proof);
+        assert!(
+            verifier
+                .verify_validator_proof(&proof)
+                .await
+                .unwrap()
+                .is_valid()
+        );
+        proof.peer_id[0] ^= 1;
+        assert!(
+            verifier
+                .verify_validator_proof(&proof)
+                .await
+                .unwrap()
+                .is_invalid()
+        );
+    }
+}
+
 #[test]
 fn sync_gossip_preserves_the_peer_and_requested_range() {
     let mut peer_bytes = vec![0x12, 32];
@@ -263,8 +323,8 @@ async fn previous_commit_requires_unique_valid_signers_and_weighted_quorum() {
     let public_key = key.public_key();
     let other_public_key = other_key.public_key();
     let set = ValidatorSet::new(vec![
-        Validator::new(public_key, 2),
-        Validator::new(other_public_key, 1),
+        Validator::new(public_key.clone(), 2),
+        Validator::new(other_public_key.clone(), 1),
     ])
     .unwrap();
     let id = block().id();
@@ -322,4 +382,97 @@ async fn previous_commit_requires_unique_valid_signers_and_weighted_quorum() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn mldsa65_certificates_remain_chain_bound_and_rotate_only_within_the_suite() {
+    // SHA-256 of the FIPS 204 public key independently derived by OpenSSL
+    // using the bytes 0 through 31 as its key-generation seed.
+    let key = PrivateKey::from_seed(SignatureSuite::MlDsa65, std::array::from_fn(|i| i as u8));
+    let public = key.public_key();
+    assert_eq!(
+        hex::encode(Sha256::digest(public.as_bytes())),
+        "d666806e11cee19a7c989f7445f90dd419cf4d2d51db8c0fdb4c0f0a542238c9"
+    );
+    let next = PrivateKey::from_seed(SignatureSuite::MlDsa65, [33; 32]).public_key();
+    let ed = PrivateKey::from([5; 32]).public_key();
+    let signer = XianSigner::new([2; 32], key);
+    let validator = Validator::new(public.clone(), 1);
+    let set = ValidatorSet::new(vec![validator.clone()]).unwrap();
+    let id = block().id();
+    let vote =
+        XianContext.new_precommit(Height(7), Round::ZERO, NilOrVal::Val(id), validator.address);
+    let signed = signer.sign_vote(vote).await.unwrap().unwrap();
+    let cert = CommitCertificate::new(Height(7), Round::ZERO, id, vec![signed]);
+    let cert = codec_roundtrip(&cert);
+
+    let verifier = XianVerifier::new([2; 32]);
+    verifier.verify_certificate(&cert, &set).await.unwrap();
+    let mut forged = cert.clone();
+    forged.commit_signatures[0].signature = XianSigningScheme::decode_signature(&[0; 64]).unwrap();
+    assert!(verifier.verify_certificate(&forged, &set).await.is_err());
+    assert!(
+        XianVerifier::new([3; 32])
+            .verify_certificate(&cert, &set)
+            .await
+            .is_err()
+    );
+    let updated = set
+        .apply_updates(vec![
+            Validator::new(public.clone(), 0),
+            Validator::new(next.clone(), 1),
+        ])
+        .unwrap();
+    assert_eq!(updated.suite(), SignatureSuite::MlDsa65);
+    assert_eq!(updated.validators(), &[Validator::new(next, 1)]);
+    assert!(verifier.verify_certificate(&cert, &updated).await.is_err());
+    assert!(
+        set.apply_updates(vec![Validator::new(public, 0), Validator::new(ed, 1)])
+            .is_err()
+    );
+}
+
+#[test]
+fn consensus_codec_rejects_old_versions_and_wrong_signature_width() {
+    let v2 = codec::WIRE_VERSION;
+    let wrong_width = [0; 64];
+    let wrong = postcard::to_allocvec(&(
+        v2,
+        (
+            SignatureSuite::MlDsa65,
+            serde_bytes::Bytes::new(&wrong_width),
+        ),
+    ))
+    .unwrap();
+    assert!(codec::decode::<Signature>(&wrong).is_err());
+    let old = postcard::to_allocvec(&(
+        v2 - 1,
+        (
+            SignatureSuite::Ed25519,
+            serde_bytes::Bytes::new(&wrong_width),
+        ),
+    ))
+    .unwrap();
+    assert!(codec::decode::<Signature>(&old).is_err());
+}
+
+#[test]
+fn rejects_certificate_lists_larger_than_any_validator_set() {
+    let signature = XianSigningScheme::decode_signature(&[0; 64]).unwrap();
+    let mut certificate = CommitCertificate::<XianContext> {
+        height: Height(1),
+        round: Round::ZERO,
+        value_id: block().id(),
+        commit_signatures: vec![
+            CommitSignature::new(Address([3; 20]), signature);
+            SignatureSuite::Ed25519.max_validators()
+        ],
+    };
+    assert_eq!(codec_roundtrip(&certificate), certificate);
+    certificate
+        .commit_signatures
+        .push(certificate.commit_signatures[0].clone());
+    let bytes = XianCodec.encode(&certificate).unwrap();
+    let decoded: io::Result<CommitCertificate<XianContext>> = XianCodec.decode(bytes);
+    assert!(decoded.is_err());
 }

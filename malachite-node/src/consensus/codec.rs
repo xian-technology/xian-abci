@@ -1,4 +1,4 @@
-use std::{fmt, io};
+use std::{fmt, io, marker::PhantomData};
 
 use bytes::Bytes;
 use malachitebft_app_channel::app::consensus::LivenessMsg;
@@ -12,13 +12,40 @@ use malachitebft_core_types::{
     NilOrVal, PolkaCertificate, PolkaSignature, Round, RoundCertificate, RoundCertificateType,
     RoundSignature, SignedMessage, SignedVote, ValidatorProof, Validity, VoteType,
 };
-use malachitebft_signing_ed25519::Signature;
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::de::{DeserializeOwned, Error as _, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 
-use super::{Address, BlockId, Height, Proposal, ProposalPart, Vote, VoteBody, XianContext};
+use super::{
+    Address, BlockId, Height, Proposal, ProposalPart, Signature, SignatureSuite, Vote, VoteBody,
+    XianContext,
+};
 
+pub(super) const WIRE_VERSION: u8 = 2;
 const MAX_WIRE_BYTES: usize = 32 * 1024 * 1024;
+
+pub(super) fn deserialize_round<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Round, D::Error> {
+    let round = deserialize_optional_round(deserializer)?;
+    if round.is_nil() {
+        return Err(serde::de::Error::custom(
+            "expected a concrete consensus round",
+        ));
+    }
+    Ok(round)
+}
+
+pub(super) fn deserialize_optional_round<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Round, D::Error> {
+    let round = Round::deserialize(deserializer)?;
+    if i32::try_from(round.as_i64()).is_err() {
+        return Err(serde::de::Error::custom(
+            "consensus round exceeds the application limit",
+        ));
+    }
+    Ok(round)
+}
 
 pub(super) fn invalid_data(error: impl fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, error.to_string())
@@ -34,14 +61,17 @@ fn check_length(len: usize) -> io::Result<()> {
 }
 
 pub(super) fn encode<T: Serialize>(value: &T) -> io::Result<Bytes> {
-    let data = postcard::to_allocvec(value).map_err(invalid_data)?;
+    let data = postcard::to_allocvec(&(WIRE_VERSION, value)).map_err(invalid_data)?;
     check_length(data.len())?;
     Ok(data.into())
 }
 
 pub(super) fn decode<T: DeserializeOwned>(data: &[u8]) -> io::Result<T> {
     check_length(data.len())?;
-    let (value, remaining) = postcard::take_from_bytes(data).map_err(invalid_data)?;
+    let Some((&WIRE_VERSION, payload)) = data.split_first() else {
+        return Err(invalid_data("unsupported Xian consensus wire version"));
+    };
+    let (value, remaining) = postcard::take_from_bytes(payload).map_err(invalid_data)?;
     if remaining.is_empty() {
         Ok(value)
     } else {
@@ -81,52 +111,24 @@ impl Codec<ProposalPart> for XianCodec {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct WireSignature([u8; 32], [u8; 32]);
-
-impl WireSignature {
-    pub(super) const EMPTY: Self = Self([0; 32], [0; 32]);
-}
-
-impl From<Signature> for WireSignature {
-    fn from(signature: Signature) -> Self {
-        let bytes = signature.to_bytes();
-        let (first, last) = bytes.split_at(32);
-        let mut r = [0; 32];
-        let mut s = [0; 32];
-        r.copy_from_slice(first);
-        s.copy_from_slice(last);
-        Self(r, s)
-    }
-}
-
-impl From<WireSignature> for Signature {
-    fn from(wire: WireSignature) -> Self {
-        let mut bytes = [0; 64];
-        bytes[..32].copy_from_slice(&wire.0);
-        bytes[32..].copy_from_slice(&wire.1);
-        Signature::from_bytes(bytes)
-    }
-}
-
 #[derive(Serialize, Deserialize)]
 struct WireSigned<T> {
     body: T,
-    signature: WireSignature,
+    signature: Signature,
 }
 
 impl<T: Clone> From<&SignedMessage<XianContext, T>> for WireSigned<T> {
     fn from(value: &SignedMessage<XianContext, T>) -> Self {
         Self {
             body: value.message.clone(),
-            signature: value.signature.into(),
+            signature: value.signature.clone(),
         }
     }
 }
 
 impl<T> From<WireSigned<T>> for SignedMessage<XianContext, T> {
     fn from(value: WireSigned<T>) -> Self {
-        Self::new(value.body, value.signature.into())
+        Self::new(value.body, value.signature)
     }
 }
 
@@ -141,7 +143,7 @@ impl From<&SignedVote<XianContext>> for WireVote {
         Self {
             vote: WireSigned {
                 body: value.body.clone(),
-                signature: value.signature.into(),
+                signature: value.signature.clone(),
             },
             extension: value.extension.as_ref().map(Into::into),
         }
@@ -154,7 +156,7 @@ impl From<WireVote> for SignedVote<XianContext> {
             body: value.vote.body,
             extension: value.extension.map(Into::into),
         };
-        Self::new(vote, value.vote.signature.into())
+        Self::new(vote, value.vote.signature)
     }
 }
 
@@ -187,7 +189,9 @@ wire_codec!(SignedConsensusMsg<XianContext>, WireConsensus);
 #[derive(Serialize, Deserialize)]
 struct WireProposed {
     height: Height,
+    #[serde(deserialize_with = "deserialize_round")]
     round: Round,
+    #[serde(deserialize_with = "deserialize_optional_round")]
     valid_round: Round,
     proposer: Address,
     id: BlockId,
@@ -222,15 +226,58 @@ impl From<WireProposed> for ProposedValue<XianContext> {
 
 wire_codec!(ProposedValue<XianContext>, WireProposed);
 
+fn deserialize_certificate_signatures<'de, D, S>(deserializer: D) -> Result<Vec<S>, D::Error>
+where
+    D: Deserializer<'de>,
+    S: Deserialize<'de>,
+{
+    deserializer.deserialize_seq(CertificateSignatures(PhantomData))
+}
+
+struct CertificateSignatures<S>(PhantomData<S>);
+
+impl<'de, S: Deserialize<'de>> Visitor<'de> for CertificateSignatures<S> {
+    type Value = Vec<S>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("at most one signature per validator")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        // The cryptographic verifier enforces membership in the actual set.
+        // Before allocation, use the larger of the two supported set limits.
+        let limit = SignatureSuite::Ed25519.max_validators();
+        let count = seq.size_hint().unwrap_or_default();
+        if count > limit {
+            return Err(A::Error::custom(
+                "certificate signature count exceeds validator limit",
+            ));
+        }
+        let mut signatures = Vec::with_capacity(count);
+        while let Some(signature) = seq.next_element()? {
+            if signatures.len() == limit {
+                return Err(A::Error::custom(
+                    "certificate signature count exceeds validator limit",
+                ));
+            }
+            signatures.push(signature);
+        }
+        Ok(signatures)
+    }
+}
+
 #[derive(Serialize, Deserialize)]
+#[serde(bound(deserialize = "S: Deserialize<'de>"))]
 struct WireCertificate<S> {
     height: Height,
+    #[serde(deserialize_with = "deserialize_round")]
     round: Round,
     id: BlockId,
+    #[serde(deserialize_with = "deserialize_certificate_signatures")]
     signatures: Vec<S>,
 }
 
-type WireCertificateSignature = (Address, WireSignature);
+type WireCertificateSignature = (Address, Signature);
 
 macro_rules! plain_certificate {
     ($certificate:ident, $sig:ident, $field:ident) => {
@@ -243,7 +290,7 @@ macro_rules! plain_certificate {
                     signatures: cert
                         .$field
                         .iter()
-                        .map(|s| (s.address, s.signature.into()))
+                        .map(|s| (s.address, s.signature.clone()))
                         .collect(),
                 }
             }
@@ -258,7 +305,7 @@ macro_rules! plain_certificate {
                     $field: cert
                         .signatures
                         .into_iter()
-                        .map(|(address, signature)| $sig::new(address, signature.into()))
+                        .map(|(address, signature)| $sig::new(address, signature))
                         .collect(),
                 }
             }
@@ -277,7 +324,7 @@ plain_certificate!(PolkaCertificate, PolkaSignature, polka_signatures);
 #[derive(Serialize, Deserialize)]
 struct WireExtendedSignature {
     signer: Address,
-    signature: WireSignature,
+    signature: Signature,
     extension: Option<WireSigned<Bytes>>,
 }
 
@@ -294,7 +341,7 @@ impl From<&ExtendedCommitCertificate<XianContext>> for WireExtendedCertificate {
                 .iter()
                 .map(|sig| WireExtendedSignature {
                     signer: sig.address,
-                    signature: sig.signature.into(),
+                    signature: sig.signature.clone(),
                     extension: sig.extension.as_ref().map(Into::into),
                 })
                 .collect(),
@@ -314,7 +361,7 @@ impl From<WireExtendedCertificate> for ExtendedCommitCertificate<XianContext> {
                 .map(|sig| {
                     ExtendedCommitSignature::new(
                         sig.signer,
-                        sig.signature.into(),
+                        sig.signature,
                         sig.extension.map(Into::into),
                     )
                 })
@@ -331,8 +378,10 @@ wire_codec!(
 #[derive(Serialize, Deserialize)]
 struct WireRoundCertificate {
     height: Height,
+    #[serde(deserialize_with = "deserialize_round")]
     round: Round,
     cert_type: RoundCertificateType,
+    #[serde(deserialize_with = "deserialize_certificate_signatures")]
     signatures: Vec<WireRoundSignature>,
 }
 
@@ -341,7 +390,7 @@ struct WireRoundSignature {
     vote_type: VoteType,
     value_id: NilOrVal<BlockId>,
     signer: Address,
-    signature: WireSignature,
+    signature: Signature,
 }
 
 impl From<&RoundCertificate<XianContext>> for WireRoundCertificate {
@@ -357,7 +406,7 @@ impl From<&RoundCertificate<XianContext>> for WireRoundCertificate {
                     vote_type: sig.vote_type,
                     value_id: sig.value_id,
                     signer: sig.address,
-                    signature: sig.signature.into(),
+                    signature: sig.signature.clone(),
                 })
                 .collect(),
         }
@@ -374,12 +423,7 @@ impl From<WireRoundCertificate> for RoundCertificate<XianContext> {
                 .signatures
                 .into_iter()
                 .map(|sig| {
-                    RoundSignature::new(
-                        sig.vote_type,
-                        sig.value_id,
-                        sig.signer,
-                        sig.signature.into(),
-                    )
+                    RoundSignature::new(sig.vote_type, sig.value_id, sig.signer, sig.signature)
                 })
                 .collect(),
         }
@@ -421,7 +465,7 @@ struct WireProof {
     public_key: Vec<u8>,
     #[serde(with = "serde_bytes")]
     peer_id: Vec<u8>,
-    signature: WireSignature,
+    signature: Signature,
 }
 
 impl From<&ValidatorProof<XianContext>> for WireProof {
@@ -429,14 +473,14 @@ impl From<&ValidatorProof<XianContext>> for WireProof {
         Self {
             public_key: proof.public_key.clone(),
             peer_id: proof.peer_id.clone(),
-            signature: proof.signature.into(),
+            signature: proof.signature.clone(),
         }
     }
 }
 
 impl From<WireProof> for ValidatorProof<XianContext> {
     fn from(proof: WireProof) -> Self {
-        Self::new(proof.public_key, proof.peer_id, proof.signature.into())
+        Self::new(proof.public_key, proof.peer_id, proof.signature)
     }
 }
 
@@ -562,7 +606,8 @@ wire_codec!(sync::Response<XianContext>, WireSyncResponse);
 impl HasEncodedLen<sync::Response<XianContext>> for XianCodec {
     fn encoded_len(&self, response: &sync::Response<XianContext>) -> io::Result<usize> {
         let wire = WireSyncResponse::from(response);
-        let length = postcard::experimental::serialized_size(&wire).map_err(invalid_data)?;
+        let length = postcard::experimental::serialized_size(&(WIRE_VERSION, &wire))
+            .map_err(invalid_data)?;
         check_length(length)?;
         Ok(length)
     }

@@ -11,7 +11,10 @@ import hashlib
 
 from loguru import logger
 
+from tendermint.abci.types_pb2 import MisbehaviorType
 from xian.app_logging import build_log_fields
+from xian.evidence_policy import EVIDENCE_POLICY_KEY, EvidencePolicy
+from xian.utils.block import get_committed_latest_block
 from xian.validator_keys import ADDRESS_PREFIX, consensus_address
 
 SYSTEM_EVIDENCE_SENDER = "__evidence_penalty_driver__"
@@ -69,6 +72,28 @@ def _misbehavior_evidence_id(misbehavior, validator_key: str) -> str:
     return hashlib.sha256(raw_evidence_id.encode("utf-8")).hexdigest()
 
 
+def _unexpired_native_evidence(self, entries):
+    driver = self.client.raw_driver
+    parent = get_committed_latest_block(driver)
+    policy = EvidencePolicy.from_state(driver.value_from_disk(EVIDENCE_POLICY_KEY))
+    limits = policy.effective_limits(nanos=parent["nanos"], height=parent["height"])
+    for evidence in entries:
+        if evidence.type != MisbehaviorType.DUPLICATE_VOTE or not evidence.HasField("time"):
+            continue
+        age_blocks = parent["height"] - evidence.height
+        age_nanos = parent["nanos"] - evidence.time.ToNanoseconds()
+        # Evidence remains live until both committed limits have elapsed.
+        if (
+            0 < evidence.height <= parent["height"]
+            and age_nanos >= 0
+            and (
+                age_blocks <= limits["max_age_num_blocks"]
+                or age_nanos <= limits["max_age_duration"]
+            )
+        ):
+            yield evidence
+
+
 def maybe_apply_evidence_penalties(self, req, *, height: int) -> bool:
     """
     Apply slashing penalties for any validator misbehavior recorded in the
@@ -77,6 +102,8 @@ def maybe_apply_evidence_penalties(self, req, *, height: int) -> bool:
     misbehavior_entries = list(getattr(req, "misbehavior", []) or [])
     if len(misbehavior_entries) == 0:
         return False
+    if getattr(self, "malachite", False):
+        misbehavior_entries = _unexpired_native_evidence(self, misbehavior_entries)
 
     any_applied = False
     for misbehavior in misbehavior_entries:

@@ -1,41 +1,241 @@
 use std::io::ErrorKind;
 use std::time::Duration;
 
+use malachitebft_core_types::{Context as _, NilOrVal, Round};
+use malachitebft_signing::Signer;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::time::timeout;
 
 use super::*;
-use crate::consensus::{PrivateKey, Validator, ValidatorSet};
+use crate::consensus::{
+    DuplicateVoteEvidence, Height, PrivateKey, Validator, ValidatorSet, XianSigner,
+};
 use crate::store::tx_hash;
-use wire::{request::Value as RequestValue, response::Value as ResponseValue};
+use native::{request::Value as RequestValue, response::Value as ResponseValue};
+
+#[test]
+fn clock_resumes_at_wall_time_after_a_long_outage() {
+    let parent = 2_000_000_000;
+    let now = parent + 24 * 60 * 60 * 1_000_000_000;
+    assert_eq!(proposal_time(parent, now).unwrap(), now);
+    check_live_time(parent, now, now).unwrap();
+}
+
+#[test]
+fn live_clock_bounds_future_time_and_lets_a_certified_parent_progress() {
+    let now = 2_000_000_000;
+    let limit = now + MAX_CLOCK_DRIFT_NANOS;
+    check_live_time(now - 1, limit, now).unwrap();
+    assert!(check_live_time(now - 1, limit + 1, now).is_err());
+    let parent = limit + 1;
+    let earliest = proposal_time(parent, now).unwrap();
+    assert_eq!(earliest, parent + 1);
+    check_live_time(parent, earliest, now).unwrap();
+    assert!(check_live_time(parent, earliest + 1, now).is_err());
+}
+
+#[tokio::test]
+async fn vote_evidence_uses_historical_validator_power_and_time_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let (genesis, prior, first, _) = pending_fixture();
+    let signer = XianSigner::new(genesis.domain, PrivateKey::from([5; 32]));
+    let validator = &first.validators.validators()[0];
+    let vote = |value| XianContext.new_prevote(Height(1), Round::ZERO, value, validator.address);
+    let left = signer
+        .sign_vote(vote(NilOrVal::Nil))
+        .await
+        .unwrap()
+        .unwrap();
+    let right = signer
+        .sign_vote(vote(NilOrVal::Val(BlockId(first.hash))))
+        .await
+        .unwrap()
+        .unwrap();
+    let proof = DuplicateVoteEvidence::from_votes(&left, &right)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        DuplicateVoteEvidence::from_votes(&right, &left).unwrap(),
+        Some(proof.clone())
+    );
+    assert!(
+        DuplicateVoteEvidence::from_votes(&left, &left)
+            .unwrap()
+            .is_none()
+    );
+    {
+        let store = Store::open(dir.path()).unwrap();
+        store.init(&prior).unwrap();
+        store.stage(&first).unwrap();
+        store.complete(&prior, &first, &[], &[]).unwrap();
+        store.record_evidence(std::slice::from_ref(&proof)).unwrap();
+    }
+
+    let store = Store::open(dir.path()).unwrap();
+    let state = store.state().unwrap().unwrap();
+    let proofs = store.pending_evidence(genesis.evidence_bytes).unwrap();
+    assert_eq!(proofs, vec![proof.clone()]);
+    let verifier = XianVerifier::new(genesis.domain);
+    let commit = BlockCommit::new(&store, &state, &verifier, &genesis);
+    let evidence = commit.verify_evidence(&proofs).await.unwrap();
+    assert_eq!(
+        evidence,
+        vec![wire::Misbehavior {
+            r#type: wire::MisbehaviorType::DuplicateVote as i32,
+            validator: Some(wire::Validator {
+                address: validator.address.0.to_vec(),
+                power: 1,
+            }),
+            height: 1,
+            time: Some(timestamp(first.time_nanos)),
+            total_voting_power: 1,
+        }],
+    );
+    assert!(
+        commit
+            .verify_evidence(&[proof.clone(), proof])
+            .await
+            .is_err()
+    );
+    let foreign = XianVerifier::new([42; 32]);
+    let foreign_commit = BlockCommit::new(&store, &state, &foreign, &genesis);
+    assert!(foreign_commit.verify_evidence(&proofs).await.is_err());
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn replays_pending_decision_from_the_prior_application_checkpoint() {
-    let recovered = recover_with_pending(false, false).await;
+    let recovered = recover_with_pending(false, None).await;
     assert!(matches!(
         recovered.calls.as_slice(),
-        [RequestValue::Info(_), RequestValue::FinalizeBlock(block), RequestValue::Commit(_)]
-            if block.height == 1 && block.hash == recovered.decision_hash && block.txs == [b"xian transaction".to_vec()]
+        [RequestValue::Open(_), RequestValue::Info(_), RequestValue::FinalizeBlock(finalize), RequestValue::CommitBlock(commit)]
+            if finalize.parent.as_ref().is_some_and(|parent| parent.height == 0 && parent.app_hash == [0; 32])
+                && finalize.block.as_ref().is_some_and(|block| {
+                    block.height == 1 && block.hash == recovered.decision_hash && block.txs == [b"xian transaction".to_vec()]
+                })
+                && commit.block_id == recovered.decision_hash
     ));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn promotes_pending_decision_already_committed_by_the_application() {
-    let recovered = recover_with_pending(true, false).await;
+    let recovered = recover_with_pending(true, None).await;
     assert!(matches!(
         recovered.calls.as_slice(),
-        [RequestValue::Info(_)]
+        [RequestValue::Open(_), RequestValue::Info(_)]
     ));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn refuses_to_promote_when_replay_changes_the_receipt() {
-    let recovered = recover_with_pending(false, true).await;
+    let recovered = recover_with_pending(false, Some("different finalize response")).await;
     assert!(matches!(
         recovered.calls.as_slice(),
-        [RequestValue::Info(_), RequestValue::FinalizeBlock(_)]
+        [
+            RequestValue::Open(_),
+            RequestValue::Info(_),
+            RequestValue::FinalizeBlock(_)
+        ]
     ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn refuses_to_promote_when_the_local_block_id_disagrees() {
+    let recovered =
+        recover_with_pending(true, Some("head disagrees with pending Rust decision")).await;
+    assert!(matches!(
+        recovered.calls.as_slice(),
+        [RequestValue::Open(_), RequestValue::Info(_)]
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restores_certified_history_and_indexes_its_transaction() {
+    let accepted = import_archived_decision(false, false).await;
+    assert!(matches!(
+        accepted.as_slice(),
+        [
+            RequestValue::Open(_),
+            RequestValue::ProcessProposal(_),
+            RequestValue::FinalizeBlock(_),
+            RequestValue::CommitBlock(_)
+        ]
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn checkpoint_import_preserves_committed_head_on_mismatch() {
+    let no_certificate = import_archived_decision(true, false).await;
+    assert!(matches!(no_certificate.as_slice(), [RequestValue::Open(_)]));
+    let changed_receipt = import_archived_decision(false, true).await;
+    assert!(matches!(
+        changed_receipt.as_slice(),
+        [
+            RequestValue::Open(_),
+            RequestValue::ProcessProposal(_),
+            RequestValue::FinalizeBlock(_)
+        ]
+    ));
+}
+
+async fn import_archived_decision(
+    missing_signature: bool,
+    wrong_receipt: bool,
+) -> Vec<RequestValue> {
+    let dir = tempfile::tempdir().unwrap();
+    let (genesis, prior, mut decision, result) = pending_fixture();
+    let key = PrivateKey::from([5; 32]);
+    let proposer = decision.validators.validators()[0].address;
+    let block_id = BlockId(decision.hash);
+    let vote = XianContext.new_precommit(Height(1), Round::ZERO, NilOrVal::Val(block_id), proposer);
+    let vote = XianSigner::new(genesis.domain, key)
+        .sign_vote(vote)
+        .await
+        .unwrap()
+        .unwrap();
+    let votes = if missing_signature {
+        vec![]
+    } else {
+        vec![vote]
+    };
+    let certificate = ExtendedCertificate::from_votes(Height(1), Round::ZERO, block_id, votes);
+    decision.certificate = XianCodec.encode(&certificate).unwrap();
+    if wrong_receipt {
+        decision.response.clear();
+    }
+
+    let socket = dir.path().join("restore.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let server = tokio::spawn(serve_test_application(
+        listener,
+        native::ApplicationInfo::default(),
+        result,
+    ));
+    let store = Store::open(dir.path()).unwrap();
+    store.init(&prior).unwrap();
+    let verifier = XianVerifier::new(genesis.domain);
+    let mut commit = BlockCommit::new(&store, &prior, &verifier, &genesis);
+    let mut app = Application::connect(&socket).await.unwrap();
+    let imported = commit.replay_checkpoint(&mut app, &decision).await;
+    let hash = tx_hash(b"xian transaction");
+    if missing_signature || wrong_receipt {
+        assert!(imported.is_err());
+        assert!(store.transaction(&hash).unwrap().is_none());
+        assert!(store.pending().unwrap().is_none());
+        assert_eq!(store.state().unwrap().unwrap().height, 0);
+    } else {
+        let state = imported.unwrap();
+        assert_eq!(state.app_hash, decision.app_hash);
+        assert_eq!(state.hash, Some(decision.hash));
+        let (indexed, position) = store.transaction(&hash).unwrap().unwrap();
+        assert_eq!(position, 0);
+        assert_eq!(indexed.response, decision.response);
+    }
+    drop(app);
+    timeout(Duration::from_secs(5), server)
+        .await
+        .unwrap()
+        .unwrap()
 }
 
 struct Recovered {
@@ -43,7 +243,7 @@ struct Recovered {
     decision_hash: [u8; 32],
 }
 
-async fn recover_with_pending(already_committed: bool, wrong_receipt: bool) -> Recovered {
+async fn recover_with_pending(already_committed: bool, expected_error: Option<&str>) -> Recovered {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("node");
     let (genesis, prior, decision, mut result) = pending_fixture();
@@ -54,12 +254,37 @@ async fn recover_with_pending(already_committed: bool, wrong_receipt: bool) -> R
         assert!(store.block(1).unwrap().is_none());
     }
 
-    let info = if already_committed {
-        (decision.height, decision.app_hash.clone())
+    let (checkpoint, block_id) = if already_committed {
+        let block_id = if expected_error.is_some() {
+            [9; 32]
+        } else {
+            decision.hash
+        };
+        (
+            native::Checkpoint {
+                height: decision.height,
+                app_hash: decision.app_hash.clone(),
+            },
+            block_id.to_vec(),
+        )
     } else {
-        (prior.height, prior.app_hash.clone())
+        (
+            native::Checkpoint {
+                height: prior.height,
+                app_hash: prior.app_hash.clone(),
+            },
+            Vec::new(),
+        )
     };
-    if wrong_receipt {
+    let info = native::ApplicationInfo {
+        info: Some(wire::ResponseInfo {
+            last_block_height: checkpoint.height.try_into().unwrap(),
+            last_block_app_hash: checkpoint.app_hash,
+            ..Default::default()
+        }),
+        committed_block_id: block_id,
+    };
+    if !already_committed && expected_error.is_some() {
         result.tx_results[0].data = b"different receipt".to_vec();
     }
     let socket = dir.path().join("abci.sock");
@@ -79,11 +304,11 @@ async fn recover_with_pending(already_committed: bool, wrong_receipt: bool) -> R
     drop(store);
 
     let store = Store::open(&db_path).unwrap();
-    if wrong_receipt {
+    if let Some(expected_error) = expected_error {
         let error = recovered
             .err()
             .expect("different receipt prevented recovery");
-        assert!(error.to_string().contains("different finalize response"));
+        assert!(error.to_string().contains(expected_error));
         assert_eq!(store.state().unwrap().unwrap().height, prior.height);
         assert_eq!(store.pending().unwrap().unwrap().hash, decision.hash);
         assert!(store.block(1).unwrap().is_none());
@@ -126,6 +351,7 @@ fn pending_fixture() -> (Genesis, ChainState, Decision, wire::ResponseFinalizeBl
         expected_app_hash: Some([0; 32]),
         validators: validators.clone(),
         block_bytes: 4096,
+        evidence_bytes: 4096,
     };
     let prior = ChainState {
         domain: genesis.domain,
@@ -145,6 +371,7 @@ fn pending_fixture() -> (Genesis, ChainState, Decision, wire::ResponseFinalizeBl
         proposer,
         previous_app_hash: prior.app_hash.clone(),
         previous_commit: None,
+        evidence: Vec::new(),
         txs: vec![b"xian transaction".to_vec()],
     };
     let result = wire::ResponseFinalizeBlock {
@@ -173,24 +400,28 @@ fn pending_fixture() -> (Genesis, ChainState, Decision, wire::ResponseFinalizeBl
 
 async fn serve_test_application(
     listener: UnixListener,
-    (height, app_hash): (u64, Vec<u8>),
+    info: native::ApplicationInfo,
     result: wire::ResponseFinalizeBlock,
 ) -> Vec<RequestValue> {
     let (mut client, _) = listener.accept().await.unwrap();
     let mut calls = Vec::new();
     while let Some(request) = read_request(&mut client).await {
-        let value = match request {
-            RequestValue::Info(_) => ResponseValue::Info(wire::ResponseInfo {
-                last_block_height: height.try_into().unwrap(),
-                last_block_app_hash: app_hash.clone(),
-                ..Default::default()
-            }),
+        let value = match &request {
+            RequestValue::Open(open) => ResponseValue::Open(*open),
+            RequestValue::Info(_) => ResponseValue::Info(info.clone()),
+            RequestValue::ProcessProposal(_) => {
+                ResponseValue::ProcessProposal(wire::ResponseProcessProposal {
+                    status: wire::response_process_proposal::ProposalStatus::Accept as i32,
+                })
+            }
             RequestValue::FinalizeBlock(_) => ResponseValue::FinalizeBlock(result.clone()),
-            RequestValue::Commit(_) => ResponseValue::Commit(wire::ResponseCommit::default()),
+            RequestValue::CommitBlock(commit) => {
+                ResponseValue::CommitBlock(commit.checkpoint.clone().unwrap())
+            }
             _ => panic!("unexpected request in recovery: {request:?}"),
         };
         calls.push(request);
-        let frame = wire::Response { value: Some(value) }.encode_length_delimited_to_vec();
+        let frame = native::Response { value: Some(value) }.encode_length_delimited_to_vec();
         client.write_all(&frame).await.unwrap();
     }
     calls
@@ -215,5 +446,5 @@ async fn read_request(client: &mut UnixStream) -> Option<RequestValue> {
     let size = prost::decode_length_delimiter(prefix.as_slice()).unwrap();
     let mut request = vec![0; size];
     client.read_exact(&mut request).await.unwrap();
-    wire::Request::decode(request.as_slice()).unwrap().value
+    native::Request::decode(request.as_slice()).unwrap().value
 }

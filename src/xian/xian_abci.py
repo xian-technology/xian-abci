@@ -49,6 +49,8 @@ from loguru import logger
 from xian_accounts import hybrid
 
 from abci import __version__ as software_version
+from abci.malachite.v1 import application_pb2 as malachite_wire
+from abci.malachite_server import MalachiteApplicationServer
 from abci.server import ABCIServer
 from abci.utils import get_logger
 from tendermint.abci.types_pb2 import (
@@ -412,6 +414,7 @@ class Xian:
                 self.state_patch_manager,
                 self.block_committed,
                 self.committed_block_meta,
+                native=self.malachite,
             )
         await self.metrics_service.start()
 
@@ -457,10 +460,6 @@ class Xian:
         latest = get_committed_latest_block(self.client.raw_driver)
         return {"height": latest["height"], "nanos": latest["nanos"], "chain_id": self.chain_id}
 
-    def _release_state_transition_lock(self):
-        if self._state_transition_lock.locked():
-            self._state_transition_lock.release()
-
     def _stage_pending_commit_driver_state(self):
         if self._pending_commit_driver_state is not None:
             raise RuntimeError("previous block has staged writes that were not committed")
@@ -497,6 +496,13 @@ class Xian:
         res = await info.info(self, req)
         return res
 
+    async def malachite_info(self, req) -> malachite_wire.ApplicationInfo:
+        async with self._state_transition_lock:
+            return malachite_wire.ApplicationInfo(
+                info=await info.info(self, req),
+                committed_block_id=malachite_application.committed_block_id(self.client.raw_driver),
+            )
+
     async def init_chain(self, req):
         """Called once upon genesis."""
         async with self._state_transition_lock:
@@ -512,12 +518,21 @@ class Xian:
         async with self._state_transition_lock:
             if queued_at is not None:
                 self.profiler.observe("check_tx_lock_wait", time.perf_counter_ns() - queued_at)
-            with self.profiler.scope("check_tx"):
-                if queued_at is None:
-                    return await check_tx.check_tx(self, raw_tx)
-                metric = "check_tx_recheck" if recheck else "check_tx_new"
-                with self.profiler.scope(metric):
-                    return await check_tx.check_tx(self, raw_tx)
+            return await self._check_tx(raw_tx, recheck=recheck)
+
+    async def _check_tx(self, raw_tx, *, recheck):
+        metric = "check_tx_recheck" if recheck else "check_tx_new"
+        with self.profiler.scope("check_tx"), self.profiler.scope(metric):
+            return await check_tx.check_tx(self, raw_tx)
+
+    async def recheck_decided_batch(self, request) -> malachite_wire.RecheckResult:
+        if len(request.transactions) > malachite_application.MAX_RECHECK_TRANSACTIONS:
+            raise ValueError("Malachite recheck batch exceeds the transaction limit")
+        async with self._state_transition_lock:
+            malachite_application.check_parent(self.client.raw_driver, request.checkpoint)
+            return malachite_wire.RecheckResult(
+                codes=[(await self._check_tx(tx, recheck=True)).code for tx in request.transactions]
+            )
 
     async def finalize_block(self, req):
         """
@@ -526,12 +541,21 @@ class Xian:
         """
         async with self._state_transition_lock:
             if self.malachite:
-                error = malachite_application.block_request_error(self.client.raw_driver, req)
-                if error is not None:
-                    raise ValueError(error)
-                if self._pending_commit_driver_state is not None:
-                    raise ValueError("Malachite block is already finalized and awaiting Commit")
+                self._validate_decided_block(req)
             return await self._finalize_block(req)
+
+    def _validate_decided_block(self, req):
+        error = malachite_application.block_request_error(self.client.raw_driver, req)
+        if error is not None:
+            raise ValueError(error)
+        if self._pending_commit_driver_state is not None:
+            raise ValueError("Malachite block is already finalized and awaiting Commit")
+
+    async def finalize_decided_block(self, request):
+        async with self._state_transition_lock:
+            malachite_application.check_parent(self.client.raw_driver, request.parent)
+            self._validate_decided_block(request.block)
+            return await self._finalize_block(request.block)
 
     async def _finalize_block(self, req):
         self.profiler.start_block(req.height, len(req.txs))
@@ -554,14 +578,21 @@ class Xian:
         """
         Signal the Application to persist the application state. Application is expected to persist its state at the end of this call, before calling ResponseCommit.
         """
-        await self._state_transition_lock.acquire()
-        try:
-            with self.profiler.scope("commit"):
-                response = await commit.commit(self)
-                self.block_committed.set()
-                return response
-        finally:
-            self._release_state_transition_lock()
+        async with self._state_transition_lock:
+            return await self._commit()
+
+    async def _commit(self, *, consensus_block_id: str | None = None):
+        with self.profiler.scope("commit"):
+            response = await commit.commit(self, consensus_block_id=consensus_block_id)
+            self.block_committed.set()
+            return response
+
+    async def commit_decided_block(self, request) -> malachite_wire.Checkpoint:
+        async with self._state_transition_lock:
+            checkpoint = malachite_application.expected_commit(self, request)
+            if self.current_block_meta is not None:
+                await self._commit(consensus_block_id=request.block_id.hex())
+            return checkpoint
 
     async def process_proposal(self, req):
         """
@@ -651,7 +682,8 @@ def main(argv: list[str] | None = None) -> int:
             str(app.cometbft_config.get("proxy_app", DEFAULT_ABCI_PROXY_APP))
         )
     )
-    return ABCIServer(
+    server = MalachiteApplicationServer if malachite else ABCIServer
+    return server(
         app=app,
         socket_path=socket_path,
     ).run()

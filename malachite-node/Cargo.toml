@@ -9,13 +9,14 @@ publish = false
 [dependencies]
 anyhow = "1"
 async-trait = "0.1"
-axum = "0.8"
+axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
 bytes = { version = "1", features = ["serde"] }
 bytesize = "2"
 clap = { version = "4.5", features = ["derive"] }
 curve25519-dalek-ng = "4.1"
 hex = "0.4"
+libcrux-ml-dsa = { version = "=0.0.12", default-features = false, features = ["mldsa65"] }
 malachitebft-app-channel = { package = "arc-malachitebft-app-channel", version = "=0.9.0" }
 malachitebft-core-types = { package = "arc-malachitebft-core-types", version = "=0.9.0", features = ["serde"] }
 malachitebft-signing = { package = "arc-malachitebft-signing", version = "=0.9.0" }
@@ -32,16 +33,20 @@ serde_bytes = "0.11"
 
 serde_json = "1"
 sha2 = "0.10"
+tempfile = "3"
 time = { version = "0.3", features = ["formatting", "parsing"] }
 tokio = { version = "1", features = ["full"] }
 tower-http = { version = "0.6", features = ["cors"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
+zeroize = "1"
+
 [build-dependencies]
 prost-build = "0.13"
 protoc-bin-vendored = "3"
 
 [dev-dependencies]
-tempfile = "3"
+futures-util = "0.3"
+tokio-tungstenite = "0.29"
 tower = { version = "0.5", features = ["util"] }

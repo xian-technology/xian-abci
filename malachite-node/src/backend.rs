@@ -2,38 +2,46 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use bytes::Bytes;
 use malachitebft_app_channel::NetworkRequest;
+use malachitebft_app_channel::app::types::codec::Codec;
 use prost::Message;
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, Semaphore, broadcast, mpsc};
+use tokio::sync::{Mutex, MutexGuard, Semaphore, broadcast, mpsc};
 
-use crate::abci::{Application, tendermint::crypto::public_key::Sum, wire};
-use crate::chain::format_time;
-use crate::config::{Genesis, MAX_TX_BYTES};
-use crate::consensus::{Address, BlockValue, MAX_BLOCK_TXS, Validator, ValidatorSet};
+use crate::abci::{Application, ReadApplication, native, wire};
+use crate::chain::{ExtendedCertificate, format_time};
+use crate::config::{Genesis, MAX_TX_BYTES, read_validator_updates};
+use crate::consensus::{
+    Address, BlockId, BlockValue, MAX_BLOCK_TXS, Validator, ValidatorSet, XianCodec,
+};
 use crate::mempool::{Insert, Pool};
+use crate::rpc::project_header;
 use crate::rpc::{
     Block, BlockHeader, ExecutionResult, NodeStatus, RpcBackend, RpcError, SubmissionPermit, Tx,
+    TxReceipt,
 };
-use crate::store::{Decision, Store, tx_hash};
+use crate::store::{ChainState, Decision, Store, tx_hash};
 
 pub const MAX_PENDING_BYTES: usize = 64 * 1024 * 1024;
 const MAX_PENDING_AGE: Duration = Duration::from_secs(300);
 const MAX_PENDING_READS: usize = 64;
 const RECHECKS_PER_BLOCK: usize = 16;
+const READINESS_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_READY_BLOCK_AGE: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
 pub struct Backend(Arc<Inner>);
 
 struct Inner {
-    pub app: Mutex<Application>,
+    app: Mutex<Application>,
+    reader: ReadApplication,
     pub store: Store,
     pub genesis: Genesis,
     pub pool: RwLock<Pool>,
-    address: Address,
+    address: Option<Address>,
     node_id: String,
     moniker: String,
     network: mpsc::Sender<NetworkRequest>,
@@ -47,12 +55,13 @@ impl Backend {
         app: Application,
         store: Store,
         genesis: Genesis,
-        identity: (Address, String, String),
+        identity: (Option<Address>, String, String),
         network: mpsc::Sender<NetworkRequest>,
         outbound: broadcast::Sender<Bytes>,
     ) -> Self {
         let (address, node_id, moniker) = identity;
         Self(Arc::new(Inner {
+            reader: app.reader(),
             app: Mutex::new(app),
             store,
             genesis,
@@ -75,8 +84,21 @@ impl Backend {
         &self.0.store
     }
 
-    pub fn app(&self) -> &Mutex<Application> {
-        &self.0.app
+    pub async fn app(&self, operation: &'static str) -> MutexGuard<'_, Application> {
+        let started = Instant::now();
+        let app = self.0.app.lock().await;
+        tracing::trace!(operation, elapsed = ?started.elapsed(), "application lock wait");
+        app
+    }
+
+    fn ensure_read_published(&self, application_height: i64) -> Result<(), RpcError> {
+        let application_height = u64::try_from(application_height).map_err(internal)?;
+        if application_height > self.0.store.published_height() {
+            return Err(RpcError::unavailable(
+                "application checkpoint publication in progress",
+            ));
+        }
+        Ok(())
     }
 
     pub fn set_catching_up(&self, catching_up: bool) {
@@ -95,28 +117,37 @@ impl Backend {
         pool.expire(Instant::now());
     }
 
-    pub async fn recheck(&self, app: &mut Application) -> Result<()> {
+    pub async fn recheck(&self, app: &mut Application, state: &ChainState) -> Result<()> {
         let candidates = self
             .0
             .pool
             .write()
             .expect("mempool lock")
             .recheck_candidates(RECHECKS_PER_BLOCK);
-        let mut stale = Vec::new();
-        for tx in candidates {
-            let check = app
-                .check_tx(wire::RequestCheckTx {
-                    tx: tx.to_vec(),
-                    r#type: wire::CheckTxType::Recheck as i32,
-                })
-                .await?;
-            if check.code != 0 {
-                stale.push(tx);
-            }
+        if candidates.is_empty() {
+            return Ok(());
         }
+        let results = app
+            .recheck_batch(native::RecheckBatch {
+                checkpoint: Some(native::Checkpoint {
+                    height: state.height,
+                    app_hash: state.app_hash.clone(),
+                }),
+                transactions: candidates
+                    .iter()
+                    .map(|transaction| transaction.to_vec())
+                    .collect(),
+            })
+            .await?;
+        ensure!(
+            results.codes.len() == candidates.len(),
+            "application returned the wrong recheck count"
+        );
         let mut pool = self.0.pool.write().expect("mempool lock");
-        for tx in stale {
-            pool.remove(&tx);
+        for (tx, code) in candidates.iter().zip(results.codes) {
+            if code != 0 {
+                pool.remove(tx);
+            }
         }
         Ok(())
     }
@@ -142,7 +173,7 @@ impl Backend {
                 "transaction exceeds the node size limit or is empty",
             ));
         }
-        let mut app = self.0.app.lock().await;
+        let mut app = self.app("check_tx").await;
         {
             let mut pool = self.0.pool.write().expect("mempool lock");
             pool.expire(Instant::now());
@@ -196,10 +227,19 @@ impl Backend {
         })
     }
 
+    fn decision_at(&self, height: Option<u64>) -> Result<Option<Decision>> {
+        let store = &self.0.store;
+        let height = match height {
+            Some(height) => height,
+            None => store.state()?.map_or(0, |state| state.height),
+        };
+        store.block(height)
+    }
+
     fn validator_view(validator: &Validator) -> Value {
         json!({
             "address": hex::encode_upper(validator.address.0),
-            "pub_key": { "type": "tendermint/PubKeyEd25519", "value": STANDARD.encode(validator.public_key.as_bytes()) },
+            "pub_key": { "type": validator.public_key.suite().genesis_key_type(), "value": STANDARD.encode(validator.public_key.as_bytes()) },
             "voting_power": validator.power.to_string()
         })
     }
@@ -248,7 +288,7 @@ impl Backend {
             .current_validators
             .validators()
             .iter()
-            .find(|entry| entry.address == self.0.address)
+            .find(|entry| Some(entry.address) == self.0.address)
             .map(Self::validator_view);
         Ok(NodeStatus {
             chain_id: self.0.genesis.chain_id.clone(),
@@ -263,8 +303,45 @@ impl Backend {
 }
 
 impl RpcBackend for Backend {
+    fn committed_heights(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.0.store.committed_heights()
+    }
+
     async fn status(&self) -> Result<NodeStatus, RpcError> {
         self.get_status().map_err(internal)
+    }
+
+    async fn readiness(&self) -> Result<Value, RpcError> {
+        if self.0.catching_up.load(Ordering::Relaxed) {
+            return Err(RpcError::unavailable("consensus is catching up"));
+        }
+        let _permit = request_slot(&self.0.read_slots)?;
+        let app = tokio::time::timeout(READINESS_TIMEOUT, self.0.reader.info())
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .ok_or_else(|| RpcError::unavailable("application is unavailable"))?;
+        let chain = self
+            .0
+            .store
+            .state()
+            .map_err(internal)?
+            .ok_or_else(|| RpcError::unavailable("consensus has no initialized checkpoint"))?;
+        let age_nanos =
+            time::OffsetDateTime::now_utc().unix_timestamp_nanos() - i128::from(chain.time_nanos);
+        if chain.height == 0 || age_nanos > MAX_READY_BLOCK_AGE.as_nanos() as i128 {
+            return Err(RpcError::unavailable(
+                "consensus has no recent committed block",
+            ));
+        }
+        if u64::try_from(app.last_block_height).ok() != Some(chain.height)
+            || app.last_block_app_hash != chain.app_hash
+        {
+            return Err(RpcError::unavailable(
+                "application is between committed checkpoints",
+            ));
+        }
+        Ok(json!({"height": chain.height.to_string()}))
     }
 
     async fn genesis(&self) -> Result<Value, RpcError> {
@@ -272,20 +349,9 @@ impl RpcBackend for Backend {
     }
 
     async fn abci_info(&self) -> Result<Value, RpcError> {
-        let permit = request_slot(&self.0.read_slots)?;
-        let this = self.clone();
-        let reply = tokio::spawn(async move {
-            let _permit = permit;
-            this.0
-                .app
-                .lock()
-                .await
-                .info(wire::RequestInfo::default())
-                .await
-        })
-        .await
-        .map_err(internal)?
-        .map_err(internal)?;
+        let _permit = request_slot(&self.0.read_slots)?;
+        let reply = self.0.reader.info().await.map_err(internal)?;
+        self.ensure_read_published(reply.last_block_height)?;
         Ok(json!({
             "data": reply.data,
             "version": reply.version,
@@ -302,25 +368,21 @@ impl RpcBackend for Backend {
         height: i64,
         prove: bool,
     ) -> Result<Value, RpcError> {
-        let permit = request_slot(&self.0.read_slots)?;
-        let this = self.clone();
-        let reply = tokio::spawn(async move {
-            let _permit = permit;
-            this.0
-                .app
-                .lock()
-                .await
-                .query(wire::RequestQuery {
-                    path,
-                    data,
-                    height,
-                    prove,
-                })
-                .await
-        })
-        .await
-        .map_err(internal)?
-        .map_err(internal)?;
+        let _permit = request_slot(&self.0.read_slots)?;
+        let started = Instant::now();
+        let reply = self
+            .0
+            .reader
+            .query(wire::RequestQuery {
+                path,
+                data,
+                height,
+                prove,
+            })
+            .await
+            .map_err(internal)?;
+        self.ensure_read_published(reply.height)?;
+        tracing::trace!(elapsed = ?started.elapsed(), "application read");
         Ok(json!({
             "code": reply.code,
             "log": reply.log,
@@ -354,40 +416,49 @@ impl RpcBackend for Backend {
     }
 
     async fn block(&self, height: Option<u64>) -> Result<Option<Block>, RpcError> {
-        let store = &self.0.store;
-        let height = match height {
-            Some(height) => height,
-            None => store
-                .state()
-                .map_err(internal)?
-                .map_or(0, |state| state.height),
-        };
-        store
-            .block(height)
+        self.decision_at(height)
             .map_err(internal)?
             .map(decode_block)
             .transpose()
             .map_err(internal)
     }
 
+    async fn signed_header(&self, height: Option<u64>) -> Result<Option<Value>, RpcError> {
+        tokio::task::block_in_place(|| {
+            self.decision_at(height)?
+                .map(|decision| signed_header(&self.0.genesis.chain_id, decision))
+                .transpose()
+        })
+        .map_err(internal)
+    }
+
     async fn transaction(&self, hash: [u8; 32]) -> Result<Option<Tx>, RpcError> {
         let Some((decision, index)) = self.0.store.transaction(&hash).map_err(internal)? else {
             return Ok(None);
         };
-        let mut block = decode_block(decision).map_err(internal)?;
-        if index >= block.txs.len()
-            || index >= block.tx_results.len()
-            || tx_hash(&block.txs[index]) != hash
-        {
-            return Err(RpcError::backend(
-                "transaction index is inconsistent with block",
-            ));
-        }
+        let value = BlockValue::decode(&decision.value).map_err(internal)?;
+        let bytes = value
+            .txs
+            .into_iter()
+            .nth(index)
+            .filter(|bytes| tx_hash(bytes) == hash)
+            .context("transaction index is inconsistent with block")
+            .map_err(internal)?;
         Ok(Some(Tx {
-            height: block.height,
+            height: decision.height,
             index,
-            bytes: block.txs.swap_remove(index),
-            result: block.tx_results.swap_remove(index),
+            bytes,
+            result: indexed_result(decision.response, index).map_err(internal)?,
+        }))
+    }
+
+    async fn transaction_result(&self, hash: [u8; 32]) -> Result<Option<TxReceipt>, RpcError> {
+        let Some((decision, index)) = self.0.store.transaction(&hash).map_err(internal)? else {
+            return Ok(None);
+        };
+        Ok(Some(TxReceipt {
+            height: decision.height,
+            result: indexed_result(decision.response, index).map_err(internal)?,
         }))
     }
 
@@ -507,6 +578,62 @@ fn event(entry: wire::Event) -> Value {
     })
 }
 
+fn execution_result(tx: wire::ExecTxResult) -> ExecutionResult {
+    ExecutionResult {
+        code: tx.code,
+        data: tx.data,
+        log: tx.log,
+        info: tx.info,
+        gas_wanted: tx.gas_wanted,
+        gas_used: tx.gas_used,
+        events: tx.events.into_iter().map(event).collect(),
+        codespace: tx.codespace,
+    }
+}
+
+// Select one nested response from the existing FinalizeBlock wire format. A
+// protobuf message and bytes both use length-delimited fields. Holding Bytes
+// slices here avoids parsing or copying the other execution results.
+#[derive(Message)]
+struct FinalizedTxResults {
+    #[prost(bytes = "bytes", repeated, tag = "2")]
+    transactions: Vec<Bytes>,
+}
+
+fn indexed_result(response: Vec<u8>, index: usize) -> Result<ExecutionResult> {
+    let response = FinalizedTxResults::decode(Bytes::from(response))?;
+    let encoded = response
+        .transactions
+        .into_iter()
+        .nth(index)
+        .context("indexed transaction has no execution result")?;
+    Ok(execution_result(wire::ExecTxResult::decode(encoded)?))
+}
+
+fn signed_header(chain_id: &str, decision: Decision) -> Result<Value> {
+    let value = BlockValue::decode(&decision.value)?;
+    let certificate: ExtendedCertificate = XianCodec.decode(decision.certificate.clone())?;
+    let block_id = BlockId::from_block_bytes(&decision.value);
+    ensure!(
+        certificate.height.0 == decision.height
+            && value.height == decision.height
+            && certificate.value_id == block_id
+            && decision.hash == block_id.0,
+        "committed header does not match certified block"
+    );
+    Ok(json!({
+        "header": project_header(
+            chain_id, value.height, &format_time(value.time_nanos)?, decision.previous_hash,
+            &value.previous_app_hash, &hex::encode_upper(value.proposer.0),
+        ),
+        "commit": {
+            "height": decision.height.to_string(),
+            "block_id": {"hash": hex::encode_upper(decision.hash)},
+            "malachite": {"certificate": STANDARD.encode(decision.certificate)},
+        },
+    }))
+}
+
 fn decode_block(decision: Decision) -> Result<Block> {
     let value = BlockValue::decode(&decision.value)?;
     let result = wire::ResponseFinalizeBlock::decode(decision.response.as_slice())?;
@@ -514,20 +641,65 @@ fn decode_block(decision: Decision) -> Result<Block> {
 
     let header = Backend::header(decision)?;
     Ok(Block {
-        height: header.height, hash: header.hash, time: header.time,
-        previous_hash, previous_app_hash: value.previous_app_hash,
-        app_hash: header.app_hash, proposer_address: hex::encode_upper(value.proposer.0), txs: value.txs,
+        height: header.height,
+        hash: header.hash,
+        time: header.time,
+        previous_hash,
+        previous_app_hash: value.previous_app_hash,
+        app_hash: header.app_hash,
+        proposer_address: hex::encode_upper(value.proposer.0),
+        txs: value.txs,
         events: result.events.into_iter().map(event).collect(),
-        tx_results: result.tx_results.into_iter().map(|tx| ExecutionResult {
-            code: tx.code, data: tx.data, log: tx.log, info: tx.info, gas_wanted: tx.gas_wanted,
-            gas_used: tx.gas_used, events: tx.events.into_iter().map(event).collect(), codespace: tx.codespace,
-        }).collect(),
-        validator_updates: result.validator_updates.into_iter().map(|entry| {
-            let key = entry.pub_key.and_then(|key| key.sum).and_then(|key| match key {
-                Sum::Ed25519(bytes) => Some(STANDARD.encode(bytes)),
-                _ => None,
-            });
-            json!({"pub_key":{"type":"tendermint/PubKeyEd25519","value":key},"power":entry.power.to_string()})
-        }).collect(),
+        tx_results: result
+            .tx_results
+            .into_iter()
+            .map(execution_result)
+            .collect(),
+        validator_updates: read_validator_updates(&result.validator_updates)?
+            .into_iter()
+            .map(|entry| {
+                json!({"pub_key":{
+                "type":entry.public_key.suite().genesis_key_type(),
+                "value":STANDARD.encode(entry.public_key.as_bytes()),
+            },"power":entry.power.to_string()})
+            })
+            .collect(),
     })
+}
+
+#[cfg(test)]
+mod receipt_tests {
+    use super::*;
+
+    #[test]
+    fn indexed_receipt_matches_full_finalize_decoding_at_the_same_position() {
+        let response = wire::ResponseFinalizeBlock {
+            events: vec![wire::Event {
+                r#type: "block_event".into(),
+                ..Default::default()
+            }],
+            tx_results: vec![
+                wire::ExecTxResult {
+                    code: 4,
+                    ..Default::default()
+                },
+                wire::ExecTxResult {
+                    data: vec![1, 2, 3],
+                    gas_used: 24,
+                    ..Default::default()
+                },
+                wire::ExecTxResult::default(),
+            ],
+            app_hash: vec![0; 32],
+            ..Default::default()
+        };
+        let encoded = response.encode_to_vec();
+        for (index, expected) in response.tx_results.into_iter().enumerate() {
+            assert_eq!(
+                indexed_result(encoded.clone(), index).unwrap(),
+                execution_result(expected)
+            );
+        }
+        assert!(indexed_result(encoded, 3).is_err());
+    }
 }

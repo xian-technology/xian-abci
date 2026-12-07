@@ -201,6 +201,8 @@ class BDS:
         state_patch_manager: StatePatchManager,
         block_committed: asyncio.Event,
         committed_block_meta: Callable[[], dict],
+        *,
+        native: bool = False,
     ) -> None:
         """Start the committed-height follower on the node's runtime loop."""
         if self._catchup_task is not None:
@@ -213,9 +215,10 @@ class BDS:
             block_source=self._block_source,
             state_patch_manager=state_patch_manager,
             chain_id=genesis["chain_id"],
+            read_committed_block=self._block_source.committed_block if native else None,
         )
         self._catchup_task = asyncio.create_task(
-            self._run_catchup(genesis, block_committed, committed_block_meta),
+            self._run_catchup(genesis, block_committed, committed_block_meta, native=native),
             name="xian-bds-follower",
         )
 
@@ -507,6 +510,8 @@ class BDS:
         genesis: dict,
         block_committed: asyncio.Event,
         committed_block_meta: Callable[[], dict],
+        *,
+        native: bool = False,
     ) -> None:
         initialized = False
         while True:
@@ -516,12 +521,19 @@ class BDS:
                     await self._refresh_indexed_height()
                     initialized = True
 
-                # Clear before sampling the durable height. A commit during any
-                # awaited fetch or write then schedules another pass immediately.
                 block_committed.clear()
-                await self._catch_up_once(committed_block_meta()["height"])
+                local_height = committed_block_meta()["height"]
+                if native and self._next_expected_height() <= local_height:
+                    # The application commits before the Rust host publishes the
+                    # block and receipt atomically. Index only published history.
+                    local_height = min(local_height, await self._block_source.latest_height())
+                await self._catch_up_once(local_height)
                 self._indexing_error = None
-                poll = self.config.catchup_poll_seconds if self.config.catchup_enabled else None
+                poll = (
+                    self.config.catchup_poll_seconds
+                    if native or self.config.catchup_enabled
+                    else None
+                )
                 try:
                     await asyncio.wait_for(block_committed.wait(), timeout=poll)
                 except TimeoutError:

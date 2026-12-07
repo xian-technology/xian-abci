@@ -1,36 +1,43 @@
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use bytes::Bytes;
 use malachitebft_core_types::{
     CertificateError, CommitCertificate, Round, SignedExtension, SignedMessage, SignedProposal,
-    SignedVote, ThresholdParams, ValidatorProof, VoteExtensionScope,
+    SignedVote, ThresholdParams, ValidatorProof, VoteExtensionScope, VoteType,
 };
 use malachitebft_signing::{
     Error as SigningError, Signer, VerificationResult, Verifier, VerifierExt,
 };
-use malachitebft_signing_ed25519::Signature;
 use serde::Serialize;
 
 use super::{
-    Address, BlockId, Height, PrivateKey, Proposal, ProposalPart, PublicKey, ValidatorSet, Vote,
-    WireSignature, XianContext,
+    Address, BlockId, Height, PrivateKey, Proposal, ProposalPart, PublicKey, Signature,
+    ValidatorSet, Vote, XianContext,
 };
+use crate::signing_fence::{SigningFence, Step};
 
-const SIGNING_PREFIX: &[u8] = b"xian-malachite-signing-v1";
+const SIGNING_PREFIX: &[u8] = b"xian-malachite-signing-v2";
 
-impl ProposalPart {
-    fn sign_bytes(&self, domain: [u8; 32]) -> Result<Vec<u8>, SigningError> {
-        signing_bytes(
-            domain,
-            Purpose::Part,
-            &(
-                self.height,
-                self.round,
-                self.valid_round,
-                self.proposer,
-                BlockId::from_block_bytes(&self.block),
-            ),
-        )
-    }
+fn part_sign_bytes(
+    domain: [u8; 32],
+    height: Height,
+    round: Round,
+    valid_round: Round,
+    proposer: Address,
+    block: &[u8],
+) -> Result<Vec<u8>, SigningError> {
+    signing_bytes(
+        domain,
+        Purpose::Part,
+        &(
+            height,
+            round,
+            valid_round,
+            proposer,
+            BlockId::from_block_bytes(block),
+        ),
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -82,10 +89,12 @@ fn valid_proposal_scope(height: Height, round: Round, pol_round: Round) -> bool 
     valid_scope(height, round) && pol_round < round
 }
 
+#[derive(Clone)]
 pub struct XianSigner {
     domain: [u8; 32],
     key: PrivateKey,
     address: Address,
+    fence: Option<Arc<SigningFence>>,
 }
 
 impl XianSigner {
@@ -95,7 +104,13 @@ impl XianSigner {
             domain,
             key,
             address,
+            fence: None,
         }
+    }
+
+    pub fn with_fence(mut self, fence: Arc<SigningFence>) -> Self {
+        self.fence = Some(fence);
+        self
     }
 
     pub fn sign_part(
@@ -107,16 +122,15 @@ impl XianSigner {
         block: Bytes,
     ) -> Result<ProposalPart, SigningError> {
         self.check_author(proposer, valid_proposal_scope(height, round, valid_round))?;
-        let mut part = ProposalPart {
+        let bytes = part_sign_bytes(self.domain, height, round, valid_round, proposer, &block)?;
+        Ok(ProposalPart {
             height,
             round,
             valid_round,
             proposer,
             block,
-            signature: WireSignature::EMPTY,
-        };
-        part.signature = self.key.sign(&part.sign_bytes(self.domain)?).into();
-        Ok(part)
+            signature: self.sign(Step::Part, height, round, &bytes)?,
+        })
     }
 
     fn check_author(&self, address: Address, valid_scope: bool) -> Result<(), SigningError> {
@@ -128,6 +142,23 @@ impl XianSigner {
             ))
         }
     }
+
+    fn sign(
+        &self,
+        step: Step,
+        height: Height,
+        round: Round,
+        bytes: &[u8],
+    ) -> Result<Signature, SigningError> {
+        if let Some(fence) = &self.fence {
+            let round = round
+                .as_u32()
+                .ok_or_else(|| SigningError::from_source("missing signing round"))?;
+            tokio::task::block_in_place(|| fence.record(step, height.0, round, bytes))
+                .map_err(|error| SigningError::from_source(error.to_string()))?;
+        }
+        self.key.sign(bytes)
+    }
 }
 
 #[async_trait]
@@ -138,7 +169,12 @@ impl Signer<XianContext> for XianSigner {
             valid_scope(vote.body.height, vote.body.round),
         )?;
         let bytes = signing_bytes(self.domain, Purpose::Vote, &vote.body)?;
-        Ok(Some(SignedMessage::new(vote, self.key.sign(&bytes))))
+        let step = match vote.body.vote_type {
+            VoteType::Prevote => Step::Prevote,
+            VoteType::Precommit => Step::Precommit,
+        };
+        let signature = self.sign(step, vote.body.height, vote.body.round, &bytes)?;
+        Ok(Some(SignedMessage::new(vote, signature)))
     }
 
     async fn sign_proposal(
@@ -150,7 +186,8 @@ impl Signer<XianContext> for XianSigner {
             valid_proposal_scope(proposal.height, proposal.round, proposal.pol_round),
         )?;
         let bytes = signing_bytes(self.domain, Purpose::Proposal, &proposal)?;
-        Ok(Some(SignedMessage::new(proposal, self.key.sign(&bytes))))
+        let signature = self.sign(Step::Proposal, proposal.height, proposal.round, &bytes)?;
+        Ok(Some(SignedMessage::new(proposal, signature)))
     }
 
     async fn sign_vote_extension(
@@ -163,7 +200,8 @@ impl Signer<XianContext> for XianSigner {
             valid_scope(scope.height, scope.round),
         )?;
         let bytes = extension_sign_bytes(self.domain, &scope, &extension)?;
-        Ok(SignedMessage::new(extension, self.key.sign(&bytes)))
+        let signature = self.sign(Step::VoteExtension, scope.height, scope.round, &bytes)?;
+        Ok(SignedMessage::new(extension, signature))
     }
 
     async fn sign_validator_proof(
@@ -180,7 +218,7 @@ impl Signer<XianContext> for XianSigner {
         Ok(ValidatorProof::new(
             public_key,
             peer_id,
-            self.key.sign(&bytes),
+            self.key.sign(&bytes)?,
         ))
     }
 }
@@ -201,15 +239,26 @@ impl XianVerifier {
         {
             return Err(SigningError::from_source("invalid proposal part scope"));
         }
-        key.verify(&part.sign_bytes(self.domain)?, &part.signature.into())
-            .map_err(|error| SigningError::from_source(error.to_string()))
+        let bytes = part_sign_bytes(
+            self.domain,
+            part.height,
+            part.round,
+            part.valid_round,
+            part.proposer,
+            &part.block,
+        )?;
+        if key.verifies(&bytes, &part.signature) {
+            Ok(())
+        } else {
+            Err(SigningError::from_source("invalid proposal part signature"))
+        }
     }
 
     pub async fn verify_certificate(
         &self,
         certificate: &CommitCertificate<XianContext>,
         validator_set: &ValidatorSet,
-    ) -> Result<(), CertificateError<XianContext>> {
+    ) -> Result<(), Box<CertificateError<XianContext>>> {
         self.verify_commit_certificate(
             &XianContext,
             certificate,
@@ -217,6 +266,7 @@ impl XianVerifier {
             ThresholdParams::default(),
         )
         .await
+        .map_err(Box::new)
     }
 }
 
@@ -227,7 +277,7 @@ fn verify_message(
     bytes: &[u8],
 ) -> VerificationResult {
     VerificationResult::from_bool(
-        address == Address::from_public_key(key) && key.verify(bytes, signature).is_ok(),
+        address == Address::from_public_key(key) && key.verifies(bytes, signature),
     )
 }
 
@@ -286,7 +336,7 @@ impl Verifier<XianContext> for XianVerifier {
             .decoded_public_key()
             .map_err(|error| SigningError::from_source(error.to_string()))?;
         Ok(VerificationResult::from_bool(
-            key.verify(&proof.preimage(), &proof.signature).is_ok(),
+            key.verifies(&proof.preimage(), &proof.signature),
         ))
     }
 }

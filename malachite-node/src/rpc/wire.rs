@@ -48,14 +48,14 @@ pub struct Block {
 
 impl Block {
     pub(super) fn rpc_header(&self, chain_id: &str) -> Value {
-        json!({
-            "chain_id": chain_id,
-            "height": self.height.to_string(),
-            "time": self.time,
-            "last_block_id": {"hash": self.previous_hash.map(hash_hex).unwrap_or_default()},
-            "app_hash": hex::encode_upper(&self.previous_app_hash),
-            "proposer_address": self.proposer_address,
-        })
+        project_header(
+            chain_id,
+            self.height,
+            &self.time,
+            self.previous_hash,
+            &self.previous_app_hash,
+            &self.proposer_address,
+        )
     }
 
     pub(super) fn rpc_block(&self, chain_id: &str) -> Value {
@@ -88,11 +88,34 @@ impl Block {
     }
 }
 
+pub(crate) fn project_header(
+    chain_id: &str,
+    height: u64,
+    time: &str,
+    previous_hash: Option<[u8; 32]>,
+    previous_app_hash: &[u8],
+    proposer_address: &str,
+) -> Value {
+    json!({
+        "chain_id": chain_id,
+        "height": height.to_string(),
+        "time": time,
+        "last_block_id": {"hash": previous_hash.map(hash_hex).unwrap_or_default()},
+        "app_hash": hex::encode_upper(previous_app_hash),
+        "proposer_address": proposer_address,
+    })
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Tx {
     pub height: u64,
     pub index: usize,
     pub bytes: Vec<u8>,
+    pub result: ExecutionResult,
+}
+
+pub struct TxReceipt {
+    pub height: u64,
     pub result: ExecutionResult,
 }
 

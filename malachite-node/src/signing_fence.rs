@@ -1,0 +1,157 @@
+use std::path::Path;
+
+use anyhow::{Context, Result, ensure};
+use redb::{Database, ReadableTable, TableDefinition};
+use sha2::{Digest, Sha256};
+
+use crate::consensus::Address;
+
+const META: TableDefinition<&str, &[u8]> = TableDefinition::new("signing_identity_v1");
+const MARKS: TableDefinition<u8, (u64, u32, &[u8; 32])> = TableDefinition::new("signatures_v1");
+
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub enum Step {
+    Part,
+    Proposal,
+    Prevote,
+    VoteExtension,
+    Precommit,
+}
+
+pub struct SigningFence(Database);
+
+impl SigningFence {
+    pub fn open(
+        path: &Path,
+        domain: [u8; 32],
+        validator: Address,
+        peer: &[u8],
+        started: bool,
+    ) -> Result<Self> {
+        let database = if started {
+            Database::open(path).with_context(|| {
+                format!(
+                    "opening required validator signing state {}",
+                    path.display()
+                )
+            })?
+        } else {
+            Database::create(path)
+                .with_context(|| format!("opening validator signing state {}", path.display()))?
+        };
+        let identity = postcard::to_allocvec(&(domain, validator, peer))?;
+        let write = database.begin_write()?;
+        {
+            let mut meta = write.open_table(META)?;
+            let saved = meta.get("identity")?.map(|entry| entry.value().to_vec());
+            if let Some(saved) = saved {
+                ensure!(
+                    saved == identity,
+                    "validator signing identity differs from its stored binding"
+                );
+            } else {
+                ensure!(!started, "validator signing state is missing its identity");
+                meta.insert("identity", identity.as_slice())?;
+            }
+            write.open_table(MARKS)?;
+        }
+        write.commit()?;
+        Ok(Self(database))
+    }
+
+    pub fn check_start(&self, head: u64, started: bool) -> Result<()> {
+        let read = self.0.begin_read()?;
+        let table = read.open_table(MARKS)?;
+        let (height, _, _) = watermark(&table)?;
+        ensure!(
+            height == 0 || started,
+            "validator signing state requires its original consensus store and WAL"
+        );
+        ensure!(
+            height <= head.saturating_add(1),
+            "chain store is behind the validator signing state"
+        );
+        Ok(())
+    }
+
+    pub fn record(&self, step: Step, height: u64, round: u32, message: &[u8]) -> Result<()> {
+        ensure!(height > 0, "invalid signing height");
+        let digest: [u8; 32] = Sha256::digest(message).into();
+        let write = self.0.begin_write()?;
+        {
+            let mut table = write.open_table(MARKS)?;
+            if let Some(entry) = table.get(step as u8)? {
+                let (saved_height, saved_round, saved_digest) = entry.value();
+                if (height, round) == (saved_height, saved_round) {
+                    ensure!(
+                        digest == *saved_digest,
+                        "refusing a conflicting consensus signature"
+                    );
+                    return Ok(());
+                }
+            }
+            ensure!(
+                (height, round, step as u8) > watermark(&table)?,
+                "refusing a stale consensus signature"
+            );
+            table.insert(step as u8, (height, round, &digest))?;
+        }
+        // The signature may be sent only after the write has reached durable storage.
+        write.commit()?;
+        Ok(())
+    }
+}
+
+fn watermark(
+    table: &impl ReadableTable<u8, (u64, u32, &'static [u8; 32])>,
+) -> Result<(u64, u32, u8)> {
+    table.iter()?.try_fold((0, 0, 0), |latest, entry| {
+        let (step, mark) = entry?;
+        let (height, round, _) = mark.value();
+        Ok(latest.max((height, round, step.value())))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn open(path: &Path, started: bool) -> Result<SigningFence> {
+        SigningFence::open(path, [1; 32], Address([2; 20]), b"peer", started)
+    }
+
+    #[test]
+    fn reopens_with_identical_retries_and_blocks_signing_rollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guard.redb");
+        let guard = open(&path, false).unwrap();
+        guard.record(Step::Part, 2, 0, b"part").unwrap();
+        guard.record(Step::Proposal, 2, 0, b"proposal").unwrap();
+        guard.record(Step::Prevote, 2, 0, b"vote").unwrap();
+        guard
+            .record(Step::VoteExtension, 2, 0, b"extension")
+            .unwrap();
+        guard.record(Step::Precommit, 2, 0, b"commit").unwrap();
+        assert!(open(&path, true).is_err());
+        drop(guard);
+
+        let guard = open(&path, true).unwrap();
+        assert!(guard.check_start(0, true).is_err());
+        assert!(guard.check_start(1, false).is_err());
+        guard.check_start(1, true).unwrap();
+        guard.record(Step::Prevote, 2, 0, b"vote").unwrap();
+        assert!(guard.record(Step::Prevote, 2, 0, b"other").is_err());
+        guard.record(Step::Prevote, 2, 1, b"vote").unwrap();
+        assert!(guard.record(Step::Proposal, 1, 0, b"block").is_err());
+    }
+
+    #[test]
+    fn started_signer_requires_the_bound_state_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guard.redb");
+        assert!(open(&path, true).is_err());
+        drop(open(&path, false).unwrap());
+        assert!(SigningFence::open(&path, [1; 32], Address([8; 20]), b"peer", true).is_err());
+    }
+}
