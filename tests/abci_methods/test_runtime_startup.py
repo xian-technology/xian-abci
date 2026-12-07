@@ -65,13 +65,22 @@ class RuntimeStartupTests(unittest.IsolatedAsyncioTestCase):
         self.app.bds = fake_bds
         self.app.metrics_service = fake_metrics
 
-        await self.app.start_runtime()
+        for native in (False, True):
+            with self.subTest(malachite=native):
+                self.app.malachite = native
+                fake_bds.start.reset_mock()
+                fake_metrics.start.reset_mock()
 
-        fake_bds.start.assert_called_once_with(
-            self.app.genesis, self.app.state_patch_manager,
-            self.app.block_committed, self.app.committed_block_meta,
-        )
-        fake_metrics.start.assert_awaited_once()
+                await self.app.start_runtime()
+
+                fake_bds.start.assert_called_once_with(
+                    self.app.genesis,
+                    self.app.state_patch_manager,
+                    self.app.block_committed,
+                    self.app.committed_block_meta,
+                    native=native,
+                )
+                fake_metrics.start.assert_awaited_once()
 
     async def test_refresh_refuses_committed_zk_without_the_verifier(self):
         # E.g. a snapshot imported from a chain that switched zk on by patch.
@@ -92,7 +101,10 @@ class RuntimeStartupTests(unittest.IsolatedAsyncioTestCase):
             storage_home=storage_home,
         )
         from xian.evidence_policy import EVIDENCE_POLICY_KEY, EvidencePolicy
-        self.app.client.raw_driver.set(EVIDENCE_POLICY_KEY, EvidencePolicy.seed(7, nanos=1400).to_state())
+
+        self.app.client.raw_driver.set(
+            EVIDENCE_POLICY_KEY, EvidencePolicy.seed(7, nanos=1400).to_state()
+        )
         stage_latest_block(
             self.app.client.raw_driver,
             block_hash=bytes.fromhex("aa" * 32),
