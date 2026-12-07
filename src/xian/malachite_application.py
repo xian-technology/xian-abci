@@ -79,9 +79,8 @@ def _validate_request(req: RequestInitChain, genesis: dict) -> dict[bytes, int]:
 
 
 def _matching_validators(
-    app, expected: dict[bytes, int], *, committed: bool
+    validators: list[ValidatorUpdate], expected: dict[bytes, int]
 ) -> list[ValidatorUpdate]:
-    validators = app.validator_handler.genesis_validators(committed=committed)
     if _powers(validators) != expected:
         raise ValueError("Malachite genesis consensus validators disagree with application state")
     return validators
@@ -97,7 +96,7 @@ def initialize(app, req: RequestInitChain, *, nanos: int) -> tuple[bytes, list[V
         raise ValueError("Malachite InitChain is only valid before the first block")
     if latest["hash"]:
         validate_committed_state(latest, app.state_root_cache.root_hash, app.genesis)
-        return root, _matching_validators(app, expected, committed=True)
+        return root, _matching_validators(app.validator_handler.genesis_validators(), expected)
     return root, _commit_genesis(app, expected, root, nanos=nanos)
 
 
@@ -111,7 +110,9 @@ def _commit_genesis(
     driver.flush_full()
     try:
         stage_genesis_state(driver, app.genesis["abci_genesis"])
-        validators = _matching_validators(app, expected, committed=False)
+        validators = _matching_validators(
+            app.validator_handler.genesis_validators(committed=False), expected
+        )
         if app.state_root_cache.rebuild_from_driver(driver) != root:
             raise ValueError("genesis state root does not match abci_genesis.hash")
         latest = stage_latest_block(driver, block_hash=root, height=0, nanos=nanos)

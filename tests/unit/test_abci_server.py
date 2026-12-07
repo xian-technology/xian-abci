@@ -1,6 +1,7 @@
 """Tests for the ABCI socket server and protocol dispatch."""
 
 import asyncio
+import errno
 import unittest
 from io import BytesIO
 from pathlib import Path
@@ -182,6 +183,17 @@ class AbciServerHandlerTests(unittest.IsolatedAsyncioTestCase):
                 finally:
                     server.close()
                     await server.wait_closed()
+
+    async def test_bind_preserves_an_existing_regular_file(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "abci.sock"
+            path.write_text("existing data", encoding="utf-8")
+            server = ABCIServer(AsyncMock(), socket_path=path)
+
+            with self.assertRaises(OSError) as error:
+                await asyncio.wait_for(server._start(), timeout=0.1)
+            self.assertEqual(error.exception.errno, errno.EADDRINUSE)
+            self.assertEqual(path.read_text(encoding="utf-8"), "existing data")
 
     async def test_host_failure_closes_connection_and_stops_all_abci_work(self):
         app = AsyncMock()

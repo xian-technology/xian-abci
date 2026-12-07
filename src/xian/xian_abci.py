@@ -183,6 +183,9 @@ class Xian:
 
         xian_config = self.xian_config
         if malachite:
+            # Multiple local applications can share a host. An exporter needs
+            # its own explicit listener when enabled on such a node.
+            xian_config.setdefault("metrics_enabled", False)
             malachite_application.validate_genesis(self.genesis)
         else:
             validate_comet_state_sync_disabled(self.cometbft_config)
@@ -622,12 +625,12 @@ def _arguments(argv: list[str] | None):
     )
     parser.add_argument("--socket", help="Private Unix socket for the Malachite node")
     args = parser.parse_args(argv)
-    if (args.malachite_home is None) != (args.socket is None):
+    if (args.malachite_home is None) != (args.socket is None) or args.socket == "":
         parser.error("--malachite-home and --socket must be used together")
     return args
 
 
-def main(argv: list[str] | None = None):
+def main(argv: list[str] | None = None) -> int:
     _refuse_optimized_python()
     args = _arguments(argv)
     malachite = args.malachite_home is not None
@@ -648,7 +651,7 @@ def main(argv: list[str] | None = None):
             str(app.cometbft_config.get("proxy_app", DEFAULT_ABCI_PROXY_APP))
         )
     )
-    ABCIServer(
+    return ABCIServer(
         app=app,
         socket_path=socket_path,
     ).run()
@@ -661,4 +664,4 @@ def signal_handler(signum, frame):
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

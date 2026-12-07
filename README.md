@@ -58,8 +58,9 @@ PrepareProposal, ProcessProposal and FinalizeBlock). Optional extra:
 Use [`xian-stack`](../xian-stack) to build the node and start a local Malachite
 network. The private application process reads `config/genesis.json` and the
 optional `config/xian.toml` from the node home and stores committed state in its
-`xian/` directory. When running the processes directly, pass the same private
-Unix socket path to both processes:
+`xian/` directory. Metrics are opt-in through `xian.toml`, with a distinct
+`metrics_port` for each exporter on a shared host. When running the processes
+directly, pass the same private Unix socket path to both processes:
 
 ```bash
 uv run xian-abci --malachite-home /path/to/node-home --socket /path/to/private/abci.sock

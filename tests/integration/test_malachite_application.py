@@ -22,6 +22,7 @@ from tendermint.types.params_pb2 import ValidatorParams
 from xian.constants import Constants
 from xian.evidence_policy import validate_genesis_evidence_policy
 from xian.genesis_builder import write_genesis_block
+from xian.utils.block import stage_latest_block
 from xian.validator_keys import ValidatorSuite
 from xian.xian_abci import Xian
 
@@ -58,6 +59,7 @@ def test_genesis_is_atomic_and_repeatable_across_application_restarts(tmp_path):
         app = await Xian.create(constants, malachite=True)
         try:
             req = init_request(genesis)
+            assert not app.metrics_service.config.enabled
             assert (await app.info(RequestInfo())).last_block_app_hash == b""
             first = await app.init_chain(req)
             assert first.app_hash.hex() == genesis["abci_genesis"]["hash"]
@@ -132,20 +134,36 @@ def test_genesis_commit_failure_can_be_retried(tmp_path, monkeypatch):
     asyncio.run(run())
 
 
-def test_application_restart_refuses_durable_root_mismatch(tmp_path):
+@pytest.mark.parametrize(
+    ("damage", "reason"),
+    [
+        ("state", "root disagrees with the application marker"),
+        ("clock", "genesis disagrees with the genesis file"),
+    ],
+)
+def test_application_restart_refuses_inconsistent_genesis(tmp_path, damage, reason):
     genesis = make_genesis(tmp_path)
     constants = Constants(tmp_path)
 
     async def run():
         app = await Xian.create(constants, malachite=True)
         try:
-            await app.init_chain(init_request(genesis))
+            request = init_request(genesis)
+            initialized = await app.init_chain(request)
             driver = app.client.raw_driver
-            driver.set("currency.balances:unexpected", 123)
+            if damage == "state":
+                driver.set("currency.balances:unexpected", 123)
+            else:
+                stage_latest_block(
+                    driver,
+                    block_hash=initialized.app_hash,
+                    height=0,
+                    nanos=request.time.ToNanoseconds() + 1,
+                )
             driver.commit()
         finally:
             await app.close()
-        with pytest.raises(ValueError, match="root disagrees with the application marker"):
+        with pytest.raises(ValueError, match=reason):
             await Xian.create(constants, malachite=True)
 
     asyncio.run(run())
@@ -232,7 +250,8 @@ def test_unix_application_reports_committed_state_after_process_restart(tmp_path
         try:
             assert socket_path.stat().st_mode & 0o077 == 0
             await call(reader, writer, Request(init_chain=init), "init_chain")
-            block = RequestFinalizeBlock(height=1, time=init.time, hash=b"\x01" * 32)
+            time = Timestamp(seconds=init.time.seconds + 1, nanos=init.time.nanos)
+            block = RequestFinalizeBlock(height=1, time=time, hash=b"\x01" * 32)
             finalized = await call(reader, writer, Request(finalize_block=block), "finalize_block")
             await call(reader, writer, Request(commit=RequestCommit()), "commit")
         finally:
