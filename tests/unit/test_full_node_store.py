@@ -34,6 +34,33 @@ from xian.node_admin import apply_snapshot_archive
 from xian.node_setup import genesis_sha256
 
 
+def test_malachite_lmdb_inspection_binds_native_block_and_recomputes_root(tmp_path):
+    from xian.constants import Constants
+    from xian.full_node_store import inspect_malachite_lmdb
+
+    storage_home = tmp_path / "xian"
+    checkpoint = seed_application(storage_home)
+    with Driver(storage_home=storage_home, vm_profile="xian_vm_v2") as driver:
+        marker = driver.value_from_disk(Constants.LATEST_BLOCK_KEY)
+        marker["consensus_block_id"] = checkpoint["block_hash"]
+        driver.apply_writes({Constants.LATEST_BLOCK_KEY: marker})
+        driver.commit()
+
+    lmdb = storage_home / "lmdb"
+    assert inspect_malachite_lmdb(lmdb) == {
+        "height": 123,
+        "app_hash": checkpoint["app_hash"],
+        "block_id": checkpoint["block_hash"],
+        "time_nanos": int(checkpoint["last_block_nanos"]),
+    }
+    with Driver(storage_home=storage_home, vm_profile="xian_vm_v2") as driver:
+        marker["hash"] = "00" * 32
+        driver.apply_writes({Constants.LATEST_BLOCK_KEY: marker})
+        driver.commit()
+    with pytest.raises(ValueError, match="application root mismatch"):
+        inspect_malachite_lmdb(lmdb)
+
+
 def test_old_signed_manifest_cannot_authorize_full_store_bootstrap():
     manifest, account = _signed_snapshot_manifest(
         archive_url="https://invalid/s.tar.gz", archive_bytes=b"x"

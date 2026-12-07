@@ -655,7 +655,12 @@ def _arguments(argv: list[str] | None):
         "--malachite-home", type=Path, help="Home directory for a fresh Malachite node"
     )
     parser.add_argument("--socket", help="Private Unix socket for the Malachite node")
+    parser.add_argument(
+        "--inspect-malachite-lmdb", type=Path, help="Verify a stopped native application store"
+    )
     args = parser.parse_args(argv)
+    if args.inspect_malachite_lmdb is not None and (args.malachite_home or args.socket):
+        parser.error("--inspect-malachite-lmdb is separate from application server mode")
     if (args.malachite_home is None) != (args.socket is None) or args.socket == "":
         parser.error("--malachite-home and --socket must be used together")
     return args
@@ -664,6 +669,13 @@ def _arguments(argv: list[str] | None):
 def main(argv: list[str] | None = None) -> int:
     _refuse_optimized_python()
     args = _arguments(argv)
+    if args.inspect_malachite_lmdb is not None:
+        import json
+
+        from xian.full_node_store import inspect_malachite_lmdb
+
+        print(json.dumps(inspect_malachite_lmdb(args.inspect_malachite_lmdb)))
+        return 0
     malachite = args.malachite_home is not None
     if malachite:
         os.umask(0o077)
