@@ -91,6 +91,7 @@ impl RpcError {
 pub trait RpcBackend: Send + Sync + 'static {
     fn status(&self) -> impl Future<Output = Result<NodeStatus, RpcError>> + Send;
     fn genesis(&self) -> impl Future<Output = Result<Value, RpcError>> + Send;
+    fn abci_info(&self) -> impl Future<Output = Result<Value, RpcError>> + Send;
     fn query(
         &self,
         path: String,
@@ -122,7 +123,10 @@ pub trait RpcBackend: Send + Sync + 'static {
         ready(Err(RpcError::unknown("validators")))
     }
 
-    fn unconfirmed(&self, _limit: usize) -> impl Future<Output = Result<Value, RpcError>> + Send {
+    fn unconfirmed(
+        &self,
+        _limit: Option<usize>,
+    ) -> impl Future<Output = Result<Value, RpcError>> + Send {
         ready(Err(RpcError::unknown("unconfirmed_txs")))
     }
 }
@@ -150,6 +154,11 @@ impl<B: RpcBackend> Rpc<B> {
         encoding: Encoding,
     ) -> Result<Value, RpcError> {
         match method {
+            "abci_info" => self
+                .backend
+                .abci_info()
+                .await
+                .map(|response| json!({"response": response})),
             "abci_query" => self.query(params, encoding).await,
             "broadcast_tx_async" => self.broadcast(params, encoding, BroadcastMode::Async).await,
             "broadcast_tx_sync" => self.broadcast(params, encoding, BroadcastMode::Sync).await,
@@ -178,6 +187,7 @@ impl<B: RpcBackend> Rpc<B> {
             "net_info" => self.backend.net_info().await,
             "validators" => self.validators(params).await,
             "unconfirmed_txs" => self.unconfirmed(params).await,
+            "num_unconfirmed_txs" => self.backend.unconfirmed(None).await,
             _ => self.history(method, params, encoding).await,
         }
     }
@@ -248,7 +258,7 @@ impl<B: RpcBackend> Rpc<B> {
         let limit = integer_param::<usize>(params, "limit")?
             .unwrap_or(30)
             .min(100);
-        self.backend.unconfirmed(limit).await
+        self.backend.unconfirmed(Some(limit)).await
     }
 
     async fn blockchain(&self, params: &Params) -> Result<Value, RpcError> {

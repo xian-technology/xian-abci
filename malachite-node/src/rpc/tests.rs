@@ -23,6 +23,10 @@ impl RpcBackend for TestChain {
         })
     }
 
+    async fn abci_info(&self) -> Result<Value, RpcError> {
+        Ok(json!({"version": "0.1.0", "last_block_height": "9", "last_block_app_hash": "AQI="}))
+    }
+
     async fn query(
         &self,
         path: String,
@@ -80,6 +84,13 @@ impl RpcBackend for TestChain {
             bytes,
             result: execution_result(),
         }))
+    }
+
+    async fn unconfirmed(&self, limit: Option<usize>) -> Result<Value, RpcError> {
+        if limit.is_some() {
+            return Err(RpcError::unknown("unconfirmed_txs"));
+        }
+        Ok(json!({"n_txs": "17", "total": "17", "total_bytes": "991"}))
     }
 
     async fn genesis(&self) -> Result<Value, RpcError> {
@@ -376,4 +387,31 @@ async fn wrong_json_rpc_version_and_malformed_json_are_rejected() {
 async fn non_json_http_body_is_an_invalid_rpc_request() {
     let plain = call(Request::post("/").body(Body::from("hello")).unwrap()).await;
     assert_eq!(plain["error"]["code"], -32600);
+}
+
+#[tokio::test]
+async fn abci_info_reports_the_application_checkpoint() {
+    let request = Request::builder()
+        .uri("/abci_info")
+        .body(Body::empty())
+        .unwrap();
+    let response = call(request).await;
+    assert!(response.get("error").is_none(), "{response}");
+    assert_eq!(response["result"]["response"]["version"], "0.1.0");
+    assert_eq!(response["result"]["response"]["last_block_height"], "9");
+    assert_eq!(
+        response["result"]["response"]["last_block_app_hash"],
+        "AQI="
+    );
+}
+
+#[tokio::test]
+async fn mempool_count_reports_pending_transactions_without_payloads() {
+    let request = Request::builder()
+        .uri("/num_unconfirmed_txs")
+        .body(Body::empty())
+        .unwrap();
+    let response = call(request).await;
+    assert_eq!(response["result"]["n_txs"], "17", "{response}");
+    assert!(response["result"].get("txs").is_none(), "{response}");
 }

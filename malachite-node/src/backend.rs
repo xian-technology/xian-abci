@@ -20,7 +20,8 @@ use crate::store::{Decision, Store, tx_hash};
 
 pub const MAX_PENDING_BYTES: usize = 64 * 1024 * 1024;
 const MAX_PENDING_AGE: Duration = Duration::from_secs(300);
-const MAX_ABCI_CALLS: usize = 16;
+const MAX_PENDING_ADMISSIONS: usize = 16;
+const MAX_PENDING_READS: usize = 64;
 const RECHECKS_PER_BLOCK: usize = 16;
 
 #[derive(Clone)]
@@ -36,7 +37,8 @@ struct Inner {
     moniker: String,
     network: mpsc::Sender<NetworkRequest>,
     outbound: broadcast::Sender<Bytes>,
-    requests: Arc<Semaphore>,
+    admission_slots: Arc<Semaphore>,
+    read_slots: Arc<Semaphore>,
     catching_up: AtomicBool,
 }
 
@@ -60,7 +62,8 @@ impl Backend {
             network,
             outbound,
             pool: RwLock::new(Pool::new(MAX_BLOCK_TXS, MAX_PENDING_BYTES, MAX_PENDING_AGE)),
-            requests: Arc::new(Semaphore::new(MAX_ABCI_CALLS)),
+            admission_slots: Arc::new(Semaphore::new(MAX_PENDING_ADMISSIONS)),
+            read_slots: Arc::new(Semaphore::new(MAX_PENDING_READS)),
             catching_up: AtomicBool::new(true),
         }))
     }
@@ -120,12 +123,7 @@ impl Backend {
     }
 
     pub async fn admit(&self, raw: Bytes) -> Result<ExecutionResult, RpcError> {
-        let permit = self
-            .0
-            .requests
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| RpcError::unavailable("too many pending application requests"))?;
+        let permit = request_slot(&self.0.admission_slots)?;
         let this = self.clone();
         // Keep ownership of the socket until its full response has been read,
         // even if the client disconnects while CheckTx is running.
@@ -139,7 +137,7 @@ impl Backend {
     }
 
     pub async fn admit_peer(&self, raw: Bytes) {
-        let Ok(permit) = self.0.requests.clone().acquire_owned().await else {
+        let Ok(permit) = self.0.admission_slots.clone().acquire_owned().await else {
             return;
         };
         let this = self.clone();
@@ -287,6 +285,30 @@ impl RpcBackend for Backend {
         Ok(self.0.genesis.document.clone())
     }
 
+    async fn abci_info(&self) -> Result<Value, RpcError> {
+        let permit = request_slot(&self.0.read_slots)?;
+        let this = self.clone();
+        let reply = tokio::spawn(async move {
+            let _permit = permit;
+            this.0
+                .app
+                .lock()
+                .await
+                .info(wire::RequestInfo::default())
+                .await
+        })
+        .await
+        .map_err(internal)?
+        .map_err(internal)?;
+        Ok(json!({
+            "data": reply.data,
+            "version": reply.version,
+            "app_version": reply.app_version.to_string(),
+            "last_block_height": reply.last_block_height.to_string(),
+            "last_block_app_hash": STANDARD.encode(reply.last_block_app_hash),
+        }))
+    }
+
     async fn query(
         &self,
         path: String,
@@ -294,12 +316,7 @@ impl RpcBackend for Backend {
         height: i64,
         prove: bool,
     ) -> Result<Value, RpcError> {
-        let permit = self
-            .0
-            .requests
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| RpcError::unavailable("too many pending application requests"))?;
+        let permit = request_slot(&self.0.read_slots)?;
         let this = self.clone();
         let reply = tokio::spawn(async move {
             let _permit = permit;
@@ -395,19 +412,26 @@ impl RpcBackend for Backend {
         }))
     }
 
-    async fn unconfirmed(&self, limit: usize) -> Result<Value, RpcError> {
+    async fn unconfirmed(&self, limit: Option<usize>) -> Result<Value, RpcError> {
         let mut pool = self.0.pool.write().expect("mempool lock");
         pool.expire(Instant::now());
-        let transactions: Vec<_> = pool
-            .candidates(MAX_PENDING_BYTES)
-            .iter()
-            .take(limit)
-            .map(|tx| STANDARD.encode(tx))
-            .collect();
-        Ok(json!({
-            "n_txs": transactions.len().to_string(), "total": pool.len().to_string(),
-            "total_bytes": pool.bytes().to_string(), "txs": transactions
-        }))
+        let transactions = limit.map(|limit| {
+            pool.candidates(MAX_PENDING_BYTES)
+                .iter()
+                .take(limit)
+                .map(|tx| STANDARD.encode(tx))
+                .collect::<Vec<_>>()
+        });
+        let count = transactions.as_ref().map_or_else(|| pool.len(), Vec::len);
+        let mut result = json!({
+            "n_txs": count.to_string(),
+            "total": pool.len().to_string(),
+            "total_bytes": pool.bytes().to_string(),
+        });
+        if let Some(transactions) = transactions {
+            result["txs"] = json!(transactions);
+        }
+        Ok(result)
     }
 
     async fn net_info(&self) -> Result<Value, RpcError> {
@@ -452,6 +476,13 @@ impl RpcBackend for Backend {
             "peers": peers,
         }))
     }
+}
+
+fn request_slot(slots: &Arc<Semaphore>) -> Result<tokio::sync::OwnedSemaphorePermit, RpcError> {
+    slots
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| RpcError::unavailable("too many pending application requests"))
 }
 
 fn reject(log: &str) -> ExecutionResult {
