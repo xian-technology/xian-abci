@@ -23,6 +23,7 @@ __pycache__
 .artifacts
 build
 dist
+target
 
 **/.venv
 **/.pytest_cache
@@ -33,3 +34,4 @@ dist
 **/*.pyo
 **/build
 **/dist
+**/target
