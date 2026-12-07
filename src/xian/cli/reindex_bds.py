@@ -48,7 +48,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     print(
         "BDS reindex complete: "
-        f"indexed_height={plan.indexed_height} "
+        f"indexed_height={plan.resulting_indexed_height} "
         f"range={plan.start_height}-{plan.end_height} "
         f"latest_height={plan.latest_height}"
     )

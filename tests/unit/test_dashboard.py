@@ -10,7 +10,11 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from aiohttp import web
+from google.protobuf.json_format import MessageToDict
+from nacl.signing import SigningKey
+from xian_accounts import hybrid
 
+from tendermint.abci.types_pb2 import Event, EventAttribute, ExecTxResult
 from xian.dashboard import cli
 from xian.dashboard.app import (
     DashboardConcurrencyLimiter,
@@ -19,6 +23,7 @@ from xian.dashboard.app import (
     _allowed_rpc_urls,
     _dashboard_listen_url,
     _decode_block_tx_entry,
+    _handle_cometbft_event,
     _localnet_rpc_variants,
     _normalize_peer_rpc_url,
     _prune_closed_dashboard_ws_clients,
@@ -27,13 +32,16 @@ from xian.dashboard.app import (
     dashboard_security_middleware,
     handle_address,
     handle_addresses,
+    handle_block,
     handle_contract,
     handle_index,
     handle_recent_events,
+    handle_tx,
     handle_validator_dashboard,
     handle_ws,
     normalize_rpc_url,
 )
+from xian.utils.encoding import canonical_json_text
 
 
 class FakeClock:
@@ -317,6 +325,17 @@ class DashboardTests(unittest.TestCase):
             hashlib.sha256(base64.b64decode(raw_b64)).hexdigest().upper(),
         )
 
+    def test_decode_block_tx_entry_preserves_undecodable_transactions(self) -> None:
+        invalid_base64 = "T0s=!"
+        self.assertEqual(_decode_block_tx_entry(invalid_base64), {"raw": invalid_base64})
+        for raw in (b"XIAN\x01", b"5b5d", b'{"payload": 1}'.hex().encode()):
+            with self.subTest(raw=raw):
+                encoded = base64.b64encode(raw).decode()
+                self.assertEqual(
+                    _decode_block_tx_entry(encoded, "dashboard-local"),
+                    {"raw": encoded, "tx_hash": hashlib.sha256(raw).hexdigest().upper()},
+                )
+
     def test_normalize_peer_rpc_url_uses_remote_ip_for_wildcard_host(
         self,
     ) -> None:
@@ -533,6 +552,145 @@ class DashboardTests(unittest.TestCase):
 
 
 class DashboardRouteTests(unittest.IsolatedAsyncioTestCase):
+    async def test_dashboard_subscribers_receive_plain_cometbft_event_strings(self) -> None:
+        client = object()
+        subscriptions = SubscriptionManager()
+        subscriptions.add_client(client)
+        subscriptions.handle_message(
+            client,
+            {"action": "subscribe", "type": "state", "key": "currency.balances:alice"},
+        )
+        subscriptions.handle_message(
+            client,
+            {"action": "subscribe", "type": "event", "contract": "currency", "event": "Transfer"},
+        )
+        result = MessageToDict(
+            ExecTxResult(
+                events=[
+                    Event(
+                        type="StateChange",
+                        attributes=[EventAttribute(key="currency_balances__alice", value="YWJj")],
+                    ),
+                    Event(
+                        type="Transfer",
+                        attributes=[
+                            EventAttribute(key="contract", value="currency"),
+                            EventAttribute(key="dGVz", value="YWJj"),
+                        ],
+                    ),
+                ]
+            )
+        )
+        app = {"subscriptions": subscriptions}
+        with patch("xian.dashboard.app._queue_dashboard_ws_message") as queue:
+            await _handle_cometbft_event(
+                app,
+                {
+                    "result": {
+                        "data": {
+                            "type": "tendermint/event/Tx",
+                            "value": {"TxResult": {"result": result}},
+                        }
+                    }
+                },
+            )
+
+        messages = [json.loads(call.args[2]) for call in queue.call_args_list]
+        self.assertEqual(len(messages), 2)
+        self.assertEqual(messages[0]["key"], "currency.balances:alice")
+        self.assertEqual(messages[0]["value"], "YWJj")
+        self.assertEqual(messages[1]["event"], "Transfer")
+        self.assertEqual(messages[1]["data"], {"dGVz": "YWJj"})
+
+    async def test_explorer_displays_compact_account_transactions(self) -> None:
+        chain_id = "dashboard-local"
+        signer = SigningKey.generate()
+        pq_public, pq_secret = hybrid.backend().generate_keypair()
+        payload = {
+            "sender": bytes(signer.verify_key).hex(),
+            "chain_id": chain_id,
+            "contract": "currency",
+            "function": "transfer",
+            "kwargs": {"amount": 2, "to": "bob"},
+            "nonce": 1,
+            "chi_supplied": 1000,
+        }
+        message = canonical_json_text(payload).encode()
+        signature = hybrid.sign(
+            hybrid.PublicKeys(bytes(signer.verify_key), pq_public),
+            0,
+            message,
+            ed_seed=bytes(signer),
+            pq_secret=pq_secret,
+            role="transaction",
+        )
+        raw = hybrid.compact_transaction(message, signature)
+        encoded = base64.b64encode(raw).decode()
+        tx_hash = hashlib.sha256(raw).hexdigest().upper()
+        block = {
+            "block": {
+                "header": {"chain_id": chain_id, "height": "12"},
+                "data": {"txs": [encoded]},
+            }
+        }
+        request = SimpleNamespace(
+            app={"session": object()},
+            match_info={"height": "12", "hash": tx_hash},
+        )
+        with (
+            patch("xian.dashboard.app._request_rpc_url", return_value="http://node:26657"),
+            patch(
+                "xian.dashboard.app._raw_rpc",
+                side_effect=[
+                    block,
+                    {"tx": encoded},
+                    {"node_info": {"network": chain_id}},
+                    {"tx": encoded},
+                    TimeoutError(),
+                ],
+            ),
+            patch("xian.dashboard.app._broadcast") as broadcast,
+        ):
+            block_response = await handle_block(request)
+            tx_response = await handle_tx(request)
+            unavailable_status_response = await handle_tx(request)
+            await _handle_cometbft_event(
+                request.app,
+                {"result": {"data": {"type": "tendermint/event/NewBlock", "value": block}}},
+            )
+
+        entry = json.loads(block_response.text)["decoded_txs"][0]
+        self.assertEqual(entry["payload"], payload)
+        self.assertEqual(entry["tx_hash"], tx_hash)
+        self.assertEqual(json.loads(tx_response.text)["tx_decoded"]["payload"], payload)
+        self.assertEqual(json.loads(unavailable_status_response.text), {"tx": encoded})
+        broadcast.assert_awaited_once()
+        live_entry = json.loads(broadcast.await_args.args[1])["txs"][0]
+        self.assertEqual(live_entry["tx_hash"], tx_hash)
+        self.assertEqual(live_entry["sender"], payload["sender"])
+
+    async def test_handle_tx_decodes_hex_json_without_a_status_request(self) -> None:
+        envelope = {"payload": {"contract": "currency"}, "metadata": {"signature": "test"}}
+        encoded = base64.b64encode(json.dumps(envelope).encode().hex().encode()).decode()
+        receipt = {"status": 0, "chi_used": 9}
+        rpc_data = base64.b64encode(json.dumps(receipt).encode()).decode()
+        request = SimpleNamespace(app={"session": object()}, match_info={"hash": "ABCD"})
+        with (
+            patch("xian.dashboard.app._request_rpc_url", return_value="http://node:26657"),
+            patch(
+                "xian.dashboard.app._raw_rpc",
+                return_value={"tx": encoded, "tx_result": {"data": rpc_data}},
+            ) as rpc,
+        ):
+            response = await handle_tx(request)
+
+        decoded = json.loads(response.text)
+        self.assertEqual(decoded["tx_decoded"], envelope)
+        self.assertEqual(decoded["tx_result"]["data_decoded"], receipt)
+        rpc.assert_awaited_once_with(
+            request.app["session"], "http://node:26657", "tx", {"hash": "0xABCD"}
+        )
+
     async def test_handle_index_disables_browser_cache(self) -> None:
         response = await handle_index(dashboard_request("/"))
 

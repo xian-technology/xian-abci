@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import hashlib
 import json
 import re
 import socket
@@ -13,12 +12,15 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit, urlunsplit
 
 import aiohttp
+import xian_vm_core
 from aiohttp import web
 from loguru import logger
 
+from xian.account_registry import COMPACT_PREFIX
 from xian.config_values import finite_float
 from xian.dashboard.pages import bounded_page, namespace_cursor, numeric_cursor
 from xian.utils.cometbft import format_url_netloc, normalize_rpc_url
+from xian.utils.encoding import hash_bytes
 from xian.validator_keys import ADDRESS_PREFIX, ValidatorSuite, consensus_address
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -281,24 +283,34 @@ def _decode_b64(val: str) -> str:
     return base64.b64decode(val).decode("utf-8")
 
 
-def _decode_tx_bytes(b64: str) -> dict | None:
-    """Decode a CometBFT base64 tx → hex → JSON → dict."""
+def _raw_tx_bytes(value: str) -> bytes | None:
     try:
-        hex_str = _decode_b64(b64)
-        json_str = bytes.fromhex(hex_str).decode("utf-8")
-        return json.loads(json_str)
-    except Exception:
+        return base64.b64decode(value, validate=True)
+    except (TypeError, ValueError):
         return None
 
 
-def _decode_block_tx_entry(b64: str) -> dict:
-    """Decode a block tx and attach the canonical tx hash when possible."""
-    entry = _decode_tx_bytes(b64) or {"raw": b64}
+def _decode_tx_bytes(raw: bytes, chain_id: str | None) -> dict | None:
     try:
-        raw_bytes = base64.b64decode(b64)
-        entry["tx_hash"] = hashlib.sha256(raw_bytes).hexdigest().upper()
-    except Exception:
-        pass
+        if raw.startswith(COMPACT_PREFIX):
+            if not isinstance(chain_id, str):
+                return None
+            return xian_vm_core.decode_account_candidate(raw, chain_id)
+        decoded = json.loads(bytes.fromhex(raw.decode("ascii")).decode("utf-8"))
+    except (ValueError, RecursionError):
+        return None
+    if isinstance(decoded, dict) and isinstance(decoded.get("payload"), dict):
+        return decoded
+    return None
+
+
+def _decode_block_tx_entry(b64: str, chain_id: str | None = None) -> dict:
+    """Decode a block tx and attach the canonical tx hash when possible."""
+    raw = _raw_tx_bytes(b64)
+    if raw is None:
+        return {"raw": b64}
+    entry = _decode_tx_bytes(raw, chain_id) or {"raw": b64}
+    entry["tx_hash"] = hash_bytes(raw).upper()
     return entry
 
 
@@ -831,10 +843,9 @@ async def _handle_new_block(app: web.Application, event_data: dict) -> None:
 
     decoded_txs = []
     for raw_tx in txs_raw:
-        tx = _decode_block_tx_entry(raw_tx)
+        tx = _decode_block_tx_entry(raw_tx, header.get("chain_id"))
         payload = tx.get("payload", {})
         if payload:
-            payload = tx.get("payload", {})
             decoded_txs.append(
                 {
                     "tx_hash": tx.get("tx_hash"),
@@ -877,23 +888,9 @@ async def _handle_tx_event(app: web.Application, event_data: dict) -> None:
         attributes = event.get("attributes", [])
 
         if event_type == "StateChange":
-            # Route state changes to subscribers
             for attr in attributes:
-                raw_key = attr.get("key", "")
-                raw_value = attr.get("value", "")
-
-                # Decode base64 if needed (CometBFT encodes attributes)
-                try:
-                    raw_key = base64.b64decode(raw_key).decode()
-                except Exception:
-                    pass
-                try:
-                    raw_value = base64.b64decode(raw_value).decode()
-                except Exception:
-                    pass
-
                 # Reverse the key translation: __ → : then _ → .
-                state_key = raw_key.replace("__", ":").replace("_", ".")
+                state_key = attr.get("key", "").replace("__", ":").replace("_", ".")
 
                 matched = subs.match_state(state_key)
                 if matched:
@@ -901,40 +898,21 @@ async def _handle_tx_event(app: web.Application, event_data: dict) -> None:
                         {
                             "type": "state_change",
                             "key": state_key,
-                            "value": raw_value,
+                            "value": attr.get("value", ""),
                         }
                     )
                     for ws in matched:
                         _queue_dashboard_ws_message(app, ws, msg)
         else:
-            # Contract event — extract attributes
-            attrs = {}
-            for attr in attributes:
-                k = attr.get("key", "")
-                v = attr.get("value", "")
-                try:
-                    k = base64.b64decode(k).decode()
-                except Exception:
-                    pass
-                try:
-                    v = base64.b64decode(v).decode()
-                except Exception:
-                    pass
-                attrs[k] = v
-
+            attrs = {attr.get("key", ""): attr.get("value", "") for attr in attributes}
             contract = attrs.get("contract", "")
 
-            try:
-                event_name = base64.b64decode(event_type).decode()
-            except Exception:
-                event_name = event_type
-
-            matched = subs.match_event(contract, event_name)
+            matched = subs.match_event(contract, event_type)
             if matched:
                 msg = json.dumps(
                     {
                         "type": "contract_event",
-                        "event": event_name,
+                        "event": event_type,
                         "contract": contract,
                         "data": {
                             k: v
@@ -1273,9 +1251,10 @@ async def handle_block(request: web.Request) -> web.Response:
     try:
         result = await _raw_rpc(session, rpc, "block", {"height": height})
         block = result.get("block", {})
+        chain_id = (block.get("header") or {}).get("chain_id")
         txs_raw = (block.get("data") or {}).get("txs") or []
 
-        decoded_txs = [_decode_block_tx_entry(raw_tx) for raw_tx in txs_raw]
+        decoded_txs = [_decode_block_tx_entry(raw_tx, chain_id) for raw_tx in txs_raw]
 
         result["decoded_txs"] = decoded_txs
         return web.json_response(result)
@@ -1312,6 +1291,23 @@ async def handle_block_results(
         return web.json_response({"error": str(exc)}, status=500)
 
 
+async def _rpc_chain_id(session: aiohttp.ClientSession, rpc: str) -> str | None:
+    try:
+        status = await _raw_rpc(session, rpc, "status")
+        chain_id = status["node_info"]["network"]
+        return chain_id if isinstance(chain_id, str) else None
+    except (aiohttp.ClientError, TimeoutError, ValueError, TypeError, KeyError):
+        return None
+
+
+async def _decode_rpc_tx(session: aiohttp.ClientSession, rpc: str, encoded: str) -> dict | None:
+    raw = _raw_tx_bytes(encoded)
+    if raw is None:
+        return None
+    chain_id = await _rpc_chain_id(session, rpc) if raw.startswith(COMPACT_PREFIX) else None
+    return _decode_tx_bytes(raw, chain_id)
+
+
 async def handle_tx(request: web.Request) -> web.Response:
     tx_hash = request.match_info["hash"]
     if not tx_hash.startswith("0x"):
@@ -1323,7 +1319,7 @@ async def handle_tx(request: web.Request) -> web.Response:
         result = await _raw_rpc(session, rpc, "tx", {"hash": tx_hash})
 
         if result.get("tx"):
-            decoded = _decode_tx_bytes(result["tx"])
+            decoded = await _decode_rpc_tx(session, rpc, result["tx"])
             if decoded:
                 result["tx_decoded"] = decoded
 

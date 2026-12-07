@@ -147,6 +147,12 @@ class ReindexPlan:
             return 0
         return self.end_height - self.start_height + 1
 
+    @property
+    def resulting_indexed_height(self) -> int | None:
+        if self.total_blocks:
+            return max(self.indexed_height or 0, self.end_height)
+        return self.indexed_height
+
 
 def finalized_app_hash(block_results: dict[str, Any]) -> str:
     """CometBFT encodes ResponseFinalizeBlock.app_hash as base64 in block_results."""

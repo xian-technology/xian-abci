@@ -2,11 +2,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 from xian.cli import bds_snapshot, bds_spool, reindex_bds, state_snapshot
+from xian.services.bds.reindex import ReindexPlan
 
 
 @dataclass(frozen=True)
@@ -113,13 +113,16 @@ def test_bds_snapshot_cli_export_and_import(monkeypatch, capsys, tmp_path):
     assert "BDS snapshot imported:" in capsys.readouterr().out
 
 
-def test_reindex_bds_cli_passes_requested_plan(monkeypatch, capsys):
+@pytest.mark.parametrize(("indexed_height", "expected_height"), [(None, 7), (5, 7), (8, 8)])
+def test_reindex_bds_cli_reports_resulting_height(
+    monkeypatch, capsys, indexed_height, expected_height
+):
     calls = []
 
     async def fake_run_bds_reindex(**kwargs):
         calls.append(kwargs)
-        return SimpleNamespace(
-            indexed_height=7,
+        return ReindexPlan(
+            indexed_height=indexed_height,
             start_height=3,
             end_height=7,
             latest_height=8,
@@ -152,7 +155,21 @@ def test_reindex_bds_cli_passes_requested_plan(monkeypatch, capsys):
             "reset": True,
         }
     ]
-    assert "BDS reindex complete:" in capsys.readouterr().out
+    assert capsys.readouterr().out == (
+        f"BDS reindex complete: indexed_height={expected_height} range=3-7 latest_height=8\n"
+    )
+
+
+def test_reindex_bds_cli_preserves_height_for_an_empty_range(monkeypatch, capsys):
+    async def fake_run_bds_reindex(**kwargs):
+        return ReindexPlan(latest_height=8, indexed_height=8, start_height=9, end_height=8)
+
+    monkeypatch.setattr(reindex_bds, "run_bds_reindex", fake_run_bds_reindex)
+
+    assert reindex_bds.main([]) == 0
+    assert capsys.readouterr().out == (
+        "BDS reindex complete: indexed_height=8 range=9-8 latest_height=8\n"
+    )
 
 
 def test_bds_spool_commands_require_offline_acknowledgement():
