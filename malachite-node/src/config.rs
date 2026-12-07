@@ -135,7 +135,7 @@ fn read_seed(path: &Path) -> Result<[u8; 32]> {
     Ok(seed)
 }
 
-pub fn generate_seed(path: &Path) -> Result<serde_json::Value> {
+pub fn generate_seed(path: &Path, suite: Option<SignatureSuite>) -> Result<serde_json::Value> {
     let keypair = Keypair::generate_ed25519();
     let peer = keypair.public().to_peer_id();
     let secret = keypair.try_into_ed25519()?.secret();
@@ -144,7 +144,16 @@ pub fn generate_seed(path: &Path) -> Result<serde_json::Value> {
     temporary.as_file().sync_all()?;
     temporary.persist_noclobber(path)?;
     std::fs::File::open(output_directory(path))?.sync_all()?;
-    Ok(serde_json::json!({"key_file": path, "peer_id": peer.to_string()}))
+    let Some(suite) = suite else {
+        return Ok(serde_json::json!({"key_file": path, "peer_id": peer.to_string()}));
+    };
+    let public = PrivateKey::from_seed(suite, secret.as_ref().try_into()?).public_key();
+    Ok(serde_json::json!({
+        "key_file": path,
+        "validator_suite": suite.genesis_name(),
+        "validator_public_key": hex::encode(public.as_bytes()),
+        "validator_address": Address::from_public_key(&public).to_string(),
+    }))
 }
 
 pub fn output_directory(path: &Path) -> &Path {
@@ -287,11 +296,17 @@ fn genesis_suite(document: &Value) -> Result<SignatureSuite> {
     let [name] = names.as_slice() else {
         anyhow::bail!("genesis must allow exactly one validator key type");
     };
-    match name.as_str() {
-        Some("ed25519") => Ok(SignatureSuite::Ed25519),
-        Some("ml_dsa_65") => Ok(SignatureSuite::MlDsa65),
-        _ => anyhow::bail!("unsupported genesis validator key type"),
-    }
+    parse_suite(
+        name.as_str()
+            .context("invalid genesis validator key type")?,
+    )
+}
+
+pub fn parse_suite(name: &str) -> Result<SignatureSuite> {
+    [SignatureSuite::Ed25519, SignatureSuite::MlDsa65]
+        .into_iter()
+        .find(|suite| suite.genesis_name() == name)
+        .context("validator suite must be ed25519 or ml_dsa_65")
 }
 
 fn genesis_block_limit(document: &Value) -> Result<usize> {
@@ -360,6 +375,39 @@ pub fn read_validator_updates(updates: &[wire::ValidatorUpdate]) -> Result<Vec<V
 mod identity_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn keygen_reports_the_public_validator_identity_for_each_suite() {
+        let dir = tempfile::tempdir().unwrap();
+        for suite in [SignatureSuite::Ed25519, SignatureSuite::MlDsa65] {
+            let path = dir.path().join(suite.genesis_name());
+            let report = generate_seed(&path, Some(suite)).unwrap();
+            let seed = read_seed(&path).unwrap();
+            let public = PrivateKey::from_seed(suite, seed).public_key();
+            assert_eq!(
+                report["validator_public_key"],
+                hex::encode(public.as_bytes())
+            );
+            assert_eq!(
+                report["validator_address"],
+                Address::from_public_key(&public).to_string()
+            );
+            assert_eq!(report["validator_suite"], suite.genesis_name());
+            assert!(report.get("peer_id").is_none());
+            assert!(generate_seed(&path, Some(suite)).is_err());
+            assert_eq!(read_seed(&path).unwrap(), seed);
+        }
+    }
+
+    #[test]
+    fn keygen_defaults_to_generating_network_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("network.key");
+        let report = generate_seed(&path, None).unwrap();
+        let key = Keypair::ed25519_from_bytes(read_seed(&path).unwrap()).unwrap();
+        assert_eq!(report["peer_id"], key.public().to_peer_id().to_string());
+        assert!(report.get("validator_public_key").is_none());
+    }
 
     fn settings(dir: &Path) -> PathBuf {
         let path = dir.join("node.json");

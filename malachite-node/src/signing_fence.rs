@@ -126,6 +126,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("guard.redb");
         let guard = open(&path, false).unwrap();
+        guard.check_start(0, false).unwrap();
+        assert!(guard.record(Step::Part, 0, 0, b"pre-genesis").is_err());
+        guard
+            .record(Step::Part, 1, 0, b"first proposal part")
+            .unwrap();
         guard.record(Step::Part, 2, 0, b"part").unwrap();
         guard.record(Step::Proposal, 2, 0, b"proposal").unwrap();
         guard.record(Step::Prevote, 2, 0, b"vote").unwrap();

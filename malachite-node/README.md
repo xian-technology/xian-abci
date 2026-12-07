@@ -23,6 +23,32 @@ root before voting. Validator updates returned by Xian take effect two heights
 after the block that committed them. All validators use the signing suite
 selected by genesis.
 
+## Node identity
+
+Generate a network seed for each validator or replica. The command prints its
+public libp2p peer ID for peer configuration.
+
+```bash
+xian-malachite keygen --output ./network.key
+```
+
+Generate a separate validator seed using the suite the genesis will declare.
+The command reports `validator_suite`, `validator_public_key` and
+`validator_address`. Use the hexadecimal public key in the agreed genesis and
+keep the seed on the validator.
+
+```bash
+xian-malachite keygen --suite ml_dsa_65 --output ./validator.key
+```
+
+Both commands create private seed files and refuse existing paths. Set
+`network_key` and `validator_key` in the native node configuration. Omit
+`validator_key` for a verifier-only replica. Run
+`xian-malachite --config ./node.json check-config` to check the actual peer ID,
+validator address, chain ID and genesis domain before starting.
+
+## Consensus and durable state
+
 The node waits until the scheduled genesis time before starting consensus. A
 live proposal may be up to five seconds ahead of the receiving validator's
 clock. When a certified parent is already beyond that limit, a proposal may
@@ -49,8 +75,20 @@ application to commit that exact block ID, height, and root. The application
 persists that checkpoint with the state in one LMDB transaction. On startup the
 node either replays the journal against the parent or publishes the saved
 receipts for the checkpoint already committed by the application. Keep the
-Rust store, consensus WAL, validator key, and Xian application store together
-when restarting a node.
+Rust store, consensus WAL, network and validator keys, validator signing journal,
+and Xian application store together when restarting a validator. By default
+the journal lives at `<validator_key>.signing.redb`. One native process can
+hold a local journal at a time. If signing history is lost, retire the former
+validator key and enroll a fresh key through governance.
+
+Export committed history with `checkpoint-export` while the source native
+node is stopped. Obtain the archive SHA-256, height, block hash and
+application hash through an independent trusted channel. Run
+`checkpoint-restore` against a fresh replica and its private application
+process. Restore replays the certified history through Xian and retains its
+blocks and receipts. Start the application again for a repeat import or to
+run the replica after import, since the application shuts down when its
+exclusive native writer disconnects.
 
 Public application reads use separate bounded sessions so they can close or
 wait on an indexer independently of consensus. The RPC only returns

@@ -26,10 +26,13 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Generate private seed material and report its public peer ID.
+    /// Generate private seed material and report its public identity.
     Keygen {
         #[arg(long)]
         output: PathBuf,
+        /// Generate a validator seed for ed25519 or ml_dsa_65. Omit for networking.
+        #[arg(long, value_parser = config::parse_suite)]
+        suite: Option<consensus::SignatureSuite>,
     },
     /// Validate genesis and node identities without starting services.
     CheckConfig,
@@ -65,8 +68,8 @@ async fn main() -> Result<()> {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
     let args = Args::parse();
-    if let Some(Command::Keygen { output }) = args.command {
-        println!("{}", config::generate_seed(&output)?);
+    if let Some(Command::Keygen { output, suite }) = args.command {
+        println!("{}", config::generate_seed(&output, suite)?);
         return Ok(());
     }
     let settings = config::Settings::read(&args.config.context("--config is required")?)?;
