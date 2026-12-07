@@ -387,19 +387,7 @@ impl RpcBackend for Backend {
             .map_err(internal)?;
         self.ensure_read_published(reply.height).await?;
         tracing::trace!(elapsed = ?started.elapsed(), "application read");
-        Ok(json!({
-            "code": reply.code,
-            "log": reply.log,
-            "info": reply.info,
-            "index": reply.index.to_string(),
-            "key": STANDARD.encode(reply.key),
-            "value": STANDARD.encode(reply.value),
-            "height": reply.height.to_string(),
-            "codespace": reply.codespace,
-            "proofOps": reply.proof_ops.map(|proof| json!({"ops": proof.ops.into_iter().map(|op| json!({
-                "type": op.r#type, "key": STANDARD.encode(op.key), "data": STANDARD.encode(op.data)
-            })).collect::<Vec<_>>()}))
-        }))
+        Ok(query_response(reply))
     }
 
     async fn submit(
@@ -573,6 +561,22 @@ fn internal(error: impl std::fmt::Display) -> RpcError {
     RpcError::backend("node backend request failed")
 }
 
+fn query_response(reply: wire::ResponseQuery) -> Value {
+    json!({
+        "code": reply.code,
+        "log": reply.log,
+        "info": reply.info,
+        "index": reply.index.to_string(),
+        "key": STANDARD.encode(reply.key),
+        "value": (!reply.value.is_empty()).then(|| STANDARD.encode(&reply.value)),
+        "height": reply.height.to_string(),
+        "codespace": reply.codespace,
+        "proofOps": reply.proof_ops.map(|proof| json!({"ops": proof.ops.into_iter().map(|op| json!({
+            "type": op.r#type, "key": STANDARD.encode(op.key), "data": STANDARD.encode(op.data)
+        })).collect::<Vec<_>>()}))
+    })
+}
+
 fn event(entry: wire::Event) -> Value {
     json!({
         "type": entry.r#type,
@@ -715,6 +719,18 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[test]
+    fn query_distinguishes_an_absent_value_from_an_encoded_empty_string() {
+        let absent = query_response(wire::ResponseQuery::default());
+        assert_eq!(absent["value"], Value::Null);
+
+        let stored_empty = query_response(wire::ResponseQuery {
+            value: b"\"\"".to_vec(),
+            ..Default::default()
+        });
+        assert_eq!(stored_empty["value"], "IiI=");
     }
 
     #[test]
