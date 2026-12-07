@@ -9,7 +9,7 @@ use malachitebft_app_channel::NetworkRequest;
 use malachitebft_app_channel::app::types::codec::Codec;
 use prost::Message;
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, MutexGuard, Semaphore, broadcast, mpsc};
+use tokio::sync::{Mutex, MutexGuard, Semaphore, broadcast, mpsc, watch};
 
 use crate::abci::{Application, ReadApplication, native, wire};
 use crate::chain::{ExtendedCertificate, format_time};
@@ -30,6 +30,7 @@ const MAX_PENDING_AGE: Duration = Duration::from_secs(300);
 const MAX_PENDING_READS: usize = 64;
 const RECHECKS_PER_BLOCK: usize = 16;
 const READINESS_TIMEOUT: Duration = Duration::from_secs(2);
+const READ_PUBLICATION_TIMEOUT: Duration = Duration::from_millis(500);
 const MAX_READY_BLOCK_AGE: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
@@ -91,14 +92,17 @@ impl Backend {
         app
     }
 
-    fn ensure_read_published(&self, application_height: i64) -> Result<(), RpcError> {
+    async fn ensure_read_published(&self, application_height: i64) -> Result<(), RpcError> {
         let application_height = u64::try_from(application_height).map_err(internal)?;
-        if application_height > self.0.store.published_height() {
-            return Err(RpcError::unavailable(
-                "application checkpoint publication in progress",
-            ));
+        if application_height <= self.0.store.published_height() {
+            return Ok(());
         }
-        Ok(())
+        wait_for_read_publication(
+            self.0.store.committed_heights(),
+            application_height,
+            READ_PUBLICATION_TIMEOUT,
+        )
+        .await
     }
 
     pub fn set_catching_up(&self, catching_up: bool) {
@@ -351,7 +355,7 @@ impl RpcBackend for Backend {
     async fn abci_info(&self) -> Result<Value, RpcError> {
         let _permit = request_slot(&self.0.read_slots)?;
         let reply = self.0.reader.info().await.map_err(internal)?;
-        self.ensure_read_published(reply.last_block_height)?;
+        self.ensure_read_published(reply.last_block_height).await?;
         Ok(json!({
             "data": reply.data,
             "version": reply.version,
@@ -381,7 +385,7 @@ impl RpcBackend for Backend {
             })
             .await
             .map_err(internal)?;
-        self.ensure_read_published(reply.height)?;
+        self.ensure_read_published(reply.height).await?;
         tracing::trace!(elapsed = ?started.elapsed(), "application read");
         Ok(json!({
             "code": reply.code,
@@ -667,9 +671,51 @@ fn decode_block(decision: Decision) -> Result<Block> {
     })
 }
 
+async fn wait_for_read_publication(
+    mut committed_heights: watch::Receiver<u64>,
+    application_height: u64,
+    deadline: Duration,
+) -> Result<(), RpcError> {
+    match tokio::time::timeout(
+        deadline,
+        committed_heights.wait_for(|height| *height >= application_height),
+    )
+    .await
+    {
+        Ok(Ok(_)) => Ok(()),
+        _ => Err(RpcError::unavailable(
+            "application checkpoint publication in progress",
+        )),
+    }
+}
+
 #[cfg(test)]
-mod receipt_tests {
+mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn reads_wait_for_their_application_checkpoint_to_be_published() {
+        let (publication, heights) = watch::channel(18);
+        let reply = wait_for_read_publication(heights, 19, READ_PUBLICATION_TIMEOUT);
+        tokio::pin!(reply);
+        tokio::select! {
+            biased;
+            result = &mut reply => panic!("unpublished read returned early: {result:?}"),
+            () = tokio::task::yield_now() => (),
+        }
+        publication.send_replace(19);
+        reply.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn reads_fail_closed_when_the_application_checkpoint_is_never_published() {
+        let (_publication, heights) = watch::channel(18);
+        assert!(
+            wait_for_read_publication(heights, 19, Duration::from_millis(1))
+                .await
+                .is_err()
+        );
+    }
 
     #[test]
     fn indexed_receipt_matches_full_finalize_decoding_at_the_same_position() {
