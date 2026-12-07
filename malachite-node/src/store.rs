@@ -77,9 +77,13 @@ impl PendingBlock {
     }
 
     fn decode(bytes: &[u8]) -> Result<Option<Self>> {
-        let Some(payload) = bytes.strip_prefix(PENDING_BLOCK_PREFIX) else {
+        ensure!(!bytes.is_empty(), "empty pending block record");
+        if bytes[0] != 0 {
             return Ok(None);
-        };
+        }
+        let payload = bytes
+            .strip_prefix(PENDING_BLOCK_PREFIX)
+            .context("unsupported pending block format")?;
         let pending: Self = postcard::from_bytes(payload)?;
         ensure!(pending.height > 0, "invalid pending block height");
         Ok(Some(pending))
@@ -589,6 +593,29 @@ mod tests {
         assert_eq!(offset, 0);
         assert!(block == decision);
         assert_eq!(store.published_height(), 1);
+    }
+
+    #[test]
+    fn refuses_reads_if_pending_format_is_unknown() {
+        let path = tempfile::tempdir().unwrap();
+        let store = Store::open(path.path()).unwrap();
+        let decision = sample_decision();
+        let txs = [b"first".to_vec()];
+        store.init(&genesis()).unwrap();
+        store.stage(&decision, &txs).unwrap();
+
+        let write = store.0.begin_write().unwrap();
+        write
+            .open_table(STATE)
+            .unwrap()
+            .insert(PENDING, &b"\0xian-block/unknown"[..])
+            .unwrap();
+        write.commit().unwrap();
+
+        assert!(store.pending().is_err());
+        assert!(store.block(1).is_err());
+        assert!(store.range(1..=1, 1).is_err());
+        assert!(store.transaction(&tx_hash(&txs[0])).is_err());
     }
 
     #[test]
