@@ -1,0 +1,597 @@
+use std::fs::{self, File};
+use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::path::Path;
+use std::process::Command;
+
+use anyhow::{Context, Result, ensure};
+use bytes::Bytes;
+use malachitebft_app_channel::app::types::codec::Codec;
+use malachitebft_core_types::CommitCertificate;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tempfile::{NamedTempFile, TempDir};
+
+use crate::chain::ExtendedCertificate;
+use crate::config::{Genesis, MAX_BLOCK_BYTES, Settings, output_directory};
+use crate::consensus::{BlockId, BlockValue, XianCodec, XianContext, XianVerifier};
+use crate::recovery::{DigestWriter, Trust};
+use crate::store::{ChainState, Decision, Store};
+
+const MAGIC: &[u8; 8] = b"XIANSNP1";
+const MAX_HEADER: usize = MAX_BLOCK_BYTES + 2 * 1024 * 1024;
+const DB: &str = "chain.redb";
+const LMDB: &str = "data.mdb";
+const RECOVERY_PROOF: &str = "certified-snapshot.proof";
+
+#[derive(Deserialize)]
+struct ApplicationPoint {
+    height: u64,
+    app_hash: String,
+    block_id: String,
+    time_nanos: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Header {
+    domain: [u8; 32],
+    height: u64,
+    block_id: [u8; 32],
+    app_hash: [u8; 32],
+    successor: CertifiedValue,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct CertifiedValue {
+    value: Bytes,
+    certificate: Bytes,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Witness {
+    domain: [u8; 32],
+    snapshot_height: u64,
+    successor: CertifiedValue,
+}
+
+impl Witness {
+    pub fn from_store(settings: &Settings, snapshot_height: u64) -> Result<Self> {
+        ensure!(
+            snapshot_height > 0,
+            "snapshot witness requires a committed parent"
+        );
+        let genesis = Genesis::read(&settings.genesis_path)?;
+        let store = Store::open_existing(&settings.data_dir)
+            .context("stop the archival witness before exporting its certificate")?;
+        let state = store
+            .state()?
+            .context("archival witness is uninitialized")?;
+        ensure!(
+            state.domain == genesis.domain,
+            "archival witness genesis differs from its store"
+        );
+        let height = snapshot_height
+            .checked_add(1)
+            .context("invalid snapshot height")?;
+        let successor = store
+            .block(height)?
+            .context("archival witness is missing the certified successor")?;
+        Ok(Self {
+            domain: genesis.domain,
+            snapshot_height,
+            successor: successor.into(),
+        })
+    }
+
+    pub fn read(path: &Path) -> Result<Self> {
+        Ok(postcard::from_bytes(&read_bounded(File::open(path)?)?)?)
+    }
+
+    pub fn write(&self, path: &Path) -> Result<()> {
+        let bytes = postcard::to_allocvec(self)?;
+        ensure!(bytes.len() <= MAX_HEADER, "snapshot witness exceeds limit");
+        let mut temporary = NamedTempFile::new_in(output_directory(path))?;
+        temporary.write_all(&bytes)?;
+        temporary.as_file_mut().sync_all()?;
+        temporary.persist_noclobber(path)?;
+        File::open(output_directory(path))?.sync_all()?;
+        Ok(())
+    }
+}
+
+impl From<Decision> for CertifiedValue {
+    fn from(decision: Decision) -> Self {
+        Self {
+            value: decision.value,
+            certificate: decision.certificate,
+        }
+    }
+}
+
+impl Header {
+    fn report(&self, genesis: &Genesis, digest: [u8; 32], floor: u64) -> Value {
+        json!({
+            "schema_version": 1,
+            "kind": "certified_state_snapshot",
+            "chain_id": genesis.chain_id,
+            "genesis_domain": hex::encode(self.domain),
+            "height": self.height,
+            "block_hash": hex::encode(self.block_id),
+            "app_hash": hex::encode(self.app_hash),
+            "earliest_height": floor,
+            "sha256": hex::encode(digest),
+        })
+    }
+
+    fn authenticate(&self, genesis: &Genesis, trust: &Trust) -> Result<()> {
+        ensure!(
+            self.domain == genesis.domain
+                && self.height > 0
+                && self.height == trust.height
+                && self.block_id == trust.block_hash
+                && self.app_hash == trust.app_hash,
+            "snapshot does not match the trusted chain checkpoint"
+        );
+        Ok(())
+    }
+}
+
+pub async fn export(
+    settings: &Settings,
+    app_home: &Path,
+    witness: Option<&Path>,
+    witness_settings: Option<&Settings>,
+    app_bin: &Path,
+    output: &Path,
+) -> Result<Value> {
+    let genesis = Genesis::read(&settings.genesis_path)?;
+    let source = Store::open_existing(&settings.data_dir)
+        .context("stop the snapshot source before export")?;
+    let state = source
+        .state()?
+        .context("snapshot source is uninitialized")?;
+    let witness = match (witness, witness_settings) {
+        (Some(path), None) => Witness::read(path)?,
+        (None, Some(settings)) => Witness::from_store(settings, state.height)?,
+        _ => anyhow::bail!("select exactly one snapshot witness source"),
+    };
+    ensure!(
+        state.domain == genesis.domain
+            && witness.domain == state.domain
+            && witness.snapshot_height == state.height,
+        "snapshot witness is for a different genesis or height"
+    );
+    let header = Header {
+        domain: state.domain,
+        height: state.height,
+        block_id: state.hash.context("snapshot requires a committed block")?,
+        app_hash: state.app_hash.as_slice().try_into()?,
+        successor: witness.successor,
+    };
+
+    let stage = TempDir::new_in(output_directory(output))?;
+    let stores = Staged::new(stage.path(), stage.path())?;
+    source.copy_snapshot(stores.chain.path())?;
+    fs::copy(
+        app_home.join("xian/lmdb").join(LMDB),
+        stores.application.path().join(LMDB),
+    )
+    .context("copying the stopped application LMDB")?;
+    let floor = stores.verify(&genesis, &header, app_bin).await?;
+
+    let mut temporary = NamedTempFile::new_in(output_directory(output))?;
+    let digest = write_archive(BufWriter::new(temporary.as_file_mut()), &header, &stores)?;
+    temporary.as_file_mut().sync_all()?;
+    temporary.persist_noclobber(output)?;
+    File::open(output_directory(output))?.sync_all()?;
+    Ok(header.report(&genesis, digest, floor))
+}
+
+pub async fn restore(
+    settings: &Settings,
+    app_home: &Path,
+    app_bin: &Path,
+    archive: &Path,
+    trust: Trust,
+) -> Result<Value> {
+    ensure!(
+        !settings.has_validator(),
+        "snapshot restore requires a replica configuration"
+    );
+    ensure!(
+        app_home.is_dir(),
+        "prepare the replica application home before restoring"
+    );
+    let genesis = Genesis::read(&settings.genesis_path)?;
+    settings.keys(genesis.validators.suite())?;
+    ensure!(
+        !settings.data_dir.join("consensus.wal").exists(),
+        "restore requires a fresh replica"
+    );
+    let lmdb = app_home.join("xian/lmdb");
+    fs::create_dir_all(&lmdb)?;
+    fs::create_dir_all(&settings.data_dir)?;
+    let stores = Staged::new(&settings.data_dir, &lmdb)?;
+    let header = read_archive(archive, &stores, trust.sha256)?;
+    header.authenticate(&genesis, &trust)?;
+    let floor = stores.verify(&genesis, &header, app_bin).await?;
+    let proof = stores.chain.path().join(RECOVERY_PROOF);
+    let mut file = File::create_new(&proof)?;
+    file.write_all(&postcard::to_allocvec(&header)?)?;
+    file.sync_all()?;
+    let files = [
+        (stores.application.path().join(LMDB), lmdb.join(LMDB)),
+        (stores.chain.path().join(DB), settings.data_dir.join(DB)),
+        (proof, settings.data_dir.join(RECOVERY_PROOF)),
+    ];
+    // Check both destinations before publishing either. A crash between the two
+    // links can be retried with the same archive, without overwriting local state.
+    for (staged, target) in &files {
+        verify_destination(staged, target)?;
+    }
+    for (staged, target) in &files {
+        install(staged, target)?;
+    }
+    for directory in [
+        app_home.join("xian"),
+        app_home.to_owned(),
+        output_directory(&settings.data_dir).to_owned(),
+    ] {
+        File::open(directory)?.sync_all()?;
+    }
+    Ok(header.report(&genesis, trust.sha256, floor))
+}
+
+pub async fn verify_signer_checkpoint(
+    data_dir: &Path,
+    genesis: &Genesis,
+    store: &Store,
+    state: &ChainState,
+) -> Result<bool> {
+    let proof = match File::open(data_dir.join(RECOVERY_PROOF)) {
+        Ok(proof) => proof,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    let bytes = read_bounded(proof)?;
+    let header = postcard::from_bytes(&bytes)?;
+    verify_chain(genesis, &header, store, state).await?;
+    Ok(true)
+}
+
+fn read_bounded(file: File) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    file.take(MAX_HEADER as u64 + 1).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= MAX_HEADER, "snapshot proof exceeds limit");
+    Ok(bytes)
+}
+
+struct Staged {
+    chain: TempDir,
+    application: TempDir,
+}
+
+impl Staged {
+    fn new(chain_dir: &Path, app_dir: &Path) -> Result<Self> {
+        Ok(Self {
+            chain: TempDir::new_in(chain_dir)?,
+            application: TempDir::new_in(app_dir)?,
+        })
+    }
+
+    async fn verify(&self, genesis: &Genesis, header: &Header, app_bin: &Path) -> Result<u64> {
+        let store = Store::open_existing(self.chain.path())?;
+        store.validate_snapshot()?;
+        let state = store.state()?.context("snapshot has no chain state")?;
+        verify_chain(genesis, header, &store, &state).await?;
+
+        let point = inspect_app(app_bin, self.application.path())?;
+        ensure!(
+            point.height == state.height
+                && point.time_nanos == state.time_nanos
+                && hex::decode(point.app_hash)? == header.app_hash
+                && hex::decode(point.block_id)? == header.block_id,
+            "snapshot application database disagrees with the certified checkpoint"
+        );
+        store.history_floor()
+    }
+}
+
+async fn verify_chain(
+    genesis: &Genesis,
+    header: &Header,
+    store: &Store,
+    state: &ChainState,
+) -> Result<()> {
+    ensure!(
+        state.domain == genesis.domain
+            && state.domain == header.domain
+            && state.height == header.height
+            && state.hash == Some(header.block_id)
+            && state.app_hash == header.app_hash,
+        "snapshot chain database disagrees with its checkpoint"
+    );
+    let decision = store
+        .block(state.height)?
+        .context("snapshot is missing its head block")?;
+    verify_proof(state, decision, &header.successor).await
+}
+
+async fn verify_proof(
+    state: &ChainState,
+    head: Decision,
+    successor: &CertifiedValue,
+) -> Result<()> {
+    let last = state
+        .last_validators
+        .as_ref()
+        .context("missing head validator set")?;
+    let head_id = BlockId::from_block_bytes(&head.value);
+    let head_value = BlockValue::decode(&head.value)?;
+    ensure!(
+        state.hash == Some(head_id.0)
+            && head_id.0 == head.hash
+            && head.height == state.height
+            && head_value.height == state.height
+            && head.time_nanos == state.time_nanos
+            && head_value.time_nanos == state.time_nanos
+            && head.app_hash == state.app_hash
+            && &head.validators == last
+            && head.upcoming_validators == state.next_validators
+            && head.certificate == state.certificate,
+        "inconsistent snapshot head or validator context"
+    );
+    let verifier = XianVerifier::new(state.domain);
+    let head_certificate: ExtendedCertificate = XianCodec.decode(head.certificate)?;
+    let next_value = BlockValue::decode(&successor.value)?;
+    let next_certificate: ExtendedCertificate = XianCodec.decode(successor.certificate.clone())?;
+    let previous: CommitCertificate<XianContext> = XianCodec.decode(
+        next_value
+            .previous_commit
+            .context("certified successor has no parent commit")?
+            .into(),
+    )?;
+    let next_height = state
+        .height
+        .checked_add(1)
+        .context("invalid snapshot height")?;
+    ensure!(
+        head_certificate.height.0 == state.height
+            && head_certificate.value_id == head_id
+            && previous.height.0 == state.height
+            && previous.value_id == head_id
+            && next_value.height == next_height
+            && next_certificate.height.0 == next_height
+            && next_certificate.value_id == BlockId::from_block_bytes(&successor.value)
+            && next_value.time_nanos > state.time_nanos
+            && next_value.previous_app_hash == state.app_hash,
+        "successor certificate does not bind the snapshot application root and block"
+    );
+    verifier
+        .verify_certificate(&head_certificate.trim_vote_extensions(), last)
+        .await?;
+    verifier.verify_certificate(&previous, last).await?;
+    verifier
+        .verify_certificate(
+            &next_certificate.trim_vote_extensions(),
+            &state.current_validators,
+        )
+        .await?;
+    Ok(())
+}
+
+fn inspect_app(binary: &Path, directory: &Path) -> Result<ApplicationPoint> {
+    let report = Command::new(binary)
+        .arg("--inspect-malachite-lmdb")
+        .arg(directory)
+        .output()
+        .context("launching Xian application snapshot inspector")?;
+    ensure!(
+        report.status.success(),
+        "Xian rejected snapshot LMDB: {}",
+        String::from_utf8_lossy(&report.stderr)
+    );
+    Ok(serde_json::from_slice(&report.stdout)?)
+}
+
+fn write_archive(output: impl Write, header: &Header, stores: &Staged) -> Result<[u8; 32]> {
+    let mut output = DigestWriter::new(output);
+    output.write_all(MAGIC)?;
+    let header = postcard::to_allocvec(header)?;
+    ensure!(header.len() <= MAX_HEADER, "snapshot header exceeds limit");
+    output.write_all(&u64::try_from(header.len())?.to_be_bytes())?;
+    output.write_all(&header)?;
+    for path in [
+        stores.chain.path().join(DB),
+        stores.application.path().join(LMDB),
+    ] {
+        let mut file = File::open(path)?;
+        let size = file.metadata()?.len();
+        output.write_all(&size.to_be_bytes())?;
+        ensure!(
+            io::copy(&mut file, &mut output)? == size,
+            "staged snapshot file changed"
+        );
+    }
+    output.flush()?;
+    Ok(output.finish())
+}
+
+fn read_archive(archive: &Path, stores: &Staged, expected_digest: [u8; 32]) -> Result<Header> {
+    let file = File::open(archive)?;
+    let meta = file.metadata()?;
+    ensure!(meta.is_file(), "snapshot must be a regular file");
+    let mut reader = DigestReader {
+        inner: BufReader::new(file),
+        digest: Sha256::new(),
+    };
+    let mut magic = [0; 8];
+    reader.read_exact(&mut magic)?;
+    ensure!(&magic == MAGIC, "unrecognized snapshot format");
+    let size = read_size(&mut reader)?;
+    ensure!(size <= MAX_HEADER as u64, "snapshot header exceeds limit");
+    let mut header = vec![0; usize::try_from(size)?];
+    reader.read_exact(&mut header)?;
+    for path in [
+        stores.chain.path().join(DB),
+        stores.application.path().join(LMDB),
+    ] {
+        let size = read_size(&mut reader)?;
+        ensure!(
+            size > 0 && size <= meta.len(),
+            "invalid snapshot file length"
+        );
+        let mut file = File::create_new(path)?;
+        ensure!(
+            io::copy(&mut reader.by_ref().take(size), &mut file)? == size,
+            "truncated snapshot file"
+        );
+        file.sync_all()?;
+    }
+    ensure!(reader.read(&mut [0])? == 0, "snapshot has trailing bytes");
+    let actual_digest: [u8; 32] = reader.digest.finalize().into();
+    ensure!(
+        actual_digest == expected_digest,
+        "snapshot SHA-256 disagrees with the trusted digest"
+    );
+    Ok(postcard::from_bytes(&header)?)
+}
+
+fn read_size(reader: &mut impl Read) -> Result<u64> {
+    let mut bytes = [0; 8];
+    reader.read_exact(&mut bytes)?;
+    Ok(u64::from_be_bytes(bytes))
+}
+
+struct DigestReader<R> {
+    inner: R,
+    digest: Sha256,
+}
+
+impl<R: Read> Read for DigestReader<R> {
+    fn read(&mut self, data: &mut [u8]) -> io::Result<usize> {
+        let size = self.inner.read(data)?;
+        self.digest.update(&data[..size]);
+        Ok(size)
+    }
+}
+
+fn verify_destination(staged: &Path, target: &Path) -> Result<()> {
+    let metadata = match fs::symlink_metadata(target) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    ensure!(
+        metadata.is_file(),
+        "snapshot target is not a regular file: {}",
+        target.display()
+    );
+    let fingerprint = |path| -> Result<_> {
+        let mut reader = DigestReader {
+            inner: File::open(path)?,
+            digest: Sha256::new(),
+        };
+        let size = io::copy(&mut reader, &mut io::sink())?;
+        Ok((size, reader.digest.finalize()))
+    };
+    ensure!(
+        fingerprint(staged)? == fingerprint(target)?,
+        "refusing to overwrite snapshot target {}",
+        target.display()
+    );
+    Ok(())
+}
+
+fn install(staged: &Path, target: &Path) -> Result<()> {
+    match fs::hard_link(staged, target) {
+        Ok(()) => (),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            verify_destination(staged, target)?
+        }
+        Err(error) => return Err(error.into()),
+    }
+    File::open(output_directory(target))?.sync_all()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(directory: &TempDir) -> (Staged, Header) {
+        let stores = Staged::new(directory.path(), directory.path()).unwrap();
+        fs::write(stores.chain.path().join(DB), b"certified chain").unwrap();
+        fs::write(stores.application.path().join(LMDB), b"application state").unwrap();
+        let header = Header {
+            domain: [1; 32],
+            height: 7,
+            block_id: [2; 32],
+            app_hash: [3; 32],
+            successor: CertifiedValue {
+                value: Bytes::from_static(b"successor"),
+                certificate: Bytes::from_static(b"certificate"),
+            },
+        };
+        (stores, header)
+    }
+
+    #[test]
+    fn archive_rejects_modified_payload_and_trailing_data() {
+        let root = TempDir::new().unwrap();
+        let archive = root.path().join("archive");
+        let (source, header) = fixture(&root);
+        let mut bytes = Vec::new();
+        let digest = write_archive(&mut bytes, &header, &source).unwrap();
+        let target = Staged::new(root.path(), root.path()).unwrap();
+        fs::write(&archive, &bytes).unwrap();
+        assert_eq!(
+            read_archive(&archive, &target, digest).unwrap().app_hash,
+            header.app_hash
+        );
+        assert_eq!(
+            fs::read(target.application.path().join(LMDB)).unwrap(),
+            b"application state"
+        );
+
+        let final_byte = bytes.last_mut().unwrap();
+        *final_byte ^= 1;
+        fs::write(&archive, &bytes).unwrap();
+        let target = Staged::new(root.path(), root.path()).unwrap();
+        assert!(
+            read_archive(&archive, &target, digest)
+                .unwrap_err()
+                .to_string()
+                .contains("SHA-256")
+        );
+
+        bytes.push(0);
+        fs::write(&archive, &bytes).unwrap();
+        let target = Staged::new(root.path(), root.path()).unwrap();
+        assert!(
+            read_archive(&archive, &target, digest)
+                .unwrap_err()
+                .to_string()
+                .contains("trailing")
+        );
+    }
+
+    #[test]
+    fn installer_can_resume_without_replacing_existing_data() {
+        let root = TempDir::new().unwrap();
+        let source = root.path().join("source");
+        let target = root.path().join("target");
+        fs::write(&source, b"certified state").unwrap();
+        install(&source, &target).unwrap();
+        install(&source, &target).unwrap();
+        let alternate = root.path().join("other-archive");
+        fs::write(&alternate, b"other state").unwrap();
+        assert!(
+            install(&alternate, &target)
+                .unwrap_err()
+                .to_string()
+                .contains("refusing")
+        );
+        assert_eq!(fs::read(&target).unwrap(), b"certified state");
+    }
+}

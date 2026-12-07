@@ -569,7 +569,9 @@ mod tests {
         store.init(&state).unwrap();
         let signer = Address([1; 20]);
         let wal = source.path().join("consensus.wal");
-        store.bind_identity(b"old-peer", Some(signer), &wal).unwrap();
+        store
+            .bind_identity(b"old-peer", Some(signer), &wal)
+            .unwrap();
         assert!(store.require_replica_identity(b"old-peer").is_err());
         store.mark_started().unwrap();
         store.save_synced(5, BlockId([41; 32]), b"scratch").unwrap();

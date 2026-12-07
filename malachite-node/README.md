@@ -84,6 +84,13 @@ the journal lives at `<validator_key>.signing.redb`. One native process can
 hold a local journal at a time. If signing history is lost, retire the former
 validator key and enroll a fresh key through governance.
 
+A validator can use `remote_signer` in its node configuration with a private
+Unix socket and the approved public consensus key in hex. The signing host
+keeps the only authoritative validator key and journal. It accepts one node
+session at a time. The operator [recovery runbook](https://github.com/xian-technology/xian-docs-web/blob/xian-malachite/node/recovery-plans.md#malachite-validator-signing-and-recovery)
+covers enrollment, authenticated forwarding, host handoff and certified
+recovery after losing the node store.
+
 Export committed history with `checkpoint-export` while the source native
 node is stopped. Obtain the archive SHA-256, height, block hash and
 application hash through an independent trusted channel. Run
@@ -103,22 +110,23 @@ Transaction relay sends pending transactions to configured TCP peers,
 deduplicates received bytes, and rechecks the bounded queue against
 committed state.
 
-## Snapshot and retention responsibilities
+## Certified snapshots and retention
 
 Malachite ValueSync fetches decided values and certificates. Xian supplies
-the retained history and owns application snapshots, their verification, and
-the storage retention policy. The native node serves the chain from height
-one. Replay requires an archival source until a verified snapshot path is
-available.
+the retained history and verifies state snapshots. `snapshot-export` packages
+the stopped stores and a signed successor obtained with `snapshot-witness`.
+`snapshot-restore` requires independently trusted archive and checkpoint
+commitments. It recomputes the LMDB root, verifies both the head and successor
+certificates, and installs the public stores into a fresh verifier-only home.
+The successor commits the restored application root. The archive digest also
+authenticates historical validator context and receipts.
 
-A future fast restore can reuse Xian's state-root recomputation. To accept an
-image, bind the recomputed root at height H to the certified successor at H+1
-and authenticate the validator sets used to verify that certificate. Restore
-the matching Rust and LMDB checkpoints, the certificate, the current and
-next validator sets, and evidence history required by the committed policy.
-Only then can a replica advertise a higher history floor. Any pruning policy
-must also preserve an archival source and disclose the new earliest height to
-receipt and event consumers.
+Nodes keep full history by default. A stopped replica's `prune-history`
+command verifies its published application checkpoint and rooted evidence
+window. It retains historical validator and time metadata for proof
+verification, deletes eligible block and receipt records together, and
+advances the floor advertised by ValueSync and the RPC. Keep an archival
+source for the removed receipts and replay history.
 
 ## Committed block and transaction feeds
 

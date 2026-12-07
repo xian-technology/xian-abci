@@ -9,6 +9,7 @@ mod mempool;
 mod recovery;
 mod rpc;
 mod signing_fence;
+mod snapshot;
 mod store;
 
 use anyhow::{Context, Result};
@@ -34,6 +35,17 @@ enum Command {
         #[arg(long, value_parser = config::parse_suite)]
         suite: Option<consensus::SignatureSuite>,
     },
+    /// Stage a new validator key and report its public identity for genesis.
+    SignerKeygen {
+        #[arg(long)]
+        home: PathBuf,
+        #[arg(long, value_parser = config::parse_suite)]
+        suite: consensus::SignatureSuite,
+    },
+    /// Bind the staged key and signing journal to the agreed genesis and peer.
+    SignerInit(consensus::SignerHome),
+    /// Serve one validator over a private Unix socket.
+    SignerServe(consensus::SignerHome),
     /// Validate genesis and node identities without starting services.
     CheckConfig,
     /// Export committed public chain history from a stopped node.
@@ -54,6 +66,51 @@ enum Command {
         #[arg(long, value_parser = decode_hash)]
         sha256: [u8; 32],
     },
+    /// Bundle stopped stores and the certified successor from an archival replica.
+    SnapshotExport {
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long)]
+        app_home: PathBuf,
+        #[arg(long, required_unless_present = "witness", conflicts_with = "witness")]
+        witness_config: Option<PathBuf>,
+        #[arg(long)]
+        witness: Option<PathBuf>,
+        #[arg(long, default_value = "xian-abci")]
+        app_bin: PathBuf,
+    },
+    /// Export the signed successor for a snapshot on a different host.
+    SnapshotWitness {
+        #[arg(long)]
+        snapshot_height: u64,
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Verify and install a certified state snapshot into a stopped fresh replica.
+    SnapshotRestore {
+        #[arg(long)]
+        archive: PathBuf,
+        #[arg(long)]
+        app_home: PathBuf,
+        #[arg(long, default_value = "xian-abci")]
+        app_bin: PathBuf,
+        #[arg(long)]
+        height: u64,
+        #[arg(long, value_parser = decode_hash)]
+        block_hash: [u8; 32],
+        #[arg(long, value_parser = decode_hash)]
+        app_hash: [u8; 32],
+        #[arg(long, value_parser = decode_hash)]
+        sha256: [u8; 32],
+    },
+    /// Remove expired receipt history from a stopped, non-signing replica.
+    PruneHistory {
+        #[arg(long)]
+        retain_from: u64,
+        /// Confirm a separate archival source retains the history being removed.
+        #[arg(long)]
+        archive_confirmed: bool,
+    },
 }
 
 fn decode_hash(value: &str) -> Result<[u8; 32], hex::FromHexError> {
@@ -68,9 +125,21 @@ async fn main() -> Result<()> {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
     let args = Args::parse();
-    if let Some(Command::Keygen { output, suite }) = args.command {
-        println!("{}", config::generate_seed(&output, suite)?);
-        return Ok(());
+    match &args.command {
+        Some(Command::Keygen { output, suite }) => {
+            println!("{}", config::generate_seed(output, *suite)?);
+            return Ok(());
+        }
+        Some(Command::SignerInit(home)) => {
+            println!("{}", consensus::signer_init(home)?);
+            return Ok(());
+        }
+        Some(Command::SignerKeygen { home, suite }) => {
+            println!("{}", consensus::signer_keygen(home, *suite)?);
+            return Ok(());
+        }
+        Some(Command::SignerServe(home)) => return consensus::signer_serve(home).await,
+        _ => {}
     }
     let settings = config::Settings::read(&args.config.context("--config is required")?)?;
     match args.command {
@@ -111,6 +180,74 @@ async fn main() -> Result<()> {
             println!("{}", recovery::restore(&settings, &archive, trust).await?);
             Ok(())
         }
-        Some(Command::Keygen { .. }) => unreachable!(),
+        Some(Command::SnapshotExport {
+            output,
+            app_home,
+            witness_config,
+            witness,
+            app_bin,
+        }) => {
+            let witness_config = witness_config
+                .as_deref()
+                .map(config::Settings::read)
+                .transpose()?;
+            println!(
+                "{}",
+                snapshot::export(
+                    &settings,
+                    &app_home,
+                    witness.as_deref(),
+                    witness_config.as_ref(),
+                    &app_bin,
+                    &output
+                )
+                .await?
+            );
+            Ok(())
+        }
+        Some(Command::SnapshotWitness {
+            snapshot_height,
+            output,
+        }) => snapshot::Witness::from_store(&settings, snapshot_height)?.write(&output),
+        Some(Command::SnapshotRestore {
+            archive,
+            app_home,
+            app_bin,
+            height,
+            block_hash,
+            app_hash,
+            sha256,
+        }) => {
+            let trust = recovery::Trust {
+                height,
+                block_hash,
+                app_hash,
+                sha256,
+            };
+            println!(
+                "{}",
+                snapshot::restore(&settings, &app_home, &app_bin, &archive, trust).await?
+            );
+            Ok(())
+        }
+        Some(Command::PruneHistory {
+            retain_from,
+            archive_confirmed,
+        }) => {
+            anyhow::ensure!(
+                archive_confirmed,
+                "verify the separate archive before pruning and pass --archive-confirmed"
+            );
+            println!("{}", store::prune_history(&settings, retain_from).await?);
+            Ok(())
+        }
+        Some(
+            Command::Keygen { .. }
+            | Command::SignerKeygen { .. }
+            | Command::SignerInit(_)
+            | Command::SignerServe(_),
+        ) => {
+            unreachable!()
+        }
     }
 }

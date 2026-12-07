@@ -145,6 +145,15 @@ pub async fn run(settings: Settings) -> Result<()> {
             .context("remote signer requires its public key")?;
         let start = if started {
             SignerStart::WalRestart
+        } else if crate::snapshot::verify_signer_checkpoint(
+            &settings.data_dir,
+            &genesis,
+            &store,
+            &state,
+        )
+        .await?
+        {
+            SignerStart::CertifiedCheckpoint
         } else {
             SignerStart::First
         };

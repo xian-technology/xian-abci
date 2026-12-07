@@ -63,6 +63,10 @@ pub fn export(settings: &Settings, output: &Path) -> Result<Value> {
     let store = Store::open_existing(&settings.data_dir)
         .context("checkpoint export requires a stopped native node")?;
     ensure!(
+        store.history_floor()? == 1,
+        "checkpoint replay export requires complete history"
+    );
+    ensure!(
         store.pending()?.is_none(),
         "complete the pending application decision before exporting"
     );
@@ -84,10 +88,7 @@ pub fn export(settings: &Settings, output: &Path) -> Result<Value> {
 }
 
 fn write_history(output: impl Write, store: &Store, checkpoint: &Checkpoint) -> Result<[u8; 32]> {
-    let mut output = DigestWriter {
-        inner: output,
-        digest: Sha256::new(),
-    };
+    let mut output = DigestWriter::new(output);
     output.write_all(MAGIC)?;
     write_frame(&mut output, checkpoint, MAX_HEADER)?;
     for height in 1..=checkpoint.height {
@@ -97,12 +98,25 @@ fn write_history(output: impl Write, store: &Store, checkpoint: &Checkpoint) -> 
         write_frame(&mut output, &decision, MAX_RECORD)?;
     }
     output.flush()?;
-    Ok(output.digest.finalize().into())
+    Ok(output.finish())
 }
 
-struct DigestWriter<W> {
+pub(crate) struct DigestWriter<W> {
     inner: W,
     digest: Sha256,
+}
+
+impl<W> DigestWriter<W> {
+    pub(crate) fn new(inner: W) -> Self {
+        Self {
+            inner,
+            digest: Sha256::new(),
+        }
+    }
+
+    pub(crate) fn finish(self) -> [u8; 32] {
+        self.digest.finalize().into()
+    }
 }
 
 impl<W: Write> Write for DigestWriter<W> {
@@ -119,7 +133,7 @@ impl<W: Write> Write for DigestWriter<W> {
 
 pub async fn restore(settings: &Settings, archive: &Path, trust: Trust) -> Result<Value> {
     ensure!(
-        settings.validator_key.is_none(),
+        !settings.has_validator(),
         "checkpoint restore requires a replica configuration without a validator key"
     );
     let genesis = Genesis::read(&settings.genesis_path)?;
