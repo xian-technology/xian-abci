@@ -15,12 +15,13 @@ use crate::chain::format_time;
 use crate::config::{Genesis, MAX_TX_BYTES};
 use crate::consensus::{Address, BlockValue, MAX_BLOCK_TXS, Validator, ValidatorSet};
 use crate::mempool::{Insert, Pool};
-use crate::rpc::{Block, BlockHeader, ExecutionResult, NodeStatus, RpcBackend, RpcError, Tx};
+use crate::rpc::{
+    Block, BlockHeader, ExecutionResult, NodeStatus, RpcBackend, RpcError, SubmissionPermit, Tx,
+};
 use crate::store::{Decision, Store, tx_hash};
 
 pub const MAX_PENDING_BYTES: usize = 64 * 1024 * 1024;
 const MAX_PENDING_AGE: Duration = Duration::from_secs(300);
-const MAX_PENDING_ADMISSIONS: usize = 16;
 const MAX_PENDING_READS: usize = 64;
 const RECHECKS_PER_BLOCK: usize = 16;
 
@@ -37,7 +38,6 @@ struct Inner {
     moniker: String,
     network: mpsc::Sender<NetworkRequest>,
     outbound: broadcast::Sender<Bytes>,
-    admission_slots: Arc<Semaphore>,
     read_slots: Arc<Semaphore>,
     catching_up: AtomicBool,
 }
@@ -62,7 +62,6 @@ impl Backend {
             network,
             outbound,
             pool: RwLock::new(Pool::new(MAX_BLOCK_TXS, MAX_PENDING_BYTES, MAX_PENDING_AGE)),
-            admission_slots: Arc::new(Semaphore::new(MAX_PENDING_ADMISSIONS)),
             read_slots: Arc::new(Semaphore::new(MAX_PENDING_READS)),
             catching_up: AtomicBool::new(true),
         }))
@@ -122,32 +121,19 @@ impl Backend {
         Ok(())
     }
 
-    pub async fn admit(&self, raw: Bytes) -> Result<ExecutionResult, RpcError> {
-        let permit = request_slot(&self.0.admission_slots)?;
-        let this = self.clone();
-        // Keep ownership of the socket until its full response has been read,
-        // even if the client disconnects while CheckTx is running.
-        tokio::spawn(async move {
-            let _permit = permit;
-            this.check_and_enqueue(raw).await
-        })
-        .await
-        .map_err(internal)?
-        .map_err(internal)
-    }
-
     pub async fn admit_peer(&self, raw: Bytes) {
-        let Ok(permit) = self.0.admission_slots.clone().acquire_owned().await else {
-            return;
-        };
-        let this = self.clone();
-        let _ = tokio::spawn(async move {
-            let _permit = permit;
-            if let Err(error) = this.check_and_enqueue(raw).await {
-                tracing::warn!(%error, "relay transaction admission failed");
+        {
+            let mut pool = self.0.pool.write().expect("mempool lock");
+            pool.expire(Instant::now());
+            if pool.contains(&raw) {
+                return;
             }
-        })
-        .await;
+        }
+        // The relay's inbound frame permit bounds outstanding work. The
+        // later check under the application lock covers concurrent inserts.
+        if let Err(error) = self.check_and_enqueue(raw).await {
+            tracing::warn!(%error, "relay transaction admission failed");
+        }
     }
 
     async fn check_and_enqueue(&self, raw: Bytes) -> Result<ExecutionResult> {
@@ -350,8 +336,21 @@ impl RpcBackend for Backend {
         }))
     }
 
-    async fn submit(&self, tx: Vec<u8>) -> Result<ExecutionResult, RpcError> {
-        self.admit(Bytes::from(tx)).await
+    async fn submit(
+        &self,
+        tx: Vec<u8>,
+        permit: SubmissionPermit,
+    ) -> Result<ExecutionResult, RpcError> {
+        let this = self.clone();
+        // Keep the queue slot and finish the ABCI exchange if the client
+        // disconnects. Dropping the exchange could leave an unread reply.
+        tokio::spawn(async move {
+            let _permit = permit;
+            this.check_and_enqueue(Bytes::from(tx)).await
+        })
+        .await
+        .map_err(internal)?
+        .map_err(internal)
     }
 
     async fn block(&self, height: Option<u64>) -> Result<Option<Block>, RpcError> {

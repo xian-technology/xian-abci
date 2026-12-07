@@ -40,7 +40,11 @@ impl RpcBackend for TestChain {
         }))
     }
 
-    async fn submit(&self, tx: Vec<u8>) -> Result<ExecutionResult, RpcError> {
+    async fn submit(
+        &self,
+        tx: Vec<u8>,
+        _permit: SubmissionPermit,
+    ) -> Result<ExecutionResult, RpcError> {
         if let Some(submissions) = &self.submissions {
             submissions.send(tx.clone()).unwrap();
         }
@@ -335,6 +339,8 @@ async fn async_broadcast_returns_before_admission_and_respects_backpressure() {
             release_admission: Some(Arc::clone(&release)),
         }),
         admission: Arc::new(Semaphore::new(1)),
+        admission_waiters: Arc::new(Semaphore::new(1)),
+        admission_bytes: Arc::new(Semaphore::new(MAX_PENDING_SUBMISSION_BYTES)),
     };
     let params = json!({"tx": BASE64.encode("next")});
     let params = params.as_object().unwrap();
@@ -350,7 +356,7 @@ async fn async_broadcast_returns_before_admission_and_respects_backpressure() {
     assert_eq!(pending.recv().await.unwrap(), b"next");
 
     let error = rpc
-        .dispatch("broadcast_tx_sync", params, Encoding::Json)
+        .dispatch("broadcast_tx_async", params, Encoding::Json)
         .await
         .unwrap_err();
     assert_eq!(error.status, StatusCode::SERVICE_UNAVAILABLE);
@@ -414,4 +420,180 @@ async fn mempool_count_reports_pending_transactions_without_payloads() {
     let response = call(request).await;
     assert_eq!(response["result"]["n_txs"], "17", "{response}");
     assert!(response["result"].get("txs").is_none(), "{response}");
+}
+
+#[tokio::test]
+async fn sync_submissions_wait_in_the_bounded_rpc_queue_during_a_block() {
+    use crate::abci::{Application, wire};
+    use crate::backend::Backend;
+    use crate::config::Genesis;
+    use crate::consensus::{Address, PrivateKey, Validator, ValidatorSet};
+    use crate::store::Store;
+    use prost::Message;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::UnixListener;
+    use tokio::sync::{broadcast, mpsc};
+    use tokio::task::JoinSet;
+
+    const SUBMISSIONS: u8 = 72;
+    let home = tempfile::tempdir().unwrap();
+    let socket = home.path().join("abci.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        for _ in 0..SUBMISSIONS {
+            let length = stream.read_u8().await.unwrap();
+            let mut payload = vec![0; usize::from(length)];
+            stream.read_exact(&mut payload).await.unwrap();
+            assert!(matches!(
+                wire::Request::decode(payload.as_slice()).unwrap().value,
+                Some(wire::request::Value::CheckTx(_))
+            ));
+            let response = wire::Response {
+                value: Some(wire::response::Value::CheckTx(
+                    wire::ResponseCheckTx::default(),
+                )),
+            };
+            stream
+                .write_all(&response.encode_length_delimited_to_vec())
+                .await
+                .unwrap();
+        }
+    });
+    let application = Application::connect(&socket).await.unwrap();
+    let public = PrivateKey::from([5; 32]).public_key();
+    let genesis = Genesis {
+        document: json!({"chain_id": "test"}),
+        chain_id: "test".into(),
+        time_nanos: 1,
+        domain: [0; 32],
+        expected_app_hash: None,
+        validators: ValidatorSet::new(vec![Validator::new(public, 1)]).unwrap(),
+        block_bytes: 4096,
+    };
+    let (network, _requests) = mpsc::channel(1);
+    let (outbound, _relay) = broadcast::channel(1);
+    let backend = Arc::new(Backend::new(
+        application,
+        Store::open(home.path()).unwrap(),
+        genesis,
+        (
+            Address::from_public_key(&public),
+            "peer".into(),
+            "test".into(),
+        ),
+        network,
+        outbound,
+    ));
+    let block = backend.app().lock().await;
+    let service = router(backend.clone());
+    let mut pending = JoinSet::new();
+    for index in 0..SUBMISSIONS {
+        let service = service.clone();
+        let request = json_request(json!({
+            "jsonrpc": "2.0", "id": index, "method": "broadcast_tx_sync",
+            "params": {"tx": BASE64.encode([index])}
+        }));
+        pending.spawn(async move { service.oneshot(request).await.unwrap() });
+    }
+    assert!(
+        timeout(Duration::from_millis(100), pending.join_next())
+            .await
+            .is_err(),
+        "a submission was rejected instead of waiting for the application"
+    );
+    drop(block);
+    for _ in 0..SUBMISSIONS {
+        let reply = timeout(Duration::from_secs(2), pending.join_next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply.status(), StatusCode::OK);
+        let payload = to_bytes(reply.into_body(), 8192).await.unwrap();
+        let json: Value = serde_json::from_slice(&payload).unwrap();
+        assert_eq!(json["result"]["code"], 0, "{json}");
+    }
+    server.await.unwrap();
+
+    let _block = backend.app().lock().await;
+    timeout(
+        Duration::from_secs(1),
+        backend.admit_peer(bytes::Bytes::from_static(&[0])),
+    )
+    .await
+    .expect("an already admitted peer transaction waited for the application");
+}
+
+#[tokio::test]
+async fn submission_byte_budget_preserves_capacity_for_smaller_transactions() {
+    let rpc = Rpc {
+        backend: Arc::new(TestChain::default()),
+        admission: Arc::new(Semaphore::new(1)),
+        admission_waiters: Arc::new(Semaphore::new(1)),
+        admission_bytes: Arc::new(Semaphore::new(3)),
+    };
+    let oversized = json!({"tx": BASE64.encode("four")});
+    let error = rpc
+        .dispatch(
+            "broadcast_tx_sync",
+            oversized.as_object().unwrap(),
+            Encoding::Json,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(error.data, "transaction submission byte budget is full");
+    let small = json!({"tx": BASE64.encode("ok")});
+    let reply = rpc
+        .dispatch(
+            "broadcast_tx_sync",
+            small.as_object().unwrap(),
+            Encoding::Json,
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply["code"], 0);
+}
+
+#[tokio::test]
+async fn synchronous_submission_wait_queue_has_a_count_limit() {
+    let rpc = Arc::new(Rpc {
+        backend: Arc::new(TestChain::default()),
+        admission: Arc::new(Semaphore::new(1)),
+        admission_waiters: Arc::new(Semaphore::new(1)),
+        admission_bytes: Arc::new(Semaphore::new(MAX_PENDING_SUBMISSION_BYTES)),
+    });
+    let working = rpc.admission.clone().acquire_owned().await.unwrap();
+    let queue = rpc.clone();
+    let waiter = tokio::spawn(async move {
+        let params = json!({"tx": BASE64.encode("ok")});
+        queue
+            .dispatch(
+                "broadcast_tx_sync",
+                params.as_object().unwrap(),
+                Encoding::Json,
+            )
+            .await
+    });
+    timeout(Duration::from_secs(1), async {
+        while rpc.admission_waiters.available_permits() != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the first submission did not enter the wait queue");
+    let params = json!({"tx": BASE64.encode("full")});
+    let error = rpc
+        .dispatch(
+            "broadcast_tx_sync",
+            params.as_object().unwrap(),
+            Encoding::Json,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(error.data, "transaction submission wait queue is full");
+    drop(working);
+    assert_eq!(waiter.await.unwrap().unwrap()["code"], 0);
 }

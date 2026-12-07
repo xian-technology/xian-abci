@@ -25,6 +25,9 @@ use wire::{hash_hex, header_height};
 
 const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 const MAX_PENDING_SUBMISSIONS: usize = 64;
+const MAX_WAITING_SUBMISSIONS: usize = 64;
+const MAX_PENDING_SUBMISSION_BYTES: usize = 64 * 1024 * 1024;
+const SUBMISSION_WAIT: Duration = Duration::from_secs(2);
 const COMMIT_DEADLINE: Duration = Duration::from_secs(10);
 const COMMIT_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const MAX_BLOCK_METAS: u64 = 20;
@@ -99,8 +102,11 @@ pub trait RpcBackend: Send + Sync + 'static {
         height: i64,
         prove: bool,
     ) -> impl Future<Output = Result<Value, RpcError>> + Send;
-    fn submit(&self, tx: Vec<u8>)
-    -> impl Future<Output = Result<ExecutionResult, RpcError>> + Send;
+    fn submit(
+        &self,
+        tx: Vec<u8>,
+        permit: SubmissionPermit,
+    ) -> impl Future<Output = Result<ExecutionResult, RpcError>> + Send;
     fn block(
         &self,
         height: Option<u64>,
@@ -134,9 +140,16 @@ pub trait RpcBackend: Send + Sync + 'static {
 type RpcReply = (StatusCode, Json<Value>);
 type Params = Map<String, Value>;
 
+pub struct SubmissionPermit {
+    _slot: OwnedSemaphorePermit,
+    _bytes: OwnedSemaphorePermit,
+}
+
 struct Rpc<B> {
     backend: Arc<B>,
     admission: Arc<Semaphore>,
+    admission_waiters: Arc<Semaphore>,
+    admission_bytes: Arc<Semaphore>,
 }
 
 impl<B: RpcBackend> Rpc<B> {
@@ -144,6 +157,8 @@ impl<B: RpcBackend> Rpc<B> {
         Self {
             backend,
             admission: Arc::new(Semaphore::new(MAX_PENDING_SUBMISSIONS)),
+            admission_waiters: Arc::new(Semaphore::new(MAX_WAITING_SUBMISSIONS)),
+            admission_bytes: Arc::new(Semaphore::new(MAX_PENDING_SUBMISSION_BYTES)),
         }
     }
 
@@ -292,16 +307,13 @@ impl<B: RpcBackend> Rpc<B> {
             return Err(RpcError::invalid("empty tx"));
         }
         let hash = hash_bytes(&tx);
-        let permit = Arc::clone(&self.admission)
-            .try_acquire_owned()
-            .map_err(|_| RpcError::unavailable("transaction submission queue is full"))?;
+        let permit = self.submission_permit(tx.len(), mode).await?;
         if mode == BroadcastMode::Async {
             self.submit_background(tx, permit);
             return Ok(json!({"hash": hash_hex(hash)}));
         }
 
-        let check = self.backend.submit(tx).await?;
-        drop(permit);
+        let check = self.backend.submit(tx, permit).await?;
         if mode == BroadcastMode::Commit {
             return self.commit_result(hash, check).await;
         }
@@ -310,11 +322,45 @@ impl<B: RpcBackend> Rpc<B> {
         Ok(response)
     }
 
-    fn submit_background(&self, tx: Vec<u8>, permit: OwnedSemaphorePermit) {
+    async fn submission_permit(
+        &self,
+        len: usize,
+        mode: BroadcastMode,
+    ) -> Result<SubmissionPermit, RpcError> {
+        let len = u32::try_from(len).map_err(|_| RpcError::invalid("transaction is too large"))?;
+        let bytes = Arc::clone(&self.admission_bytes)
+            .try_acquire_many_owned(len)
+            .map_err(|_| RpcError::unavailable("transaction submission byte budget is full"))?;
+        let slot = match Arc::clone(&self.admission).try_acquire_owned() {
+            Ok(slot) => slot,
+            Err(_) if mode == BroadcastMode::Async => {
+                return Err(RpcError::unavailable(
+                    "transaction submission queue is full",
+                ));
+            }
+            Err(_) => self.wait_for_submission_slot().await?,
+        };
+        Ok(SubmissionPermit {
+            _slot: slot,
+            _bytes: bytes,
+        })
+    }
+
+    async fn wait_for_submission_slot(&self) -> Result<OwnedSemaphorePermit, RpcError> {
+        let _waiting = self
+            .admission_waiters
+            .try_acquire()
+            .map_err(|_| RpcError::unavailable("transaction submission wait queue is full"))?;
+        timeout(SUBMISSION_WAIT, Arc::clone(&self.admission).acquire_owned())
+            .await
+            .map_err(|_| RpcError::unavailable("timed out waiting for transaction admission"))?
+            .map_err(|_| RpcError::unavailable("transaction submission queue is closed"))
+    }
+
+    fn submit_background(&self, tx: Vec<u8>, permit: SubmissionPermit) {
         let backend = Arc::clone(&self.backend);
         tokio::spawn(async move {
-            let _permit = permit;
-            if let Err(error) = backend.submit(tx).await {
+            if let Err(error) = backend.submit(tx, permit).await {
                 tracing::debug!(?error, "asynchronous transaction submission failed");
             }
         });

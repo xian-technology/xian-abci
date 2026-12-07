@@ -421,6 +421,7 @@ impl Host {
             commit.process(&mut app, &value, id, votes).await?,
             "application rejected its own prepared proposal"
         );
+        drop(app);
         let part = self
             .signer
             .sign_part(height, round, Round::Nil, self.address, block)?;
