@@ -265,12 +265,13 @@ impl Backend {
     }
 
     fn get_status(&self) -> Result<NodeStatus> {
-        let state = self.0.store.state()?.context("missing initialized chain")?;
+        let (state, floor) = self.0.store.state_and_floor()?;
+        let state = state.context("missing initialized chain")?;
         let earliest = state
             .earliest
             .map(|(nanos, hash, app_hash)| {
                 Ok::<_, anyhow::Error>(BlockHeader {
-                    height: 1,
+                    height: floor,
                     hash,
                     app_hash,
                     time: format_time(nanos)?,

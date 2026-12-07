@@ -4,8 +4,7 @@ use malachitebft_core_types::ValidatorSet as _;
 use super::BlockCommit;
 use crate::abci::wire;
 use crate::config::timestamp;
-use crate::consensus::{DuplicateVoteEvidence, MAX_BLOCK_EVIDENCE};
-use crate::store::Decision;
+use crate::consensus::{DuplicateVoteEvidence, MAX_BLOCK_EVIDENCE, ValidatorSet};
 
 impl BlockCommit<'_> {
     pub(super) async fn verify_evidence(
@@ -15,7 +14,7 @@ impl BlockCommit<'_> {
         ensure!(proofs.len() <= MAX_BLOCK_EVIDENCE, "too much vote evidence");
         let mut budget = self.genesis.evidence_bytes;
         let mut last_key = None;
-        let mut historical: Option<Decision> = None;
+        let mut historical: Option<(u64, u64, ValidatorSet)> = None;
         let mut misbehavior = Vec::with_capacity(proofs.len());
         for proof in proofs {
             let height = proof.height.0;
@@ -34,15 +33,17 @@ impl BlockCommit<'_> {
                 .context("vote evidence exceeds block byte budget")?;
             if historical
                 .as_ref()
-                .is_none_or(|block| block.height != height)
+                .is_none_or(|(cached_height, _, _)| *cached_height != height)
             {
-                historical = self.store.block(height)?;
+                historical = self
+                    .store
+                    .evidence_context(height)?
+                    .map(|(time_nanos, validators)| (height, time_nanos, validators));
             }
-            let block = historical
+            let (_, time_nanos, validators) = historical
                 .as_ref()
                 .context("historical validator set is missing")?;
-            let validator = block
-                .validators
+            let validator = validators
                 .get_by_address(&proof.signer)
                 .context("evidence signer is not in the historical validator set")?;
             proof.verify(self.verifier, validator).await?;
@@ -53,8 +54,8 @@ impl BlockCommit<'_> {
                     power: validator.power.try_into()?,
                 }),
                 height: height.try_into()?,
-                time: Some(timestamp(block.time_nanos)),
-                total_voting_power: block.validators.total_voting_power().try_into()?,
+                time: Some(timestamp(*time_nanos)),
+                total_voting_power: validators.total_voting_power().try_into()?,
             });
         }
         Ok(misbehavior)

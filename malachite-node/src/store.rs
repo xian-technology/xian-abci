@@ -11,6 +11,10 @@ use tokio::sync::watch;
 use crate::consensus::{Address, BlockId, DuplicateVoteEvidence, ProposalPart, ValidatorSet};
 
 mod evidence;
+mod retention;
+mod snapshot;
+
+pub use retention::prune_history;
 
 const STATE: TableDefinition<&str, &[u8]> = TableDefinition::new("state");
 const BLOCKS: TableDefinition<u64, &[u8]> = TableDefinition::new("blocks");
@@ -18,6 +22,10 @@ const TXS: TableDefinition<&[u8; 32], (u64, u32)> = TableDefinition::new("transa
 const PARTS: TableDefinition<(u64, &[u8; 32]), &[u8]> = TableDefinition::new("proposal_parts");
 const SYNCED: TableDefinition<(u64, &[u8; 32]), &[u8]> = TableDefinition::new("synced_values");
 const LOCAL: TableDefinition<(u64, u32), &[u8; 32]> = TableDefinition::new("local_proposals");
+const CHAIN: &str = "chain";
+// Old runtimes see no initialized Rust chain in a pruned store, so they cannot
+// start against its existing application checkpoint.
+const PRUNED_CHAIN: &str = "pruned_chain/1";
 const PENDING: &str = "pending";
 // Legacy records in this slot start with a nonzero Postcard block height.
 const PENDING_BLOCK_PREFIX: &[u8] = b"\0xian-block/1";
@@ -109,6 +117,8 @@ impl Store {
         write.open_table(LOCAL)?;
         write.open_table(SYNCED)?;
         write.open_table(evidence::EVIDENCE)?;
+        write.open_table(retention::EVIDENCE_HISTORY)?;
+        write.open_table(retention::EVIDENCE_ROSTERS)?;
         write.commit()?;
         let store = Self(db, watch::Sender::new(0));
         store
@@ -167,7 +177,21 @@ impl Store {
     }
 
     pub fn state(&self) -> Result<Option<ChainState>> {
-        self.read_record("chain")
+        let read = self.0.begin_read()?;
+        read_chain(&read.open_table(STATE)?)
+    }
+
+    pub fn state_and_floor(&self) -> Result<(Option<ChainState>, u64)> {
+        let read = self.0.begin_read()?;
+        Ok((
+            read_chain(&read.open_table(STATE)?)?,
+            history_floor(&read.open_table(BLOCKS)?)?,
+        ))
+    }
+
+    pub fn history_floor(&self) -> Result<u64> {
+        let read = self.0.begin_read()?;
+        history_floor(&read.open_table(BLOCKS)?)
     }
 
     pub fn pending(&self) -> Result<Option<Decision>> {
@@ -191,17 +215,8 @@ impl Store {
         Ok(Some(decision))
     }
 
-    fn read_record<T: serde::de::DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
-        let read = self.0.begin_read()?;
-        let table = read.open_table(STATE)?;
-        table
-            .get(key)?
-            .map(|value| Ok(postcard::from_bytes(value.value())?))
-            .transpose()
-    }
-
     pub fn init(&self, genesis: &ChainState) -> Result<()> {
-        self.insert_record("chain", genesis)
+        self.insert_record(CHAIN, genesis)
     }
 
     pub fn stage(&self, decision: &Decision, txs: &[Vec<u8>]) -> Result<()> {
@@ -240,9 +255,11 @@ impl Store {
 
     pub fn save_state(&self, state: &ChainState) -> Result<()> {
         let write = self.0.begin_write()?;
-        write
-            .open_table(STATE)?
-            .insert("chain", postcard::to_allocvec(state)?.as_slice())?;
+        {
+            let mut meta = write.open_table(STATE)?;
+            let key = chain_key(&meta)?;
+            meta.insert(key, postcard::to_allocvec(state)?.as_slice())?;
+        }
         write.commit()?;
         Ok(())
     }
@@ -285,7 +302,8 @@ impl Store {
                     .context("pending decision disappeared")?;
                 finish_pending(&write, pending.value(), decision, txs)?;
             }
-            meta.insert("chain", postcard::to_allocvec(&state)?.as_slice())?;
+            let key = chain_key(&meta)?;
+            meta.insert(key, postcard::to_allocvec(&state)?.as_slice())?;
             remove_proposal_inputs(&write, decision.height)?;
             evidence::remove_included(&write, included_evidence)?;
         }
@@ -418,6 +436,28 @@ impl Store {
     }
 }
 
+fn chain_key(meta: &impl ReadableTable<&'static str, &'static [u8]>) -> Result<&'static str> {
+    if meta.get(PRUNED_CHAIN)?.is_some() {
+        ensure!(meta.get(CHAIN)?.is_none(), "ambiguous chain store format");
+        Ok(PRUNED_CHAIN)
+    } else {
+        Ok(CHAIN)
+    }
+}
+
+fn read_chain(
+    meta: &impl ReadableTable<&'static str, &'static [u8]>,
+) -> Result<Option<ChainState>> {
+    let key = chain_key(meta)?;
+    meta.get(key)?
+        .map(|value| Ok(postcard::from_bytes(value.value())?))
+        .transpose()
+}
+
+fn history_floor(blocks: &impl ReadableTable<u64, &'static [u8]>) -> Result<u64> {
+    Ok(blocks.first()?.map_or(1, |(height, _)| height.value()))
+}
+
 fn latest_visible_height(read: &ReadTransaction) -> Result<u64> {
     // Use the reader's own snapshot. A concurrent commit must not let it see
     // a staged row through a separate, newer read of the published height.
@@ -519,6 +559,86 @@ mod tests {
             response: vec![5; 10],
             app_hash: vec![8; 32],
         }
+    }
+
+    #[test]
+    fn pruning_preserves_historical_evidence_and_snapshots_exclude_local_state() {
+        let source = tempfile::tempdir().unwrap();
+        let mut store = Store::open(source.path()).unwrap();
+        let mut state = genesis();
+        store.init(&state).unwrap();
+        let signer = Some(Address([1; 20]));
+        let wal = source.path().join("consensus.wal");
+        store.bind_identity(b"old-peer", signer, &wal).unwrap();
+        assert!(store.require_replica_identity(b"old-peer").is_err());
+        store.mark_started().unwrap();
+        store.save_synced(5, BlockId([41; 32]), b"scratch").unwrap();
+        for height in 1..=4 {
+            let raw = vec![height as u8];
+            let mut decision = sample_decision();
+            decision.height = height;
+            decision.time_nanos = 10 + height * 10;
+            decision.hash = [height as u8; 32];
+            decision.previous_hash = state.hash;
+            decision.value = crate::consensus::BlockValue {
+                height,
+                time_nanos: decision.time_nanos,
+                proposer: signer.unwrap(),
+                previous_app_hash: state.app_hash.clone(),
+                txs: vec![raw.clone()],
+                previous_commit: None,
+                evidence: vec![],
+            }
+            .encode()
+            .unwrap();
+            store.stage(&decision, std::slice::from_ref(&raw)).unwrap();
+            state = store.complete(&state, &decision, &[raw], &[]).unwrap();
+        }
+
+        assert!(store.prune_before(3, &state, 2, 19).is_err());
+        assert!(store.prune_before(3, &state, 1, 20).is_err());
+        assert_eq!(store.history_floor().unwrap(), 1);
+        assert!(store.transaction(&tx_hash(&[1])).unwrap().is_some());
+        assert_eq!(store.prune_before(3, &state, 1, 19).unwrap(), 2);
+        assert_eq!(store.prune_before(3, &state, 1, 19).unwrap(), 0);
+        assert_eq!(store.history_floor().unwrap(), 3);
+        assert!(store.block(2).unwrap().is_none());
+        assert!(store.transaction(&tx_hash(&[2])).unwrap().is_none());
+        assert!(store.transaction(&tx_hash(&[3])).unwrap().is_some());
+        assert_eq!(
+            store.evidence_context(2).unwrap().unwrap(),
+            (30, validators())
+        );
+        assert_eq!(
+            store.evidence_context(3).unwrap().unwrap(),
+            (40, validators())
+        );
+        assert!(store.evidence_context(5).unwrap().is_none());
+
+        let destination = tempfile::tempdir().unwrap();
+        store.copy_snapshot(destination.path()).unwrap();
+        let replica = Store::open_existing(destination.path()).unwrap();
+        replica.validate_snapshot().unwrap();
+        assert_eq!(replica.history_floor().unwrap(), 3);
+        assert_eq!(
+            replica.evidence_context(2).unwrap().unwrap(),
+            (30, validators())
+        );
+        assert_eq!(replica.state().unwrap().unwrap().height, 4);
+        assert_eq!(
+            replica
+                .transaction(&tx_hash(&[4]))
+                .unwrap()
+                .unwrap()
+                .0
+                .height,
+            4
+        );
+        assert!(replica.synced(5, BlockId([41; 32])).unwrap().is_none());
+        replica.bind_identity(b"new-peer", None, &wal).unwrap();
+        assert!(replica.require_replica_identity(b"old-peer").is_err());
+        replica.require_replica_identity(b"new-peer").unwrap();
+        assert!(replica.validate_snapshot().is_err());
     }
 
     #[test]

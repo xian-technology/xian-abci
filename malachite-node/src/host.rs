@@ -392,7 +392,7 @@ impl Host {
                     let _ = reply.send(self.params());
                 }
                 AppMsg::GetHistoryMinHeight { reply } => {
-                    let _ = reply.send(Height(1));
+                    let _ = reply.send(Height(self.backend.store().history_floor()?));
                 }
                 AppMsg::GetDecidedValues { range, reply } => {
                     let _ = reply.send(self.read_decisions(range.start().0, range.end().0)?);
@@ -695,8 +695,11 @@ impl Host {
     }
 
     fn read_decisions(&self, start: u64, end: u64) -> Result<Vec<RawDecidedValue<XianContext>>> {
-        self.backend
-            .store()
+        let store = self.backend.store();
+        if start < store.history_floor()? {
+            return Ok(Vec::new());
+        }
+        store
             .range(start..=end, 1)?
             .into_iter()
             .map(|decision| {

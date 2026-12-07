@@ -36,7 +36,7 @@ fn live_clock_bounds_future_time_and_lets_a_certified_parent_progress() {
 }
 
 #[tokio::test]
-async fn vote_evidence_uses_historical_validator_power_and_time_after_restart() {
+async fn vote_evidence_uses_historical_validator_power_and_time_after_prune_and_restart() {
     let dir = tempfile::tempdir().unwrap();
     let (genesis, prior, first, _) = pending_fixture();
     let signer = XianSigner::new(genesis.domain, PrivateKey::from([5; 32]));
@@ -65,11 +65,34 @@ async fn vote_evidence_uses_historical_validator_power_and_time_after_restart() 
             .is_none()
     );
     {
-        let store = Store::open(dir.path()).unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
         store.init(&prior).unwrap();
         store.stage(&first, &[]).unwrap();
-        store.complete(&prior, &first, &[], &[]).unwrap();
+        let mut state = store.complete(&prior, &first, &[], &[]).unwrap();
+        let rotated = ValidatorSet::new(vec![Validator::new(
+            PrivateKey::from([7; 32]).public_key(),
+            4,
+        )])
+        .unwrap();
+        for height in 2..=3 {
+            let block = Decision {
+                height,
+                time_nanos: first.time_nanos + height,
+                previous_hash: state.hash,
+                hash: [height as u8; 32],
+                value: Bytes::new(),
+                certificate: Bytes::new(),
+                validators: rotated.clone(),
+                upcoming_validators: rotated.clone(),
+                response: vec![],
+                app_hash: vec![height as u8; 32],
+            };
+            store.stage(&block, &[]).unwrap();
+            state = store.complete(&state, &block, &[], &[]).unwrap();
+        }
         store.record_evidence(std::slice::from_ref(&proof)).unwrap();
+        store.prune_before(2, &state, 1, 1).unwrap();
+        assert!(store.block(1).unwrap().is_none());
     }
 
     let store = Store::open(dir.path()).unwrap();
