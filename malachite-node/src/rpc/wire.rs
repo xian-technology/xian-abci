@@ -79,13 +79,17 @@ impl Block {
         })
     }
 
-    pub(super) fn rpc_meta(&self, chain_id: &str) -> Value {
-        json!({
-            "block_id": {"hash": hash_hex(self.hash)},
-            "header": self.rpc_header(chain_id),
-            "num_txs": self.txs.len().to_string(),
-        })
+    pub(crate) fn rpc_meta(&self, chain_id: &str) -> Value {
+        project_block_meta(self.hash, self.txs.len(), self.rpc_header(chain_id))
     }
+}
+
+pub(crate) fn project_block_meta(hash: [u8; 32], count: usize, header: Value) -> Value {
+    json!({
+        "block_id": {"hash": hash_hex(hash)},
+        "header": header,
+        "num_txs": count.to_string(),
+    })
 }
 
 pub(crate) fn project_header(

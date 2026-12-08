@@ -22,9 +22,9 @@ use crate::store::tx_hash as hash_bytes;
 mod committed;
 mod events;
 mod wire;
-pub(crate) use wire::project_header;
 pub use wire::{Block, BlockHeader, ExecutionResult, NodeStatus, Tx, TxReceipt};
 use wire::{hash_hex, header_height};
+pub(crate) use wire::{project_block_meta, project_header};
 
 const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 const MAX_PENDING_SUBMISSIONS: usize = 64;
@@ -117,6 +117,18 @@ pub trait RpcBackend: Send + Sync + 'static {
         &self,
         height: Option<u64>,
     ) -> impl Future<Output = Result<Option<Block>, RpcError>> + Send;
+    fn block_meta(
+        &self,
+        height: u64,
+        chain_id: &str,
+    ) -> impl Future<Output = Result<Option<Value>, RpcError>> + Send {
+        async move {
+            Ok(self
+                .block(Some(height))
+                .await?
+                .map(|block| block.rpc_meta(chain_id)))
+        }
+    }
     fn signed_header(
         &self,
         height: Option<u64>,
@@ -336,8 +348,8 @@ impl<B: RpcBackend> Rpc<B> {
             .max(search_end.saturating_sub(MAX_BLOCK_METAS - 1));
         let mut metas = Vec::new();
         for height in (search_start..=search_end).rev() {
-            if let Some(block) = self.backend.block(Some(height)).await? {
-                metas.push(block.rpc_meta(&status.chain_id));
+            if let Some(meta) = self.backend.block_meta(height, &status.chain_id).await? {
+                metas.push(meta);
             }
         }
         Ok(json!({"last_height": latest.to_string(), "block_metas": metas}))

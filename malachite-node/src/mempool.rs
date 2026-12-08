@@ -95,6 +95,14 @@ impl Pool {
         selected
     }
 
+    pub fn first(&self, limit: usize) -> Vec<Bytes> {
+        self.ordered
+            .values()
+            .take(limit)
+            .map(|entry| entry.tx.clone())
+            .collect()
+    }
+
     /// Walk past previously selected entries and wrap once. The sequence
     /// cursor survives removal of an entry and keeps proposal order intact.
     pub fn recheck_candidates(&mut self, limit: usize) -> Vec<Bytes> {

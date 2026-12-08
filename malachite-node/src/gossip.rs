@@ -110,10 +110,10 @@ async fn send_to_peer(
     snapshot: &impl Fn() -> Vec<Bytes>,
     snapshot_budget: &Semaphore,
 ) -> io::Result<()> {
-    // Slow peers may otherwise pin different generations of the pending
-    // queue. Bound snapshots across peers and time-limit each transfer.
-    let permit = snapshot_budget.acquire().await.map_err(io::Error::other)?;
     let mut stream = timeout(HANDSHAKE_TIMEOUT, connect_peer(peer, domain)).await??;
+    // Slow peers may otherwise pin different generations of the pending
+    // queue. Reserve a snapshot slot only after the handshake succeeds.
+    let permit = snapshot_budget.acquire().await.map_err(io::Error::other)?;
 
     // Subscribe before reading the snapshot so submissions during the
     // snapshot are retained. The receiving queue handles duplicates.
@@ -282,6 +282,45 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::{io::duplex, sync::mpsc};
+
+    #[tokio::test]
+    async fn relay_snapshot_to_a_healthy_peer_does_not_wait_for_another_handshake() -> io::Result<()>
+    {
+        let stalled_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let stalled_addr = stalled_listener.local_addr()?;
+        let healthy_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let healthy_addr = healthy_listener.local_addr()?;
+        let domain = [8; 32];
+        let budget = Arc::new(Semaphore::new(1));
+        let mut tasks = JoinSet::new();
+        let connect = |peer, budget: Arc<Semaphore>| async move {
+            let (outbound, _) = broadcast::channel(8);
+            send_to_peer(
+                peer,
+                domain,
+                &outbound,
+                &|| vec![Bytes::from_static(b"pending")],
+                &budget,
+            )
+            .await
+        };
+        tasks.spawn(connect(stalled_addr, budget.clone()));
+        let (mut stalled_stream, _) = stalled_listener.accept().await?;
+        read_hello(&mut stalled_stream, domain).await?;
+
+        tasks.spawn(connect(healthy_addr, budget));
+        let received = timeout(Duration::from_secs(2), async {
+            let (mut stream, _) = healthy_listener.accept().await?;
+            read_hello(&mut stream, domain).await?;
+            write_hello(&mut stream, domain).await?;
+            let inbound = Semaphore::new(1);
+            let frame = read_frame(&mut stream, 128, &inbound).await?;
+            Ok::<_, io::Error>(frame.map(|frame| frame.tx))
+        })
+        .await??;
+        assert_eq!(received, Some(Bytes::from_static(b"pending")));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn relay_sends_snapshot_and_new_transactions() -> io::Result<()> {

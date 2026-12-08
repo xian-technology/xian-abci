@@ -18,11 +18,11 @@ use crate::consensus::{
     Address, BlockId, BlockValue, MAX_BLOCK_TXS, Validator, ValidatorSet, XianCodec,
 };
 use crate::mempool::{Insert, Pool};
-use crate::rpc::project_header;
 use crate::rpc::{
     Block, BlockHeader, ExecutionResult, NodeStatus, RpcBackend, RpcError, SubmissionPermit, Tx,
     TxReceipt,
 };
+use crate::rpc::{project_block_meta, project_header};
 use crate::store::{ChainState, Decision, Store, tx_hash};
 
 pub const MAX_PENDING_BYTES: usize = 64 * 1024 * 1024;
@@ -416,6 +416,16 @@ impl RpcBackend for Backend {
             .map_err(internal)
     }
 
+    async fn block_meta(&self, height: u64, chain_id: &str) -> Result<Option<Value>, RpcError> {
+        tokio::task::block_in_place(|| {
+            self.decision_at(Some(height))?
+                .as_ref()
+                .map(|decision| decode_block_meta(chain_id, decision))
+                .transpose()
+        })
+        .map_err(internal)
+    }
+
     async fn signed_header(&self, height: Option<u64>) -> Result<Option<Value>, RpcError> {
         tokio::task::block_in_place(|| {
             self.decision_at(height)?
@@ -476,25 +486,7 @@ impl RpcBackend for Backend {
     }
 
     async fn unconfirmed(&self, limit: Option<usize>) -> Result<Value, RpcError> {
-        let mut pool = self.0.pool.write().expect("mempool lock");
-        pool.expire(Instant::now());
-        let transactions = limit.map(|limit| {
-            pool.candidates(MAX_PENDING_BYTES)
-                .iter()
-                .take(limit)
-                .map(|tx| STANDARD.encode(tx))
-                .collect::<Vec<_>>()
-        });
-        let count = transactions.as_ref().map_or_else(|| pool.len(), Vec::len);
-        let mut result = json!({
-            "n_txs": count.to_string(),
-            "total": pool.len().to_string(),
-            "total_bytes": pool.bytes().to_string(),
-        });
-        if let Some(transactions) = transactions {
-            result["txs"] = json!(transactions);
-        }
-        Ok(result)
+        Ok(pending_view(&self.0.pool, limit))
     }
 
     async fn net_info(&self) -> Result<Value, RpcError> {
@@ -539,6 +531,33 @@ impl RpcBackend for Backend {
             "peers": peers,
         }))
     }
+}
+
+fn pending_view(pool: &RwLock<Pool>, limit: Option<usize>) -> Value {
+    let (total, bytes, payloads) = {
+        let mut pool = pool.write().expect("mempool lock");
+        pool.expire(Instant::now());
+        (
+            pool.len(),
+            pool.bytes(),
+            limit.map(|limit| pool.first(limit)),
+        )
+    };
+    let count = payloads.as_ref().map_or(total, Vec::len);
+    let mut result = json!({
+        "n_txs": count.to_string(),
+        "total": total.to_string(),
+        "total_bytes": bytes.to_string(),
+    });
+    if let Some(payloads) = payloads {
+        result["txs"] = json!(
+            payloads
+                .iter()
+                .map(|tx| STANDARD.encode(tx))
+                .collect::<Vec<_>>()
+        );
+    }
+    result
 }
 
 fn request_slot(slots: &Arc<Semaphore>) -> Result<tokio::sync::OwnedSemaphorePermit, RpcError> {
@@ -643,6 +662,19 @@ fn signed_header(chain_id: &str, decision: Decision) -> Result<Value> {
     }))
 }
 
+fn decode_block_meta(chain_id: &str, decision: &Decision) -> Result<Value> {
+    let value = BlockValue::decode(&decision.value)?;
+    let header = project_header(
+        chain_id,
+        decision.height,
+        &format_time(decision.time_nanos)?,
+        decision.previous_hash,
+        &value.previous_app_hash,
+        &hex::encode_upper(value.proposer.0),
+    );
+    Ok(project_block_meta(decision.hash, value.txs.len(), header))
+}
+
 fn decode_block(decision: Decision) -> Result<Block> {
     let value = BlockValue::decode(&decision.value)?;
     let result = wire::ResponseFinalizeBlock::decode(decision.response.as_slice())?;
@@ -697,6 +729,69 @@ async fn wait_for_read_publication(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_view_preserves_fifo_totals_and_requested_payloads() {
+        let now = Instant::now();
+        let mut pool = Pool::new(4, 20, MAX_PENDING_AGE);
+        for tx in [b"one".as_slice(), b"two", b"three"] {
+            assert_eq!(
+                pool.insert(Bytes::copy_from_slice(tx), now),
+                Insert::Accepted
+            );
+        }
+        let pool = RwLock::new(pool);
+        assert_eq!(
+            pending_view(&pool, Some(1)),
+            json!({"n_txs": "1", "total": "3", "total_bytes": "11", "txs": ["b25l"]})
+        );
+        assert_eq!(
+            pending_view(&pool, Some(0)),
+            json!({"n_txs": "0", "total": "3", "total_bytes": "11", "txs": []})
+        );
+        assert_eq!(
+            pending_view(&pool, None),
+            json!({"n_txs": "3", "total": "3", "total_bytes": "11"})
+        );
+    }
+
+    #[test]
+    fn block_metadata_matches_full_projection_without_reading_execution_results() {
+        let key = crate::consensus::PrivateKey::from_seed(
+            crate::consensus::SignatureSuite::Ed25519,
+            [4; 32],
+        );
+        let validator = Validator::new(key.public_key(), 1);
+        let value = BlockValue {
+            height: 7,
+            time_nanos: 100,
+            proposer: validator.address,
+            previous_app_hash: vec![8; 32],
+            txs: vec![vec![2], vec![3]],
+            previous_commit: None,
+            evidence: vec![],
+        };
+        let roster = ValidatorSet::new(vec![validator]).unwrap();
+        let mut decision = Decision {
+            height: value.height,
+            time_nanos: value.time_nanos,
+            hash: [12; 32],
+            previous_hash: Some([11; 32]),
+            value: value.encode().unwrap(),
+            certificate: Bytes::new(),
+            validators: roster.clone(),
+            upcoming_validators: roster,
+            response: vec![0],
+            app_hash: vec![9; 32],
+        };
+        let metadata = decode_block_meta("testchain", &decision).unwrap();
+        decision.response = wire::ResponseFinalizeBlock::default().encode_to_vec();
+        assert_eq!(
+            metadata,
+            decode_block(decision).unwrap().rpc_meta("testchain")
+        );
+        assert_eq!(metadata["num_txs"], "2");
+    }
 
     #[tokio::test]
     async fn reads_wait_for_their_application_checkpoint_to_be_published() {
