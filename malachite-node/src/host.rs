@@ -37,7 +37,7 @@ use crate::consensus::{
     SignerStart, XianCodec, XianContext, XianSigner, XianVerifier,
 };
 use crate::signing_fence::SigningFence;
-use crate::store::{ChainState, Store};
+use crate::store::{ChainState, Store, StoreIdentity};
 
 const BLOCK_INTERVAL: Duration = Duration::from_secs(1);
 const MAX_PROPOSAL_BYTES: usize = crate::config::MAX_BLOCK_BYTES + 512 * 1024;
@@ -130,7 +130,12 @@ pub async fn run(settings: Settings) -> Result<()> {
     let mempool_listener = TcpListener::bind(settings.mempool_addr).await?;
     let store = Store::open(&settings.data_dir)?;
     let wal = settings.data_dir.join("consensus.wal");
-    let started = store.bind_identity(&peer.to_bytes(), validator, &wal)?;
+    let binding = match validator {
+        None => StoreIdentity::Replica,
+        Some(address) if fence_path.is_some() => StoreIdentity::LocalSigner(address),
+        Some(address) => StoreIdentity::RemoteSigner(address),
+    };
+    let started = store.bind_identity(&peer.to_bytes(), binding, &wal)?;
     let signing_fence = fence_path
         .zip(validator)
         .map(|(path, address)| {

@@ -144,7 +144,7 @@ pub async fn export(
     app_bin: &Path,
     output: &Path,
 ) -> Result<Value> {
-    let genesis = Genesis::read(&settings.genesis_path)?;
+    let genesis = matching_genesis(settings, app_home)?;
     let source = Store::open_existing(&settings.data_dir)
         .context("stop the snapshot source before export")?;
     let state = source
@@ -202,7 +202,7 @@ pub async fn restore(
         app_home.is_dir(),
         "prepare the replica application home before restoring"
     );
-    let genesis = Genesis::read(&settings.genesis_path)?;
+    let genesis = matching_genesis(settings, app_home)?;
     settings.keys(genesis.validators.suite())?;
     ensure!(
         !settings.data_dir.join("consensus.wal").exists(),
@@ -240,6 +240,21 @@ pub async fn restore(
         File::open(directory)?.sync_all()?;
     }
     Ok(header.report(&genesis, trust.sha256, floor))
+}
+
+fn matching_genesis(settings: &Settings, app_home: &Path) -> Result<Genesis> {
+    let genesis = Genesis::read(&settings.genesis_path)?;
+    let path = app_home.join("config/genesis.json");
+    let application: Value = serde_json::from_slice(
+        &fs::read(&path)
+            .with_context(|| format!("reading application genesis {}", path.display()))?,
+    )
+    .context("decoding application genesis")?;
+    ensure!(
+        application == genesis.document,
+        "application and node genesis differ"
+    );
+    Ok(genesis)
 }
 
 pub async fn verify_signer_checkpoint(
@@ -517,7 +532,89 @@ fn install(staged: &Path, target: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
     use super::*;
+    use crate::consensus::{PrivateKey, SignatureSuite};
+
+    #[tokio::test]
+    async fn snapshot_operations_require_matching_application_genesis() {
+        let root = TempDir::new().unwrap();
+        let suite = SignatureSuite::Ed25519;
+        let key = PrivateKey::from_seed(suite, [7; 32]).public_key();
+        let mut genesis = json!({
+            "chain_id": "snapshot-chain",
+            "genesis_time": "2026-01-01T00:00:00Z",
+            "abci_genesis": {"genesis": []},
+            "consensus_params": {
+                "validator": {"pub_key_types": [suite.genesis_name()]},
+                "evidence": {"max_bytes": 1024},
+            },
+            "validators": [{
+                "power": "1",
+                "pub_key": {"type": suite.genesis_key_type(), "value": STANDARD.encode(key.as_bytes())},
+            }],
+        });
+        fs::write(root.path().join("genesis.json"), genesis.to_string()).unwrap();
+        crate::config::generate_seed(&root.path().join("network.key"), None).unwrap();
+        let app_home = root.path().join("app");
+        fs::create_dir_all(app_home.join("config")).unwrap();
+        genesis["chain_id"] = json!("other-chain");
+        fs::write(app_home.join("config/genesis.json"), genesis.to_string()).unwrap();
+        let config = root.path().join("node.json");
+        fs::write(
+            &config,
+            json!({
+                "genesis_path": "genesis.json", "data_dir": "data",
+                "network_key": "network.key", "abci_addr": "abci.sock",
+                "rpc_addr": "127.0.0.1:26657", "mempool_addr": "127.0.0.1:26658",
+                "p2p_addr": "/ip4/127.0.0.1/tcp/26656",
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let settings = Settings::read(&config).unwrap();
+        let archive = root.path().join("archive");
+        let error = restore(
+            &settings,
+            &app_home,
+            Path::new("xian-abci"),
+            &archive,
+            Trust {
+                height: 7,
+                block_hash: [2; 32],
+                app_hash: [3; 32],
+                sha256: [4; 32],
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("application and node genesis differ"),
+            "{error:#}"
+        );
+        let error = export(
+            &settings,
+            &app_home,
+            None,
+            None,
+            Path::new("xian-abci"),
+            &archive,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("application and node genesis differ"),
+            "{error:#}"
+        );
+        assert!(!settings.data_dir.exists());
+        assert!(!app_home.join("xian").exists());
+        assert!(!archive.exists());
+    }
 
     fn fixture(directory: &TempDir) -> (Staged, Header) {
         let stores = Staged::new(directory.path(), directory.path()).unwrap();

@@ -11,7 +11,7 @@ use crate::abci::Application;
 use crate::chain::{BlockCommit, recover};
 use crate::config::{Genesis, Settings, output_directory};
 use crate::consensus::XianVerifier;
-use crate::store::{ChainState, Decision, Store};
+use crate::store::{ChainState, Decision, Store, StoreIdentity};
 
 const MAGIC: &[u8; 8] = b"XIANCPT1";
 const MAX_HEADER: usize = 256;
@@ -159,7 +159,7 @@ pub async fn restore(settings: &Settings, archive: &Path, trust: Trust) -> Resul
     ensure!(
         !store.bind_identity(
             &peer.to_bytes(),
-            None,
+            StoreIdentity::Replica,
             &settings.data_dir.join("consensus.wal")
         )?,
         "import into a new replica home before starting consensus"

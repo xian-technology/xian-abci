@@ -100,6 +100,13 @@ impl PendingBlock {
 
 pub struct Store(Database, watch::Sender<u64>);
 
+#[derive(Clone, Copy)]
+pub enum StoreIdentity {
+    Replica,
+    LocalSigner(Address),
+    RemoteSigner(Address),
+}
+
 impl Store {
     pub fn open_existing(dir: &Path) -> Result<Self> {
         let database = Database::open(dir.join("chain.redb"))?;
@@ -135,21 +142,30 @@ impl Store {
         *self.1.borrow()
     }
 
-    pub fn bind_identity(
-        &self,
-        peer: &[u8],
-        validator: Option<Address>,
-        wal: &Path,
-    ) -> Result<bool> {
-        let identity = postcard::to_allocvec(&(peer, validator))?;
+    pub fn bind_identity(&self, peer: &[u8], identity: StoreIdentity, wal: &Path) -> Result<bool> {
+        let validator = match identity {
+            StoreIdentity::Replica => None,
+            StoreIdentity::LocalSigner(address) | StoreIdentity::RemoteSigner(address) => {
+                Some(address)
+            }
+        };
+        let binding = postcard::to_allocvec(&(peer, validator))?;
         let write = self.0.begin_write()?;
         let started = {
             let mut table = write.open_table(STATE)?;
             let started = table.get("started")?.is_some();
+            // A stopped source can have signed at the next height. Only the
+            // remote signer can carry its authoritative watermark into a fresh store.
+            if matches!(identity, StoreIdentity::LocalSigner(_)) && !started {
+                ensure!(
+                    read_chain(&table)?.is_none_or(|head| head.height == 0),
+                    "local validator requires its original consensus store and WAL; use remote signer recovery for a fresh snapshot"
+                );
+            }
             let saved = table.get("identity")?.map(|key| key.value().to_vec());
             if let Some(saved) = saved {
                 ensure!(
-                    saved == identity,
+                    saved == binding,
                     "node identity differs from initialized node"
                 );
             } else {
@@ -157,7 +173,7 @@ impl Store {
                     !started && table.get("validator")?.is_none(),
                     "existing chain store requires its original bound identity"
                 );
-                table.insert("identity", identity.as_slice())?;
+                table.insert("identity", binding.as_slice())?;
             }
             ensure!(
                 !started || wal.is_file(),
@@ -570,7 +586,7 @@ mod tests {
         let signer = Address([1; 20]);
         let wal = source.path().join("consensus.wal");
         store
-            .bind_identity(b"old-peer", Some(signer), &wal)
+            .bind_identity(b"old-peer", StoreIdentity::LocalSigner(signer), &wal)
             .unwrap();
         assert!(store.require_replica_identity(b"old-peer").is_err());
         store.mark_started().unwrap();
@@ -637,7 +653,9 @@ mod tests {
             4
         );
         assert!(replica.synced(5, BlockId([41; 32])).unwrap().is_none());
-        replica.bind_identity(b"new-peer", None, &wal).unwrap();
+        replica
+            .bind_identity(b"new-peer", StoreIdentity::Replica, &wal)
+            .unwrap();
         assert!(replica.require_replica_identity(b"old-peer").is_err());
         replica.require_replica_identity(b"new-peer").unwrap();
         assert!(replica.validate_snapshot().is_err());
@@ -745,13 +763,17 @@ mod tests {
         let path = tempfile::tempdir().unwrap();
         let wal = path.path().join("consensus.wal");
         let store = Store::open(path.path()).unwrap();
-        let signer = Some(Address([1; 20]));
+        let signer = StoreIdentity::LocalSigner(Address([1; 20]));
         assert!(store.bind_identity(b"peer", signer, &wal).is_ok());
         assert!(store.bind_identity(b"other", signer, &wal).is_err());
-        assert!(store.bind_identity(b"peer", None, &wal).is_err());
         assert!(
             store
-                .bind_identity(b"peer", Some(Address([2; 20])), &wal)
+                .bind_identity(b"peer", StoreIdentity::Replica, &wal)
+                .is_err()
+        );
+        assert!(
+            store
+                .bind_identity(b"peer", StoreIdentity::LocalSigner(Address([2; 20])), &wal)
                 .is_err()
         );
         store.mark_started().unwrap();
@@ -760,5 +782,31 @@ mod tests {
         assert!(store.bind_identity(b"peer", signer, &wal).is_err());
         std::fs::write(&wal, b"test wal").unwrap();
         assert!(store.bind_identity(b"peer", signer, &wal).is_ok());
+    }
+
+    #[test]
+    fn refuses_local_signer_on_committed_snapshot_without_a_started_wal() {
+        let path = tempfile::tempdir().unwrap();
+        let wal = path.path().join("consensus.wal");
+        let store = Store::open(path.path()).unwrap();
+        let parent = genesis();
+        store.init(&parent).unwrap();
+        let decided = sample_decision();
+        store.stage(&decided, &[]).unwrap();
+        store.complete(&parent, &decided, &[], &[]).unwrap();
+
+        let error = store
+            .bind_identity(b"peer", StoreIdentity::LocalSigner(Address([1; 20])), &wal)
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("local validator requires its original consensus store and WAL")
+        );
+        assert!(
+            !store
+                .bind_identity(b"peer", StoreIdentity::RemoteSigner(Address([2; 20])), &wal)
+                .unwrap()
+        );
     }
 }
