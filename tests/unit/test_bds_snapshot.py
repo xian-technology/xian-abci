@@ -237,6 +237,10 @@ class BdsSnapshotRecoveryTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(result["indexed_height"], 0)
         self.assertFalse(original_spool_file.exists())
+        next_change_id = await bds.db.fetchval(
+            "SELECT nextval(pg_get_serial_sequence('state_changes', 'change_id'))"
+        )
+        self.assertEqual(next_change_id, 2)
 
 
 class BdsSnapshotTests(unittest.IsolatedAsyncioTestCase):
