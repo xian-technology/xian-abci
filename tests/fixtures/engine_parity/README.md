@@ -46,6 +46,11 @@ adds.
 
 ## Approved changes since the corpora were frozen
 
+`xian-admission-7` applies the transaction identifier rule to V2 contract
+exports and named parameters. The genesis policy changes nine application
+roots and their copies in the serialized FinalizeBlock responses in
+`system_blocks.json`. All receipts and other response fields match.
+
 The `xian-account-authorization-2` marker commits the recovery-authorized
 replacement rule to fresh genesis. In `system_blocks.json` it changes the
 nine application roots and their copies in the serialized FinalizeBlock
