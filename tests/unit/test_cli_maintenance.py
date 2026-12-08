@@ -49,22 +49,13 @@ class _StateSnapshotManager:
         ]
 
 
-def test_state_snapshot_cli_export_import_and_list(
-    monkeypatch, capsys, tmp_path
-):
+def test_state_snapshot_cli_export_import_and_list(monkeypatch, capsys, tmp_path):
     manager = _StateSnapshotManager()
     monkeypatch.setattr(state_snapshot, "_build_manager", lambda: manager)
 
     output_path = tmp_path / "state.tar.gz"
-    assert (
-        state_snapshot.main(
-            ["export", "--output-path", str(output_path), "--force"]
-        )
-        == 0
-    )
-    assert manager.export_calls == [
-        {"output_path": output_path.resolve(), "force": True}
-    ]
+    assert state_snapshot.main(["export", "--output-path", str(output_path), "--force"]) == 0
+    assert manager.export_calls == [{"output_path": output_path.resolve(), "force": True}]
     assert "State snapshot exported:" in capsys.readouterr().out
 
     input_path = tmp_path / "input.tar.gz"
@@ -85,31 +76,21 @@ def test_bds_snapshot_cli_export_and_import(monkeypatch, capsys, tmp_path):
         calls.append(("export", output_path, force))
         return {"output_path": "/tmp/bds.tar.gz", "indexed_height": 9}
 
-    async def fake_import(*, input_path, clear_spool):
-        calls.append(("import", input_path, clear_spool))
+    async def fake_import(*, input_path, clear_spool, expected_sha256):
+        calls.append(("import", input_path, clear_spool, expected_sha256))
         return {"snapshot_path": "/tmp/bds.tar.gz", "indexed_height": 9}
 
     monkeypatch.setattr(bds_snapshot, "_run_export", fake_export)
     monkeypatch.setattr(bds_snapshot, "_run_import", fake_import)
 
     output_path = tmp_path / "bds.tar.gz"
-    assert (
-        bds_snapshot.main(
-            ["export", "--output-path", str(output_path), "--force"]
-        )
-        == 0
-    )
+    assert bds_snapshot.main(["export", "--output-path", str(output_path), "--force"]) == 0
     assert calls[-1] == ("export", str(output_path), True)
     assert "BDS snapshot exported:" in capsys.readouterr().out
 
     input_path = tmp_path / "bds-in.tar.gz"
-    assert (
-        bds_snapshot.main(
-            ["import", "--input-path", str(input_path), "--clear-spool"]
-        )
-        == 0
-    )
-    assert calls[-1] == ("import", str(input_path), True)
+    assert bds_snapshot.main(["import", "--input-path", str(input_path), "--clear-spool"]) == 0
+    assert calls[-1] == ("import", str(input_path), True, None)
     assert "BDS snapshot imported:" in capsys.readouterr().out
 
 
@@ -150,6 +131,7 @@ def test_reindex_bds_cli_reports_resulting_height(
         {
             "constants": "constants",
             "rpc_url": "http://node:26657",
+            "trusted_archive_rpc_url": None,
             "start_height": 3,
             "end_height": 7,
             "reset": True,
@@ -209,9 +191,7 @@ def test_bds_spool_drain_passes_timeout(monkeypatch, capsys):
 
     monkeypatch.setattr(bds_spool, "_run_drain", fake_run_drain)
 
-    assert (
-        bds_spool.main(["drain", "--offline", "--timeout-seconds", "5"]) == 0
-    )
+    assert bds_spool.main(["drain", "--offline", "--timeout-seconds", "5"]) == 0
 
     assert captured["timeout_seconds"] == 5.0
     out = capsys.readouterr().out

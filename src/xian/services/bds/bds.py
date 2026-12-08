@@ -177,8 +177,15 @@ class BDS:
         await self.db.init_pool()
 
     async def reset_schema(self) -> None:
-        await self.db.execute(sql.drop_all_tables())
-        await self._prepare_schema()
+        async with self.db.acquire() as connection, connection.transaction():
+            await self.replace_schema(connection)
+
+    async def replace_schema(self, connection) -> None:
+        """Recreate BDS tables inside the caller's transaction."""
+        await connection.execute(sql.drop_all_tables())
+        await self._create_schema(connection)
+        self._history_checked = False
+        self._indexed_height = None
 
     async def ensure_schema(self) -> None:
         await self._prepare_schema()
@@ -610,18 +617,20 @@ class BDS:
 
         if has_meta:
             await self.validate_storage_policy()
-        async with self.db.acquire() as connection:
-            async with connection.transaction():
-                await connection.execute(sql.create_meta())
-                for statement in self._schema_statements():
-                    await connection.execute(statement)
-                now = utc_datetime(datetime.now())
-                await connection.execute(sql.upsert_schema_version(), str(sql.SCHEMA_VERSION), now)
-                await connection.execute(
-                    sql.upsert_execution_policy(),
-                    json.dumps(current_execution_policy(), sort_keys=True),
-                    now,
-                )
+        async with self.db.acquire() as connection, connection.transaction():
+            await self._create_schema(connection)
+
+    async def _create_schema(self, connection) -> None:
+        await connection.execute(sql.create_meta())
+        for statement in self._schema_statements():
+            await connection.execute(statement)
+        now = utc_datetime(datetime.now())
+        await connection.execute(sql.upsert_schema_version(), str(sql.SCHEMA_VERSION), now)
+        await connection.execute(
+            sql.upsert_execution_policy(),
+            json.dumps(current_execution_policy(), sort_keys=True),
+            now,
+        )
 
     async def validate_storage_policy(self) -> None:
         raw = await self.db.fetchval(sql.select_execution_policy())

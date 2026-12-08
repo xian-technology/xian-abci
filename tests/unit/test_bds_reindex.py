@@ -374,6 +374,7 @@ class BdsReindexerTests(unittest.IsolatedAsyncioTestCase):
             await reindexer._verify_block_against_trusted_source(
                 height=6,
                 block_response=block,
+                block_results={},
             )
 
     async def test_reindex_range_stops_at_first_failed_write(self):
@@ -499,6 +500,63 @@ class CometBftRpcClientTests(unittest.IsolatedAsyncioTestCase):
 class RunBdsReindexTests(unittest.IsolatedAsyncioTestCase):
     def _constants(self):
         return SimpleNamespace(STORAGE_HOME="/tmp/xian-test-storage")
+
+    async def test_trusted_archive_checks_shared_checkpoint_and_reads_pruned_history(self):
+        chain_id = "test-chain"
+        archive = _FakeBlockSource(latest_height=13)
+        local = _FakeBlockSource(latest_height=12)
+        for height in (1, 2, 12):
+            archive.blocks[height] = {
+                "block_id": {"hash": f"BLOCK-{height}"},
+                "block": {
+                    "header": {
+                        "chain_id": chain_id,
+                        "height": str(height),
+                        "app_hash": "PREVIOUS",
+                        "time": "2026-01-01T00:00:00Z",
+                    },
+                    "data": {"txs": []},
+                },
+            }
+            archive.block_results_map[height] = {"txs_results": []}
+        local.blocks[12] = archive.blocks[12]
+        local.block_results_map[12] = archive.block_results_map[12]
+        local.block = mock.AsyncMock(wraps=local.block)
+        bds = mock.AsyncMock(spec=BDS)
+        bds.first_height = 1
+        bds.get_status.return_value = {"indexed": {"indexed_height": 0}}
+        genesis = {
+            "chain_id": chain_id,
+            "abci_genesis": {
+                "genesis": [{"key": "__execution_policy", "value": current_execution_policy()}]
+            },
+        }
+        with (
+            mock.patch("xian.services.bds.reindex.load_genesis_data", return_value=genesis),
+            mock.patch("xian.services.bds.reindex.resolve_bds_config"),
+            mock.patch("xian.services.bds.reindex.BDS", return_value=bds),
+            mock.patch("xian.services.bds.reindex.Driver"),
+            mock.patch("xian.services.bds.reindex.StatePatchManager") as patch_manager,
+            mock.patch("xian.services.bds.reindex.resolve_state_patch_dir"),
+            mock.patch(
+                "xian.services.bds.reindex.resolve_rpc_url",
+                side_effect=["http://archive:26657", "http://127.0.0.1:26657"],
+            ),
+            mock.patch("xian.services.bds.reindex.CometBftRpcClient", side_effect=[archive, local]),
+        ):
+            patch_manager.return_value.build_applied_patches_for_block.return_value = (None, [])
+            result = await run_bds_reindex(
+                constants=self._constants(),
+                trusted_archive_rpc_url="http://archive:26657",
+                end_height=2,
+            )
+
+        local.block.assert_awaited_once_with(12)
+        self.assertEqual(result.latest_height, 12)
+        self.assertEqual(
+            [call.args[0].block_meta["height"] for call in bds.persist_block.await_args_list],
+            [1, 2],
+        )
 
     async def test_reindexes_an_applied_chain_bound_state_patch(self):
         chain_id = "test-chain"
