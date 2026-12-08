@@ -165,7 +165,6 @@ class BdsSnapshotRecoveryTests(unittest.IsolatedAsyncioTestCase):
         spool = directory / "spool"
         spool.mkdir()
         original_spool_file = spool / "pending.json"
-        original_spool_file.write_text("pending", encoding="utf-8")
         genesis = _chain_genesis()
         bds = BDS(BdsConfig(spool_dir=str(spool)))
         bds.db.pool = await asyncpg.create_pool(
@@ -174,6 +173,9 @@ class BdsSnapshotRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(bds.close)
         await bds.reset_schema()
         await bds.process_genesis_block(genesis)
+        verified_archive = directory / "verified.tar.gz"
+        await export_bds_snapshot(bds=bds, output_path=verified_archive, genesis=genesis)
+        original_spool_file.write_text("pending", encoding="utf-8")
 
         now = datetime(2026, 1, 1, tzinfo=UTC)
         duplicated = {
@@ -226,6 +228,15 @@ class BdsSnapshotRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await bds.db.fetchval("SELECT MAX(height) FROM blocks"), 0)
         self.assertEqual(await bds.db.fetchval("SELECT COUNT(*) FROM state"), 1)
         self.assertTrue(original_spool_file.exists())
+        result = await import_bds_snapshot(
+            bds=bds,
+            snapshot_path=verified_archive,
+            clear_spool=True,
+            genesis=genesis,
+            expected_sha256=hashlib.sha256(verified_archive.read_bytes()).hexdigest(),
+        )
+        self.assertEqual(result["indexed_height"], 0)
+        self.assertFalse(original_spool_file.exists())
 
 
 class BdsSnapshotTests(unittest.IsolatedAsyncioTestCase):
@@ -255,6 +266,40 @@ class BdsSnapshotTests(unittest.IsolatedAsyncioTestCase):
         with TemporaryDirectory() as directory:
             output = Path(directory) / "snapshot.tar.gz"
             with self.assertRaisesRegex(ValueError, "checkpoint.*block table"):
+                await export_bds_snapshot(bds=bds, output_path=output)
+            self.assertFalse(output.exists())
+
+    async def test_export_rejects_an_internal_gap_even_with_the_expected_checkpoint(self):
+        now = datetime(2026, 1, 1, tzinfo=UTC)
+        rows = {
+            "bds_meta": [
+                {"key": "schema_version", "value": str(sql.SCHEMA_VERSION), "updated_at": now},
+                {
+                    "key": "execution_policy",
+                    "value": json.dumps(current_execution_policy()),
+                    "updated_at": now,
+                },
+            ],
+            "blocks": [
+                _block_row(0, "GENESIS", "GENESIS", now),
+                _block_row(1, "BLOCK-1", "APP-1", now),
+                _block_row(3, "BLOCK-3", "APP-3", now),
+            ],
+        }
+        bds = _FakeBds(
+            _FakeConnection(rows),
+            {
+                "indexed": {
+                    "indexed_height": 3,
+                    "indexed_block_hash": "BLOCK-3",
+                    "indexed_app_hash": "APP-3",
+                },
+                "spool_pending_count": 0,
+            },
+        )
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / "snapshot.tar.gz"
+            with self.assertRaisesRegex(ValueError, "not contiguous at height 2"):
                 await export_bds_snapshot(bds=bds, output_path=output)
             self.assertFalse(output.exists())
 

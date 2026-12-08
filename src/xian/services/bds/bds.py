@@ -804,7 +804,6 @@ class BDS:
         await self.validate_storage_policy()
         start_time = timer()
         created_at = utc_datetime(payload.block_time)
-        state_patches = payload.state_patches or []
         height = payload.block_meta["height"]
         block_hash = payload.block_meta["hash"]
 
@@ -839,43 +838,7 @@ class BDS:
                             connection, height, block_hash, payload.app_hash
                         )
 
-                    touched_keys = {
-                        state_change["key"]
-                        for tx in payload.transactions
-                        for state_change in tx.tx_result["state"]
-                    }
-                    touched_keys.update(
-                        change["key"]
-                        for patch in state_patches
-                        for change in patch.get("changes", [])
-                    )
-                    current_index = await self._load_current_state_index(connection, touched_keys)
-
-                    for tx in payload.transactions:
-                        await self._persist_transaction(
-                            connection,
-                            block_meta=payload.block_meta,
-                            block_time=created_at,
-                            current_index=current_index,
-                            tx=tx,
-                        )
-
-                    if state_patches:
-                        # RPC preserves the original transaction positions even
-                        # when a rejected transaction has no receipt to index.
-                        patch_tx_index = (
-                            max((tx.tx_index for tx in payload.transactions), default=-1) + 1
-                        )
-                        await self._persist_state_patches(
-                            connection,
-                            block_meta=payload.block_meta,
-                            block_time=created_at,
-                            current_index=current_index,
-                            state_patches=state_patches,
-                            state_patch_hash=payload.state_patch_hash
-                            or f"STATE_PATCH_{payload.block_meta['height']}",
-                            tx_index=patch_tx_index,
-                        )
+                    await self._write_block_projection(connection, payload, created_at)
         except Exception:
             logger.bind(block_height=height).exception("Failed to persist block to BDS")
             return False
@@ -886,6 +849,43 @@ class BDS:
             timer() - start_time,
         )
         return True
+
+    async def _write_block_projection(
+        self, connection, payload: BdsBlockPayload, created_at: datetime
+    ) -> None:
+        state_patches = payload.state_patches or []
+        touched_keys = {
+            state_change["key"]
+            for tx in payload.transactions
+            for state_change in tx.tx_result["state"]
+        }
+        touched_keys.update(
+            change["key"] for patch in state_patches for change in patch.get("changes", [])
+        )
+        current_index = await self._load_current_state_index(connection, touched_keys)
+
+        for tx in payload.transactions:
+            await self._persist_transaction(
+                connection,
+                block_meta=payload.block_meta,
+                block_time=created_at,
+                current_index=current_index,
+                tx=tx,
+            )
+
+        if state_patches:
+            # RPC can preserve sparse positions when a transaction has no receipt.
+            patch_tx_index = max((tx.tx_index for tx in payload.transactions), default=-1) + 1
+            await self._persist_state_patches(
+                connection,
+                block_meta=payload.block_meta,
+                block_time=created_at,
+                current_index=current_index,
+                state_patches=state_patches,
+                state_patch_hash=payload.state_patch_hash
+                or f"STATE_PATCH_{payload.block_meta['height']}",
+                tx_index=patch_tx_index,
+            )
 
     async def _projection_tip(self, connection) -> int | None:
         if self._history_checked:

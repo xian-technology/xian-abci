@@ -187,14 +187,20 @@ async def read_finalized_checkpoint(
 ) -> tuple[str, str]:
     block, results = await asyncio.gather(source.block(height), source.block_results(height))
     header = block["block"]["header"]
-    if int(header["height"]) != height or int(results["height"]) != height:
-        raise ValueError(f"RPC returned the wrong height for BDS checkpoint {height}")
-    if chain_id is not None and header.get("chain_id") != chain_id:
-        raise ValueError(f"RPC returned a different chain for BDS checkpoint {height}")
+    _validate_block_coordinates(header, results, height, chain_id)
     block_hash = block["block_id"]["hash"]
     if not isinstance(block_hash, str) or not block_hash:
         raise ValueError(f"RPC returned no block hash for BDS checkpoint {height}")
     return block_hash.upper(), finalized_app_hash(results)
+
+
+def _validate_block_coordinates(
+    header: dict, results: dict, height: int, chain_id: str | None
+) -> None:
+    if int(header["height"]) != height or int(results["height"]) != height:
+        raise ValueError(f"RPC returned the wrong height for BDS block {height}")
+    if chain_id is not None and header.get("chain_id") != chain_id:
+        raise ValueError(f"RPC returned a different chain for BDS block {height}")
 
 
 async def _verified_archive_height(
@@ -273,7 +279,10 @@ class BdsReindexer:
             return self.archive_checkpoint_height
         return await self.block_source.latest_height()
 
-    async def verify_rebuild_range(self, first_height: int, end_height: int | None) -> None:
+    async def verify_rebuild_range(
+        self, first_height: int, start_height: int | None, end_height: int | None
+    ) -> None:
+        _check_start_height(start_height, first_height)
         if end_height is not None and end_height < first_height:
             raise ValueError(f"BDS rebuild end height must be at least {first_height}")
         latest_height = await self._latest_height()
@@ -313,10 +322,7 @@ class BdsReindexer:
 
         block = block_response["block"]
         header = block["header"]
-        if int(header["height"]) != height or int(block_results["height"]) != height:
-            raise ValueError(f"RPC returned the wrong height for block {height}")
-        if self.chain_id is not None and header.get("chain_id") != self.chain_id:
-            raise ValueError(f"RPC returned a different chain for block {height}")
+        _validate_block_coordinates(header, block_results, height, self.chain_id)
         timestamp = _rpc_timestamp(header["time"])
         block_time = timestamp.ToDatetime(UTC)
         tx_bytes_list = self._extract_block_txs(block)
@@ -512,8 +518,6 @@ async def run_bds_reindex(
             archive_checkpoint_height = await _verified_archive_height(
                 block_source, trusted_block_source, chain_id=chain_id, initial_height=first_height
             )
-        if reset:
-            _check_start_height(start_height, first_height)
         with Driver(vm_profile=VM_EXECUTION_MODE, storage_home=constants.STORAGE_HOME) as driver:
             state_patch_manager = StatePatchManager(driver, chain_id=chain_id)
             state_patch_manager.load_patches(resolve_state_patch_dir(constants))
@@ -526,28 +530,31 @@ async def run_bds_reindex(
                 archive_checkpoint_height=archive_checkpoint_height,
             )
             if reset:
-                await reindexer.verify_rebuild_range(first_height, end_height)
+                await reindexer.verify_rebuild_range(first_height, start_height, end_height)
             await bds.initialize_storage(cometbft_genesis, reset=reset)
             plan = await reindexer.build_plan(
                 start_height=start_height,
                 end_height=end_height,
             )
-            if plan.total_blocks == 0:
-                logger.info(
-                    "BDS reindex is already caught up at height {}",
-                    plan.indexed_height,
-                )
-                return plan
-            logger.info(
-                "Starting BDS reindex from block {} to {} via {}",
-                plan.start_height,
-                plan.end_height,
-                source_rpc_url,
-            )
-            await reindexer.reindex_range(plan)
+            await _apply_reindex_plan(reindexer, plan, source_rpc_url)
             return plan
     finally:
         await block_source.close()
         if trusted_block_source is not None:
             await trusted_block_source.close()
         await bds.close()
+
+
+async def _apply_reindex_plan(
+    reindexer: BdsReindexer, plan: ReindexPlan, source_rpc_url: str
+) -> None:
+    if plan.total_blocks == 0:
+        logger.info("BDS reindex is already caught up at height {}", plan.indexed_height)
+        return
+    logger.info(
+        "Starting BDS reindex from block {} to {} via {}",
+        plan.start_height,
+        plan.end_height,
+        source_rpc_url,
+    )
+    await reindexer.reindex_range(plan)

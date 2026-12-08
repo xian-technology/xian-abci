@@ -6,6 +6,7 @@ import tarfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
+from itertools import batched
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -331,14 +332,13 @@ def _snapshot_checkpoint(metadata: dict[str, Any]) -> tuple[int | None, str | No
         return None, None, None
     if type(height) is not int or height < 0:
         raise ValueError("BDS snapshot checkpoint height is invalid")
-    if (
-        not isinstance(block_hash, str)
-        or not block_hash
-        or not isinstance(app_hash, str)
-        or not app_hash
-    ):
+    return height, _snapshot_hash(block_hash), _snapshot_hash(app_hash)
+
+
+def _snapshot_hash(value: object) -> str:
+    if not isinstance(value, str) or not value:
         raise ValueError("BDS snapshot checkpoint hashes are missing")
-    return height, block_hash.upper(), app_hash.upper()
+    return value.upper()
 
 
 def _validate_snapshot_history(path: Path, metadata: dict[str, Any], first_height: int) -> None:
@@ -351,7 +351,7 @@ def _validate_snapshot_history(path: Path, metadata: dict[str, Any], first_heigh
         block_hash, app_hash = row["block_hash"], row["app_hash"]
         if height == 0 and (block_hash, app_hash) != (GENESIS_BLOCK_HASH, GENESIS_BLOCK_HASH):
             raise ValueError("BDS snapshot genesis block identity is invalid")
-        last = (height, block_hash.upper(), app_hash.upper())
+        last = (height, _snapshot_hash(block_hash), _snapshot_hash(app_hash))
         expected = first_height if height == 0 else height + 1
     if last != _snapshot_checkpoint(metadata):
         raise ValueError("BDS snapshot checkpoint does not match the block table")
@@ -471,26 +471,8 @@ async def import_bds_snapshot(
 
     with TemporaryDirectory() as temp_dir:
         temp_root = Path(temp_dir)
-        with snapshot_path.open("rb") as handle:
-            if expected_sha256 is not None:
-                checksum = canonical_hex(expected_sha256, "trusted BDS snapshot SHA-256")
-                if hashlib.file_digest(handle, "sha256").hexdigest() != checksum:
-                    raise ValueError("BDS snapshot archive SHA-256 mismatch")
-                handle.seek(0)
-            with tarfile.open(fileobj=handle, mode="r:gz") as archive:
-                _safe_extract_snapshot(archive, temp_root)
-
-        metadata = json.loads((temp_root / "metadata.json").read_text(encoding="utf-8"))
-        if metadata.get("snapshot_format_version") != SNAPSHOT_FORMAT_VERSION:
-            raise ValueError("unsupported BDS snapshot format version")
-        if metadata.get("schema_version") != sql.SCHEMA_VERSION:
-            raise ValueError("BDS snapshot schema version mismatch")
-        validate_execution_policy(metadata.get("execution_policy"))
-        chain = _snapshot_chain_identity(genesis) if genesis is not None else None
-        if expected_sha256 is not None and (chain is None or metadata.get("chain") != chain):
-            raise ValueError("Pinned BDS snapshot must identify the local chain and genesis")
-        if chain is not None and "chain" in metadata and metadata["chain"] != chain:
-            raise ValueError("BDS snapshot identifies a different chain or genesis")
+        metadata = _unpack_snapshot(snapshot_path, temp_root, expected_sha256)
+        chain = _verify_snapshot_identity(metadata, genesis, expected_sha256 is not None)
         await _verify_snapshot_indexed_chain_state(
             metadata=metadata,
             trusted_block_source=trusted_block_source,
@@ -500,47 +482,9 @@ async def import_bds_snapshot(
 
         _preflight_snapshot(temp_root, metadata, bds.first_height)
 
-        async with bds.db.acquire() as connection:
-            async with connection.transaction():
-                await bds.replace_schema(connection)
-                for spec in TABLE_SPECS:
-                    table_path = temp_root / f"{spec.name}.jsonl"
-                    batch: list[tuple[Any, ...]] = []
-                    for row in _snapshot_rows(table_path):
-                        batch.append(deserialize_snapshot_row(spec, row))
-                        if len(batch) >= IMPORT_BATCH_SIZE:
-                            await connection.executemany(spec.insert_query, batch)
-                            batch.clear()
-                    if batch:
-                        await connection.executemany(spec.insert_query, batch)
-
-                await connection.execute(
-                    """
-                    SELECT setval(
-                        pg_get_serial_sequence('state_changes', 'change_id'),
-                        COALESCE((SELECT MAX(change_id) FROM state_changes), 1),
-                        true
-                    );
-                    """
-                )
-                await connection.execute(
-                    """
-                    SELECT setval(
-                        pg_get_serial_sequence('events', 'id'),
-                        COALESCE((SELECT MAX(id) FROM events), 1),
-                        true
-                    );
-                    """
-                )
-                await connection.execute(
-                    """
-                    SELECT setval(
-                        pg_get_serial_sequence('rewards', 'id'),
-                        COALESCE((SELECT MAX(id) FROM rewards), 1),
-                        true
-                    );
-                    """
-                )
+        async with bds.db.acquire() as connection, connection.transaction():
+            await bds.replace_schema(connection)
+            await _restore_snapshot_rows(connection, temp_root)
 
     if clear_spool:
         bds.clear_spool()
@@ -554,6 +498,53 @@ async def import_bds_snapshot(
         "compacted": compacted,
         "status": status,
     }
+
+
+def _unpack_snapshot(path: Path, destination: Path, expected_sha256: str | None) -> dict:
+    with path.open("rb") as handle:
+        if expected_sha256 is not None:
+            checksum = canonical_hex(expected_sha256, "trusted BDS snapshot SHA-256")
+            if hashlib.file_digest(handle, "sha256").hexdigest() != checksum:
+                raise ValueError("BDS snapshot archive SHA-256 mismatch")
+            handle.seek(0)
+        with tarfile.open(fileobj=handle, mode="r:gz") as archive:
+            _safe_extract_snapshot(archive, destination)
+    metadata = json.loads((destination / "metadata.json").read_text(encoding="utf-8"))
+    if metadata.get("snapshot_format_version") != SNAPSHOT_FORMAT_VERSION:
+        raise ValueError("unsupported BDS snapshot format version")
+    if metadata.get("schema_version") != sql.SCHEMA_VERSION:
+        raise ValueError("BDS snapshot schema version mismatch")
+    validate_execution_policy(metadata.get("execution_policy"))
+    return metadata
+
+
+def _verify_snapshot_identity(
+    metadata: dict, genesis: dict | None, checksum_verified: bool
+) -> dict | None:
+    chain = _snapshot_chain_identity(genesis) if genesis is not None else None
+    if checksum_verified and (chain is None or metadata.get("chain") != chain):
+        raise ValueError("Pinned BDS snapshot must identify the local chain and genesis")
+    if chain is not None and "chain" in metadata and metadata["chain"] != chain:
+        raise ValueError("BDS snapshot identifies a different chain or genesis")
+    return chain
+
+
+async def _restore_snapshot_rows(connection, root: Path) -> None:
+    for spec in TABLE_SPECS:
+        rows = (
+            deserialize_snapshot_row(spec, row)
+            for row in _snapshot_rows(root / f"{spec.name}.jsonl")
+        )
+        for batch in batched(rows, IMPORT_BATCH_SIZE):
+            await connection.executemany(spec.insert_query, batch)
+        if spec.overriding_system_value:
+            identity = spec.columns[0]
+            await connection.execute(
+                f"""
+                SELECT setval(pg_get_serial_sequence('{spec.name}', '{identity}'),
+                              COALESCE((SELECT MAX({identity}) FROM {spec.name}), 1), true);
+                """
+            )
 
 
 async def _verify_snapshot_indexed_chain_state(
