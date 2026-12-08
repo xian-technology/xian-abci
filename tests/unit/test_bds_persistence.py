@@ -178,6 +178,12 @@ class BdsConcurrentPersistenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             [tuple(row) for row in changes], [("transaction", None), ("state_patch", "TX-1")]
         )
+        sync_writers = False
+        await bds.db.fetchval(sql.insert_block(), [14, "BLOCK-14", 14, now, 0, "APP-14", now])
+        status = await bds.get_status(current_block_height=14)
+        self.assertIsNone(status["indexed"]["indexed_height"])
+        self.assertFalse(await bds.persist_block(ahead))
+        self.assertEqual(await bds.db.fetchval("SELECT COUNT(*) FROM blocks"), 3)
 
 
 class BdsPersistenceTests(unittest.IsolatedAsyncioTestCase):

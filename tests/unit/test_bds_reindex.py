@@ -16,6 +16,7 @@ from xian.services.bds.reindex import (
     BdsReindexer,
     CometBftRpcClient,
     ReindexPlan,
+    _verified_archive_height,
     datetime_to_nanos,
     parse_rfc3339_nano,
     run_bds_reindex,
@@ -93,6 +94,15 @@ def _tx_result_b64(tx_result: dict) -> str:
 
 
 class BdsReindexerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_rebuild_preflight_rejects_an_end_below_initial_height(self):
+        reindexer = BdsReindexer(
+            bds=_FakeBds(),
+            block_source=_FakeBlockSource(),
+            state_patch_manager=_FakeStatePatchManager(),
+        )
+        with self.assertRaisesRegex(ValueError, "end height must be at least 8"):
+            await reindexer.verify_rebuild_range(8, None, 7)
+
     async def test_build_plan_rejects_a_start_that_would_skip_blocks(self):
         reindexer = BdsReindexer(
             bds=_FakeBds(indexed_height=9),
@@ -501,6 +511,18 @@ class RunBdsReindexTests(unittest.IsolatedAsyncioTestCase):
     def _constants(self):
         return SimpleNamespace(STORAGE_HOME="/tmp/xian-test-storage")
 
+    async def test_archive_must_agree_with_the_local_finalized_checkpoint(self):
+        local, archive = (_FakeBlockSource(12) for _ in range(2))
+        for source in (local, archive):
+            source.blocks[12] = {
+                "block_id": {"hash": "BLOCK-12"},
+                "block": {"header": {"height": "12", "chain_id": "test-chain"}},
+            }
+            source.block_results_map[12] = {}
+        archive.block_results_map[12]["app_hash"] = base64.b64encode(bytes(32)).decode()
+        with self.assertRaisesRegex(ValueError, "archive disagrees with local block 12"):
+            await _verified_archive_height(archive, local, chain_id="test-chain", initial_height=1)
+
     async def test_trusted_archive_checks_shared_checkpoint_and_reads_pruned_history(self):
         chain_id = "test-chain"
         archive = _FakeBlockSource(latest_height=13)
@@ -522,9 +544,13 @@ class RunBdsReindexTests(unittest.IsolatedAsyncioTestCase):
         local.blocks[12] = archive.blocks[12]
         local.block_results_map[12] = archive.block_results_map[12]
         local.block = mock.AsyncMock(wraps=local.block)
+        archive.block = mock.AsyncMock(wraps=archive.block)
         bds = mock.AsyncMock(spec=BDS)
         bds.first_height = 1
         bds.get_status.return_value = {"indexed": {"indexed_height": 0}}
+        bds.initialize_storage.side_effect = lambda *args, **kwargs: self.assertEqual(
+            [call.args[0] for call in archive.block.await_args_list], [12, 1, 2]
+        )
         genesis = {
             "chain_id": chain_id,
             "abci_genesis": {
@@ -549,6 +575,7 @@ class RunBdsReindexTests(unittest.IsolatedAsyncioTestCase):
                 constants=self._constants(),
                 trusted_archive_rpc_url="http://archive:26657",
                 end_height=2,
+                reset=True,
             )
 
         local.block.assert_awaited_once_with(12)
