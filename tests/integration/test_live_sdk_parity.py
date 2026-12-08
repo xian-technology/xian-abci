@@ -50,18 +50,31 @@ def test_sdk_contract_values_and_receipts():
         contract = f"con_sdk_parity_{uuid4().hex}"
         async with XianAsync(RPC, wallet=Wallet(PRIVATE_KEY)) as client:
             deployed = await client.deploy_contract(contract, SOURCE, chi=190_000, wait_for_tx=True)
-            assert deployed.receipt and deployed.receipt.success, deployed
+            assert deployed.finalized and deployed.receipt and deployed.receipt.success, deployed
+            assert deployed.submitted, deployed
             sent = await client.send_tx(
-                contract, "store", {"text": MEMO, "amount": Decimal(AMOUNT)}, chi=20_000
+                contract,
+                "store",
+                {"text": MEMO, "amount": Decimal(AMOUNT)},
+                chi=20_000,
+                mode="checktx",
+                wait_for_tx=False,
             )
-            assert sent.accepted, sent
+            assert sent.submitted and sent.admission in ("accepted", "unknown"), sent
+            assert not sent.finalized and sent.receipt is None and sent.tx_hash, sent
             receipt = await client.wait_for_tx(sent.tx_hash)
             assert receipt.success, receipt
+            refused = await client.send_tx(
+                contract, "echo", {"value": []}, chi=20_000, nonce=sent.nonce, mode="checktx"
+            )
+            assert not refused.finalized and refused.receipt is None, refused
+            assert refused.admission == "rejected" or not refused.submitted, refused
             amount = await client.get_state(contract, "saved_amount")
             echoed = await client.send_tx(
                 contract, "echo", {"value": [amount, AMOUNT]}, chi=20_000, wait_for_tx=True
             )
-            assert echoed.receipt and echoed.receipt.success, echoed
+            assert echoed.finalized and echoed.receipt and echoed.receipt.success, echoed
+            assert echoed.submitted, echoed
             with pytest.raises((RpcError, TxNotFoundError)) as missing:
                 await client.get_tx("CD" * 32)
             return {
