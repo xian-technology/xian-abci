@@ -147,6 +147,14 @@ class SpoolStatusSnapshot:
     newest_pending: dict[str, Any] | None
 
 
+class BdsHistoryError(RuntimeError):
+    """The stored block history must be recovered before indexing can continue."""
+
+
+def initial_block_height(genesis: dict) -> int:
+    return max(int(genesis.get("initial_height") or 1), 1)
+
+
 class BDS:
     CATCHUP_RETRY_DELAY_SECONDS = 2.0
     SPOOL_COMPACTION_BATCH_SIZE = 1_000
@@ -157,6 +165,7 @@ class BDS:
         self.spool_dir = Path(config.spool_dir or ".bds-spool")
         self._catchup_task: asyncio.Task | None = None
         self._indexed_height: int | None = None
+        self._history_checked = False
         # The chain's first block (CometBFT genesis initial_height): 1, or
         # later for a chain restarted from a recovery genesis.
         self.first_height = 1
@@ -184,7 +193,6 @@ class BDS:
         self.follow_chain_start(cometbft_genesis)
         await self.open_storage()
         if reset:
-            self.clear_spool()
             await self.reset_schema()
         else:
             await self.ensure_schema()
@@ -193,7 +201,7 @@ class BDS:
             await self.process_genesis_block(cometbft_genesis)
 
     def follow_chain_start(self, cometbft_genesis: dict) -> None:
-        self.first_height = int(cometbft_genesis.get("initial_height") or 1)
+        self.first_height = initial_block_height(cometbft_genesis)
 
     def start(
         self,
@@ -207,6 +215,7 @@ class BDS:
         """Start the committed-height follower on the node's runtime loop."""
         if self._catchup_task is not None:
             return
+        self.follow_chain_start(genesis)
         from xian.services.bds.reindex import BdsReindexer, CometBftRpcClient
 
         self._block_source = CometBftRpcClient(self.config.rpc_url)
@@ -363,6 +372,7 @@ class BDS:
 
         db_status = "ok"
         db_error = None
+        history_error = None
         indexed = {
             "indexed_block_count": 0,
             "indexed_height": None,
@@ -375,7 +385,13 @@ class BDS:
         try:
             row = await self.db.fetchrow(sql.select_index_status())
             if row is not None:
-                indexed.update(dict(row))
+                self._validated_indexed_height(row)
+                indexed = {field: row[field] for field in indexed}
+        except BdsHistoryError as exc:
+            db_status = "error"
+            history_error = db_error = str(exc)
+            self._indexed_height = None
+            self._history_checked = False
         except Exception as exc:
             indexed["indexed_height"] = self._indexed_height
             db_status = "error"
@@ -419,7 +435,9 @@ class BDS:
             alerts.append(
                 {"level": "error", "code": "indexing_failed", "message": self._indexing_error}
             )
-        if db_status != "ok":
+        if history_error is not None:
+            alerts.append({"level": "error", "code": "index_history_gap", "message": history_error})
+        elif db_status != "ok":
             alerts.append(
                 {
                     "level": "error",
@@ -501,9 +519,30 @@ class BDS:
         }
 
     async def _refresh_indexed_height(self) -> int | None:
-        indexed_height = await self.db.fetchval("SELECT MAX(height) FROM blocks")
-        self._indexed_height = int(indexed_height) if indexed_height is not None else None
+        span = await self.db.fetchrow(sql.select_indexed_block_span())
+        self._indexed_height = self._validated_indexed_height(span)
+        self._history_checked = True
         return self._indexed_height
+
+    def _validated_indexed_height(self, span) -> int | None:
+        last = span["indexed_height"]
+        if last is None:
+            return None
+        first = span["indexed_first_height"]
+        native_start = span["indexed_first_native_height"]
+        if first == 0:
+            expected_count = 1 if last == 0 else last - self.first_height + 2
+            expected_native_start = None if last == 0 else self.first_height
+            if (
+                span["indexed_block_count"] == expected_count
+                and native_start == expected_native_start
+            ):
+                return last
+        raise BdsHistoryError(
+            f"BDS block history through height {last} is not contiguous from genesis "
+            f"and initial height {self.first_height}. Restore a verified BDS snapshot or "
+            "reset and rebuild from retained history."
+        )
 
     async def _run_catchup(
         self,
@@ -518,8 +557,9 @@ class BDS:
             try:
                 if not initialized:
                     await self.initialize_storage(genesis)
-                    await self._refresh_indexed_height()
                     initialized = True
+                if not self._history_checked:
+                    await self._refresh_indexed_height()
 
                 block_committed.clear()
                 local_height = committed_block_meta()["height"]
@@ -540,8 +580,12 @@ class BDS:
                     pass
             except Exception as exc:
                 self._indexing_error = (
-                    f"Indexing from block {self._next_expected_height()} failed "
-                    f"({type(exc).__name__}). Check Postgres and retained RPC history."
+                    str(exc)
+                    if isinstance(exc, BdsHistoryError)
+                    else (
+                        f"Indexing from block {self._next_expected_height()} failed "
+                        f"({type(exc).__name__}). Check Postgres and retained RPC history."
+                    )
                 )
                 logger.bind(next_height=self._next_expected_height()).exception(
                     "BDS follower failed; retrying"
@@ -757,9 +801,20 @@ class BDS:
 
         try:
             async with self.db.acquire() as connection:
-                # Read committed gives the identity query a fresh snapshot after
-                # the insert waits for another writer at the same height.
                 async with connection.transaction(isolation="read_committed"):
+                    await connection.execute(sql.lock_block_projection())
+                    indexed_height = await self._projection_tip(connection)
+                    if indexed_height is not None and height <= indexed_height:
+                        return await self._matches_indexed_block(
+                            connection, height, block_hash, payload.app_hash
+                        )
+                    if indexed_height is None:
+                        raise BdsHistoryError("Initialize BDS genesis before indexing blocks")
+                    next_height = max(indexed_height + 1, self.first_height)
+                    if height != next_height:
+                        raise BdsHistoryError(
+                            f"Expected BDS block {next_height}, received {height}"
+                        )
                     inserted_height = await connection.fetchval(
                         sql.insert_block(),
                         height,
@@ -822,6 +877,14 @@ class BDS:
             timer() - start_time,
         )
         return True
+
+    async def _projection_tip(self, connection) -> int | None:
+        if self._history_checked:
+            return await connection.fetchval("SELECT MAX(height) FROM blocks")
+        span = await connection.fetchrow(sql.select_indexed_block_span())
+        height = self._validated_indexed_height(span)
+        self._history_checked = True
+        return height
 
     @staticmethod
     async def _matches_indexed_block(

@@ -19,7 +19,7 @@ def build_parser() -> ArgumentParser:
     parser.add_argument(
         "--start-height",
         type=int,
-        help="First block height to backfill (defaults to indexed_height + 1)",
+        help="Assert the next height to index (must equal the next required height)",
     )
     parser.add_argument(
         "--end-height",
@@ -29,7 +29,7 @@ def build_parser() -> ArgumentParser:
     parser.add_argument(
         "--reset",
         action="store_true",
-        help="Reset the BDS schema and local spool before reindexing",
+        help="Reset the BDS database and rebuild from the chain's initial height",
     )
     return parser
 

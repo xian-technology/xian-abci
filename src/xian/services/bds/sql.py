@@ -582,17 +582,34 @@ def select_block_by_hash():
     """
 
 
-def select_index_status():
+def select_indexed_block_span():
     return """
     SELECT
-        (SELECT COUNT(*) FROM blocks) AS indexed_block_count,
-        (SELECT height FROM blocks ORDER BY height DESC LIMIT 1) AS indexed_height,
-        (SELECT block_hash FROM blocks ORDER BY height DESC LIMIT 1) AS indexed_block_hash,
-        (SELECT block_time FROM blocks ORDER BY height DESC LIMIT 1) AS indexed_block_time,
-        (SELECT block_time_iso FROM blocks ORDER BY height DESC LIMIT 1) AS indexed_block_time_iso,
-        (SELECT COUNT(*) FROM transactions) AS indexed_tx_count,
-        (SELECT app_hash FROM blocks ORDER BY height DESC LIMIT 1) AS indexed_app_hash;
+        COUNT(*) AS indexed_block_count,
+        MIN(height) AS indexed_first_height,
+        MIN(height) FILTER (WHERE height <> 0) AS indexed_first_native_height,
+        MAX(height) AS indexed_height
+    FROM blocks
     """
+
+
+def select_index_status():
+    return f"""
+    WITH block_span AS ({select_indexed_block_span()})
+    SELECT
+        block_span.*,
+        blocks.block_hash AS indexed_block_hash,
+        blocks.block_time AS indexed_block_time,
+        blocks.block_time_iso AS indexed_block_time_iso,
+        (SELECT COUNT(*) FROM transactions) AS indexed_tx_count,
+        blocks.app_hash AS indexed_app_hash
+    FROM block_span
+    LEFT JOIN blocks ON blocks.height = block_span.indexed_height;
+    """
+
+
+def lock_block_projection():
+    return "LOCK TABLE blocks IN SHARE ROW EXCLUSIVE MODE;"
 
 
 def select_transaction_by_hash():

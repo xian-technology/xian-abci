@@ -25,6 +25,15 @@ def _legacy_spool(bds, payload):
     (bds.spool_dir / name).write_text(json.dumps(payload.to_spool_dict()))
 
 
+def _indexed_span(height):
+    return {
+        "indexed_block_count": height + 1,
+        "indexed_height": height,
+        "indexed_first_height": 0,
+        "indexed_first_native_height": 1,
+    }
+
+
 class _RecordingBDS(BDS):
     def __init__(self, spool_dir: str, *, indexed_height: int | None = 0):
         super().__init__(BdsConfig(queue_max_size=4, spool_dir=spool_dir))
@@ -44,7 +53,7 @@ class BdsWorkerTests(unittest.IsolatedAsyncioTestCase):
             )
         )
         bds.initialize_storage = AsyncMock()
-        bds.db.fetchval = AsyncMock(return_value=4)
+        bds.db.fetchrow = AsyncMock(return_value=_indexed_span(4))
         queried, indexed = asyncio.Event(), asyncio.Event()
         published = 4
 
@@ -70,6 +79,25 @@ class BdsWorkerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(bds._indexed_height, 5)
         finally:
             await bds.close()
+
+    async def test_gapped_history_never_reports_a_ready_height(self):
+        with TemporaryDirectory() as spool_dir:
+            bds = _RecordingBDS(spool_dir)
+            bds.db.fetchrow = AsyncMock(
+                return_value={
+                    "indexed_block_count": 11,
+                    "indexed_height": 12,
+                    "indexed_first_height": 0,
+                    "indexed_first_native_height": 1,
+                    "indexed_block_hash": "BLOCK-12",
+                }
+            )
+            status = await bds.get_status(current_block_height=12)
+
+            self.assertIsNone(status["indexed"]["indexed_height"])
+            self.assertIsNone(status["height_lag"])
+            self.assertEqual(status["db_status"], "error")
+            self.assertIn("index_history_gap", [alert["code"] for alert in status["alerts"]])
 
     async def test_rpc_follower_retries_the_failed_height_without_a_spool(self):
         with TemporaryDirectory() as root:
@@ -98,7 +126,7 @@ class BdsWorkerTests(unittest.IsolatedAsyncioTestCase):
         bds.CATCHUP_RETRY_DELAY_SECONDS = 0
         # Resume from block 8 in Postgres after it becomes available.
         bds.initialize_storage = AsyncMock(side_effect=[ConnectionRefusedError(), None])
-        bds.db.fetchval = AsyncMock(return_value=8)
+        bds.db.fetchrow = AsyncMock(return_value=_indexed_span(8))
         entered, release, caught_up, commit = (asyncio.Event() for _ in range(4))
         head = {"height": 9}
         indexed = []
@@ -138,8 +166,7 @@ class BdsWorkerTests(unittest.IsolatedAsyncioTestCase):
             bds.db.pool.get_min_size.return_value = 2
             bds.db.fetchrow = AsyncMock(
                 return_value={
-                    "indexed_block_count": 10,
-                    "indexed_height": 9,
+                    **_indexed_span(9),
                     "indexed_block_hash": "BLOCK-9",
                     "indexed_block_time": 9,
                     "indexed_block_time_iso": datetime(2026, 1, 1, tzinfo=UTC),
@@ -178,8 +205,7 @@ class BdsWorkerTests(unittest.IsolatedAsyncioTestCase):
             Path(spool_dir).mkdir(parents=True, exist_ok=True)
             bds.db.fetchrow = AsyncMock(
                 return_value={
-                    "indexed_block_count": 16700,
-                    "indexed_height": 16647,
+                    **_indexed_span(16647),
                     "indexed_block_hash": "BLOCK-16647",
                     "indexed_block_time": 16647,
                     "indexed_block_time_iso": datetime(2026, 1, 1, tzinfo=UTC),
@@ -258,7 +284,7 @@ class BdsWorkerTests(unittest.IsolatedAsyncioTestCase):
             Path(spool_dir).mkdir(parents=True, exist_ok=True)
             _legacy_spool(bds, _payload(11, "A"))
             _legacy_spool(bds, _payload(12, "B"))
-            bds.db.fetchval = AsyncMock(side_effect=[10, 12])
+            bds.db.fetchval = AsyncMock(return_value=12)
             bds.db.fetch = AsyncMock(
                 return_value=[
                     {"height": 11, "block_hash": "A", "app_hash": "APP-11"},
@@ -266,15 +292,17 @@ class BdsWorkerTests(unittest.IsolatedAsyncioTestCase):
                 ]
             )
             bds.db.fetchrow = AsyncMock(
-                return_value={
-                    "indexed_block_count": 12,
-                    "indexed_height": 12,
-                    "indexed_block_hash": "BLOCK-12",
-                    "indexed_block_time": 12,
-                    "indexed_block_time_iso": datetime(2026, 1, 12, tzinfo=UTC),
-                    "indexed_tx_count": 2,
-                    "indexed_app_hash": "APP-12",
-                }
+                side_effect=[
+                    _indexed_span(10),
+                    {
+                        **_indexed_span(12),
+                        "indexed_block_hash": "BLOCK-12",
+                        "indexed_block_time": 12,
+                        "indexed_block_time_iso": datetime(2026, 1, 12, tzinfo=UTC),
+                        "indexed_tx_count": 2,
+                        "indexed_app_hash": "APP-12",
+                    },
+                ]
             )
 
             result = await bds.drain_spool(timeout_seconds=0.5)
@@ -291,7 +319,7 @@ class BdsWorkerTests(unittest.IsolatedAsyncioTestCase):
             bds.config = BdsConfig(queue_max_size=1, spool_dir=spool_dir)
             _legacy_spool(bds, _payload(12, "FUTURE"))
             bds.db.fetchval = AsyncMock(return_value=10)
-            bds.db.fetchrow = AsyncMock(return_value=None)
+            bds.db.fetchrow = AsyncMock(side_effect=[_indexed_span(10), None])
 
             result = await bds.drain_spool(timeout_seconds=0.1)
             await bds.close()

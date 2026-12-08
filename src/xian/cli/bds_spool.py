@@ -45,7 +45,9 @@ def _require_offline(command: str, acknowledged: bool) -> None:
 
 
 async def _run_compact() -> dict:
-    bds = BDS(config=resolve_bds_config(Constants()))
+    constants = Constants()
+    bds = BDS(config=resolve_bds_config(constants))
+    bds.follow_chain_start(load_genesis_data(constants))
     try:
         await bds.open_storage()
         await bds.ensure_schema()
