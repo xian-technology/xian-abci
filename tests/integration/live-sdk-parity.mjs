@@ -12,6 +12,19 @@ const receipt = await client.waitForTx(hash, { timeoutMs: 10_000 });
 if (!receipt.success || !receipt.transaction) {
   throw new Error(`Failed transaction ${hash}`);
 }
+const refused = await client.sendTx({
+  sender: signer.address,
+  signer,
+  contract,
+  function: "echo",
+  kwargs: { value: ["JavaScript stale nonce"] },
+  nonce: receipt.transaction.payload.nonce,
+  chi: 20_000,
+  mode: "checktx"
+});
+if (refused.finalized || refused.receipt || (refused.admission !== "rejected" && refused.submitted)) {
+  throw new Error("the JavaScript stale transaction did not receive a definitive refusal");
+}
 const amount = await client.getState(contract, "saved_amount");
 const receiptResult = receipt.execution.result;
 const echoed = await client.sendTx({
@@ -24,7 +37,7 @@ const echoed = await client.sendTx({
   waitForTx: true,
   timeoutMs: 10_000
 });
-if (!echoed.receipt?.success) {
+if (!echoed.finalized || !echoed.receipt?.success || !echoed.submitted) {
   throw new Error("the JavaScript replay transaction did not execute successfully");
 }
 const missingTx = await client.getTx("CD".repeat(32)).then(
