@@ -46,6 +46,13 @@ adds.
 
 ## Approved changes since the corpora were frozen
 
+`xian-admission-8` commits compiler diagnostics in the authored source's
+coordinates. The failed-deployment ABCI test checks the range in the receipt
+and verifies that the failed contract is absent from state. Comparing the
+same deployment on both revisions changed only the diagnostic range in its
+serialized `ExecTxResult`. The policy changes nine application roots and
+their copies in `system_blocks.json`. All other frozen bytes match.
+
 `xian-admission-7` applies the transaction identifier rule to V2 contract
 exports and named parameters. The genesis policy changes nine application
 roots and their copies in the serialized FinalizeBlock responses in
