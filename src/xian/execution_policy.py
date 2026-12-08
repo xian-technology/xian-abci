@@ -16,7 +16,7 @@ VM_EXECUTION_REVISION = "xvm-execution-17"
 SET_CODEC = "xian-set-1"
 # Contract admission (compiler-core) and transaction admission (fastpath-core,
 # linked into vm-core) are consensus rules like execution.
-COMPILER_ADMISSION_REVISION = "xian-admission-6"
+COMPILER_ADMISSION_REVISION = "xian-admission-7"
 TX_ADMISSION_REVISION = "xian-fastpath-admission-4"
 ACCOUNT_AUTHORIZATION_REVISION = "xian-account-authorization-2"
 EXECUTION_POLICY_KEY = "__execution_policy"
