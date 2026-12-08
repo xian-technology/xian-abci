@@ -21,7 +21,7 @@ from xian.execution_policy import (
     validate_execution_policy,
     validate_genesis_execution_policy,
 )
-from xian.services.bds.bds import BDS
+from xian.services.bds.bds import BDS, initial_block_height
 from xian.services.bds.payloads import BdsBlockPayload, BdsTransactionPayload
 from xian.services.bds.runtime import resolve_bds_config
 from xian.services.bds.serializer import utc_datetime
@@ -154,6 +154,11 @@ class ReindexPlan:
         return self.indexed_height
 
 
+def _check_start_height(start_height: int | None, expected: int) -> None:
+    if start_height is not None and start_height != expected:
+        raise ValueError(f"BDS reindex must append contiguously; next indexed height is {expected}")
+
+
 def finalized_app_hash(block_results: dict[str, Any]) -> str:
     """CometBFT encodes ResponseFinalizeBlock.app_hash as base64 in block_results."""
     digest = base64.b64decode(block_results["app_hash"], validate=True)
@@ -193,12 +198,12 @@ class BdsReindexer:
         await self._validate_source_policy()
         latest_height = await self.block_source.latest_height()
         status = await self.bds.get_status(current_block_height=latest_height)
+        if status.get("db_status") == "error":
+            raise RuntimeError(status["db_error"])
         indexed_height = status["indexed"]["indexed_height"]
 
-        next_height = (indexed_height or 0) + 1
-        resolved_start = max(
-            next_height if start_height is None else start_height, self.bds.first_height, 1
-        )
+        next_height = max((indexed_height or 0) + 1, self.bds.first_height)
+        _check_start_height(start_height, next_height)
 
         resolved_end = latest_height if end_height is None else end_height
         resolved_end = min(resolved_end, latest_height)
@@ -206,7 +211,7 @@ class BdsReindexer:
         return ReindexPlan(
             latest_height=latest_height,
             indexed_height=indexed_height,
-            start_height=resolved_start,
+            start_height=next_height,
             end_height=resolved_end,
         )
 
@@ -404,6 +409,8 @@ async def run_bds_reindex(
     try:
         validate_genesis_execution_policy(cometbft_genesis)
         await _validate_source_policies(block_source, trusted_block_source)
+        if reset:
+            _check_start_height(start_height, initial_block_height(cometbft_genesis))
         await bds.initialize_storage(cometbft_genesis, reset=reset)
         with Driver(vm_profile=VM_EXECUTION_MODE, storage_home=constants.STORAGE_HOME) as driver:
             state_patch_manager = StatePatchManager(driver, chain_id=chain_id)

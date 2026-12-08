@@ -93,6 +93,16 @@ def _tx_result_b64(tx_result: dict) -> str:
 
 
 class BdsReindexerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_build_plan_rejects_a_start_that_would_skip_blocks(self):
+        reindexer = BdsReindexer(
+            bds=_FakeBds(indexed_height=9),
+            block_source=_FakeBlockSource(latest_height=12),
+            state_patch_manager=_FakeStatePatchManager(),
+        )
+
+        with self.assertRaisesRegex(ValueError, "next indexed height is 10"):
+            await reindexer.build_plan(start_height=12)
+
     async def test_build_plan_defaults_to_indexed_height_plus_one(self):
         reindexer = BdsReindexer(
             bds=_FakeBds(indexed_height=9),

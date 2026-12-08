@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import unittest
+from dataclasses import replace
 from datetime import UTC, datetime
 from uuid import uuid4
 
@@ -48,6 +49,14 @@ class _FakeConnection:
         return len(self.fetchval_calls)
 
     async def fetchrow(self, query: str, *args):
+        if query == sql.select_indexed_block_span():
+            last = 11 if self.block_identity is None else 12
+            return {
+                "indexed_first_height": 0,
+                "indexed_first_native_height": 1,
+                "indexed_height": last,
+                "indexed_block_count": last + 1,
+            }
         assert query == sql.select_block_identity()
         self.fetchrow_calls.append((query, args))
         return self.block_identity
@@ -87,17 +96,13 @@ class _FakePool:
 class BdsConcurrentPersistenceTests(unittest.IsolatedAsyncioTestCase):
     async def test_concurrent_block_replay_projects_writes_once(self):
         barrier = asyncio.Barrier(2)
+        sync_writers = False
 
         class ConcurrentInsertConnection(asyncpg.Connection):
             async def execute(self, query, *args, **kwargs):
-                if query == sql.insert_block():
+                if sync_writers and query == sql.lock_block_projection():
                     await barrier.wait()
                 return await super().execute(query, *args, **kwargs)
-
-            async def fetchval(self, query, *args, **kwargs):
-                if query == sql.insert_block():
-                    await barrier.wait()
-                return await super().fetchval(query, *args, **kwargs)
 
         dsn = os.environ["XIAN_TEST_BDS_DSN"]
         schema = f"bds_replay_{uuid4().hex}"
@@ -107,6 +112,7 @@ class BdsConcurrentPersistenceTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(admin.execute, f"DROP SCHEMA {schema} CASCADE")
 
         bds = BDS(BdsConfig())
+        bds.first_height = 12
         bds.db.pool = await asyncpg.create_pool(
             dsn,
             min_size=2,
@@ -130,6 +136,7 @@ class BdsConcurrentPersistenceTests(unittest.IsolatedAsyncioTestCase):
             await connection.execute(
                 sql.upsert_execution_policy(), json.dumps(current_execution_policy()), now
             )
+            await connection.fetchval(sql.insert_block(), 0, "GENESIS", 0, now, 0, "GENESIS", now)
 
         key = "con_settings.enabled"
         tx_data = {"sender": "alice", "nonce": 1, "contract": "con_settings", "function": "set"}
@@ -153,6 +160,11 @@ class BdsConcurrentPersistenceTests(unittest.IsolatedAsyncioTestCase):
             state_patch_hash="PATCH-12",
         )
 
+        ahead = replace(payload, block_meta={"height": 13, "hash": "BLOCK-13", "nanos": 13})
+        self.assertFalse(await bds.persist_block(ahead))
+        self.assertEqual(await bds.db.fetchval("SELECT COUNT(*) FROM blocks"), 1)
+
+        sync_writers = True
         async with asyncio.timeout(10):
             persisted = await asyncio.gather(bds.persist_block(payload), bds.persist_block(payload))
 
@@ -486,7 +498,9 @@ def balance_of(address: str):
             connection.fetchrow_calls,
             [(sql.select_block_identity(), (12,))],
         )
-        self.assertEqual([query for query, _ in connection.execute_calls], [sql.insert_block()])
+        self.assertEqual(
+            [query for query, _ in connection.execute_calls], [sql.lock_block_projection()]
+        )
 
     async def test_persist_block_rejects_existing_mismatched_block_identity(self):
         payload = BdsBlockPayload(
@@ -507,7 +521,7 @@ def balance_of(address: str):
                 self.assertFalse(await bds.persist_block(payload))
                 self.assertEqual(connection.fetchrow_calls, [(sql.select_block_identity(), (12,))])
                 self.assertEqual(
-                    [query for query, _ in connection.execute_calls], [sql.insert_block()]
+                    [query for query, _ in connection.execute_calls], [sql.lock_block_projection()]
                 )
 
     async def test_persist_transaction_accepts_null_rewards(self):
