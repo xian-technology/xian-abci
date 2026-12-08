@@ -351,6 +351,10 @@ async fn websocket_publishes_new_commits_to_existing_clients_in_subscription_ord
         let transaction = socket_reply(&mut socket).await;
         assert_eq!(transaction["id"], 2);
         assert_eq!(
+            transaction["result"]["data"]["value"]["TxResult"]["result"]["data"],
+            "e30=" // The execution receipt contains the bytes of {}.
+        );
+        assert_eq!(
             transaction["result"]["data"]["value"]["TxResult"]["height"],
             height
         );

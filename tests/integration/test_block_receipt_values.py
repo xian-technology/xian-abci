@@ -7,13 +7,18 @@ keep them; an exception's list and dict arguments reach the receipt whole.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from contracting.local import ContractingClient
+from google.protobuf.json_format import MessageToDict
 from xian_runtime_types.decimal import ContractingDecimal
 
+from tendermint.abci.types_pb2 import ExecTxResult
+from xian.dashboard.app import SubscriptionManager, _handle_cometbft_event
 from xian.fee_policy import TxFeePolicy
 from xian.processor import TxProcessor
 from xian.utils.encoding import encode_abci_json
@@ -174,3 +179,40 @@ def test_native_receipt_projection_modes_match_python(chain, function):
     expected = _receipt_bytes(chain, function)
     client.raw_driver.rollback()
     assert _receipt_bytes(chain, function, receipt_details=False) == expected
+
+
+@pytest.mark.parametrize("function", ["members", "fail"])
+def test_dashboard_watches_actual_native_receipt_writes(chain, function):
+    receipt = _receipt_bytes(chain, function, receipt_details=False)
+    payload = json.loads(receipt)
+    status = payload["status"]
+    assert status == (0 if function == "members" else 1)
+    key = "con_values.kept" if status == 0 else f"currency.balances:{ALICE}"
+    values = {row["key"]: row["value"] for row in payload["state"]}
+    subscription = SubscriptionManager()
+    client = object()
+    subscription.add_client(client)
+    subscription.handle_message(client, {"action": "subscribe", "type": "state_v2", "key": key})
+    event = MessageToDict(ExecTxResult(code=status, data=receipt))
+
+    with patch("xian.dashboard.app._queue_dashboard_ws_message") as queue:
+        asyncio.run(
+            _handle_cometbft_event(
+                {"subscriptions": subscription},
+                {
+                    "result": {
+                        "data": {
+                            "type": "tendermint/event/Tx",
+                            "value": {"TxResult": {"result": event}},
+                        }
+                    }
+                },
+            )
+        )
+
+    queue.assert_called_once()
+    assert json.loads(queue.call_args.args[2]) == {
+        "type": "state_change_v2",
+        "key": key,
+        "value": values[key],
+    }

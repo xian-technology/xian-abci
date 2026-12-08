@@ -613,6 +613,7 @@ class SubscriptionManager:
 
         {"action": "subscribe", "type": "state", "key": "currency.balances:alice"}
         {"action": "subscribe", "type": "state", "key": "currency.balances:*"}
+        {"action": "subscribe", "type": "state_v2", "key": "con_token.rows:", "match": "prefix"}
         {"action": "subscribe", "type": "event", "contract": "currency", "event": "Transfer"}
         {"action": "subscribe", "type": "event", "contract": "*"}
         {"action": "unsubscribe", "type": "state", "key": "currency.balances:alice"}
@@ -631,6 +632,8 @@ class SubscriptionManager:
     ):
         # ws -> set of state key patterns
         self._state_subs: dict[web.WebSocketResponse, set[str]] = {}
+        # ws -> set of (match mode, literal receipt key or prefix)
+        self._state_v2_subs: dict[web.WebSocketResponse, set[tuple[str, str]]] = {}
         # ws -> list of {"contract": pattern, "event": pattern | None}
         self._event_subs: dict[web.WebSocketResponse, list[dict]] = {}
         self._max_state_subscriptions_per_client = _normalized_positive_int(
@@ -646,7 +649,18 @@ class SubscriptionManager:
 
     def remove_client(self, ws: web.WebSocketResponse) -> None:
         self._state_subs.pop(ws, None)
+        self._state_v2_subs.pop(ws, None)
         self._event_subs.pop(ws, None)
+
+    @property
+    def has_state_v2_subscribers(self) -> bool:
+        return bool(self._state_v2_subs)
+
+    def _state_limit_reached(self, ws: web.WebSocketResponse) -> bool:
+        return (
+            len(self._state_subs.get(ws, ())) + len(self._state_v2_subs.get(ws, ()))
+            >= self._max_state_subscriptions_per_client
+        )
 
     def handle_message(self, ws: web.WebSocketResponse, data: dict) -> dict:
         """Process a subscription message and return a response dict."""
@@ -658,16 +672,22 @@ class SubscriptionManager:
             return self._unsubscribe(ws, data)
         elif action == "unsubscribe_all":
             self._state_subs.get(ws, set()).clear()
+            self._state_v2_subs.pop(ws, None)
             if ws in self._event_subs:
                 self._event_subs[ws].clear()
             return {"status": "ok", "action": "unsubscribe_all"}
         elif action == "list":
-            return {
+            response = {
                 "status": "ok",
                 "action": "list",
                 "state": sorted(self._state_subs.get(ws, set())),
                 "events": self._event_subs.get(ws, []),
             }
+            if filters := self._state_v2_subs.get(ws):
+                response["state_v2"] = [
+                    {"key": key, "match": mode} for mode, key in sorted(filters)
+                ]
+            return response
         else:
             return {"status": "error", "message": f"unknown action: {action}"}
 
@@ -678,7 +698,7 @@ class SubscriptionManager:
             if not key:
                 return {"status": "error", "message": "missing key"}
             subs = self._state_subs.setdefault(ws, set())
-            if key not in subs and len(subs) >= self._max_state_subscriptions_per_client:
+            if key not in subs and self._state_limit_reached(ws):
                 return {
                     "status": "error",
                     "message": "state subscription limit reached",
@@ -690,6 +710,8 @@ class SubscriptionManager:
                 "type": "state",
                 "key": key,
             }
+        elif sub_type == "state_v2":
+            return self._update_state_v2(ws, data, subscribe=True)
         elif sub_type == "event":
             contract = data.get("contract", "*")
             event = data.get("event")
@@ -722,6 +744,8 @@ class SubscriptionManager:
                 "type": "state",
                 "key": key,
             }
+        elif sub_type == "state_v2":
+            return self._update_state_v2(ws, data, subscribe=False)
         elif sub_type == "event":
             contract = data.get("contract", "*")
             event = data.get("event")
@@ -738,6 +762,33 @@ class SubscriptionManager:
         else:
             return {"status": "error", "message": f"unknown type: {sub_type}"}
 
+    def _update_state_v2(self, ws: web.WebSocketResponse, data: dict, *, subscribe: bool) -> dict:
+        key = data.get("key")
+        mode = data.get("match", "exact")
+        if not isinstance(key, str) or not key:
+            return {"status": "error", "message": "key must be a non-empty string"}
+        if mode not in ("exact", "prefix"):
+            return {"status": "error", "message": "match must be exact or prefix"}
+
+        entry = (mode, key)
+        filters = self._state_v2_subs.get(ws, set())
+        if subscribe:
+            if entry not in filters and self._state_limit_reached(ws):
+                return {"status": "error", "message": "state subscription limit reached"}
+            filters.add(entry)
+            self._state_v2_subs[ws] = filters
+        else:
+            filters.discard(entry)
+            if not filters:
+                self._state_v2_subs.pop(ws, None)
+        return {
+            "status": "ok",
+            "action": "subscribe" if subscribe else "unsubscribe",
+            "type": "state_v2",
+            "key": key,
+            "match": mode,
+        }
+
     def match_state(self, key: str) -> list[web.WebSocketResponse]:
         """Return all WS clients subscribed to this state key."""
         matched = []
@@ -747,6 +798,16 @@ class SubscriptionManager:
                     matched.append(ws)
                     break
         return matched
+
+    def match_state_v2(self, key: str) -> list[web.WebSocketResponse]:
+        return [
+            ws
+            for ws, filters in self._state_v2_subs.items()
+            if any(
+                key == pattern if mode == "exact" else key.startswith(pattern)
+                for mode, pattern in filters
+            )
+        ]
 
     def match_event(self, contract: str, event: str) -> list[web.WebSocketResponse]:
         """Return all WS clients subscribed to this contract event."""
@@ -892,6 +953,41 @@ async def _handle_new_block(app: web.Application, event_data: dict) -> None:
     await _broadcast(app, message)
 
 
+def _receipt_state(encoded: object) -> list:
+    if not isinstance(encoded, str):
+        return []
+    try:
+        receipt = json.loads(base64.b64decode(encoded, validate=True).decode("utf-8"))
+    except (ValueError, RecursionError):
+        return []
+    state = receipt.get("state") if isinstance(receipt, dict) else None
+    return state if isinstance(state, list) else []
+
+
+def _publish_receipt_state(app: web.Application, encoded: object) -> None:
+    subs: SubscriptionManager = app["subscriptions"]
+    if not subs.has_state_v2_subscribers:
+        return
+    for write in _receipt_state(encoded):
+        if (
+            not isinstance(write, dict)
+            or not isinstance(key := write.get("key"), str)
+            or "value" not in write
+        ):
+            continue
+        matched = subs.match_state_v2(key)
+        if matched:
+            try:
+                msg = json.dumps(
+                    {"type": "state_change_v2", "key": key, "value": write["value"]},
+                    allow_nan=False,
+                )
+            except (ValueError, RecursionError):
+                continue
+            for ws in matched:
+                _queue_dashboard_ws_message(app, ws, msg)
+
+
 async def _handle_tx_event(app: web.Application, event_data: dict) -> None:
     """Route per-tx state changes and contract events to subscribers."""
     subs: SubscriptionManager = app["subscriptions"]
@@ -944,6 +1040,8 @@ async def _handle_tx_event(app: web.Application, event_data: dict) -> None:
                 )
                 for ws in matched:
                     _queue_dashboard_ws_message(app, ws, msg)
+
+    _publish_receipt_state(app, result.get("data"))
 
 
 async def _close_dashboard_ws_client(
