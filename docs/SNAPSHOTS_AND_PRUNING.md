@@ -198,29 +198,41 @@ Use the dedicated BDS snapshot CLI:
 uv run xian-bds-snapshot export
 uv run xian-bds-snapshot export --output-path ./xian-bds-snapshot.tar.gz
 uv run xian-bds-snapshot import --input-path ./xian-bds-snapshot.tar.gz
-uv run xian-bds-snapshot import --input-path ./xian-bds-snapshot.tar.gz --clear-spool
+uv run xian-bds-snapshot import --input-path ./xian-bds-snapshot.tar.gz --expected-sha256 <digest>
 ```
 
-Important properties:
-
-- exports and imports the BDS schema and indexed chain data
-- helps bootstrap or recover the local index faster
-- validates imported indexed-head metadata against a trusted RPC block source
-- can optionally clear the local spool before import
-- does not affect consensus or the application snapshot lifecycle
+Stop the live BDS writer during import. The default import checks the snapshot
+checkpoint against the local node's finalized block and application hash. When
+the node has pruned that checkpoint, use `--expected-sha256` with the archive
+digest from an independently trusted publisher. This mode checks the recorded
+chain ID and genesis digest against the local genesis. Both modes check the
+execution policy, contiguous block table, and agreement between the block table
+and the advertised checkpoint. The database replacement commits atomically.
+`--clear-spool` removes local spool files after a successful import. Snapshots
+with an earlier header root for the indexed block need a fresh export with the
+finalized root before recovery.
 
 BDS wakes after commit and pulls each missing block and its execution receipts
-from CometBFT RPC. The Postgres block row and all its projections commit in
-one transaction. After a restart BDS resumes at the next height, respecting
-the genesis initial height. Its recovery window is the retained range of both
-blocks and ABCI results. For longer outages configure a trusted archival
-`bds.rpc_url` or restore a matching BDS snapshot.
+from local node RPC by default. The Postgres block row and all its projections
+commit in one transaction at the next height, respecting the genesis initial
+height. A database with missing historical blocks reports `index_history_gap`
+and withholds its indexed height. Recover by restoring a verified BDS snapshot
+or stopping the writer and running `xian-bds-reindex --reset` from the chain's
+initial height. Reset preserves legacy spool files. An explicit `--start-height`
+must equal the next required height.
+
+A rebuild needs both blocks and execution results. When the local node has
+pruned the required history, `xian-bds-reindex --trusted-archive-rpc-url <url>`
+uses an operator-trusted archive. The archive must agree with the local node at
+a shared finalized checkpoint. It supplies the older blocks and receipts, and
+the reindex range ends at or before that checkpoint. `--rpc-url` instead checks
+the supplied source against retained local data at every requested height.
 
 A node upgraded with existing spool files can drain them with the node stopped
 using `xian-bds-spool drain --offline`. This is particularly important when
 the corresponding RPC history has been pruned. Live indexing creates no spool
-files. After RPC recovery, `xian-bds-spool compact --offline` can reclaim
-legacy files through the indexed height.
+files. After RPC recovery, `xian-bds-spool compact --offline` reclaims a legacy
+file after checking its height, block hash and app hash against the index.
 
 ## Pruning
 

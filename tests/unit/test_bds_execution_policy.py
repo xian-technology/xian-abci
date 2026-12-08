@@ -149,12 +149,12 @@ def test_snapshot_preflight_rejects_before_reset(policy, row_policy, omit):
     from xian.services.bds.snapshot import import_bds_snapshot
 
     bds = BDS(BdsConfig())
-    bds.reset_schema = AsyncMock()
+    bds.replace_schema = AsyncMock()
     with TemporaryDirectory() as directory:
         archive = _snapshot_archive(directory, policy=policy, row_policy=row_policy, omit=omit)
         with pytest.raises((ValueError, FileNotFoundError)):
             asyncio.run(import_bds_snapshot(bds=bds, snapshot_path=archive, clear_spool=True))
-    bds.reset_schema.assert_not_awaited()
+    bds.replace_schema.assert_not_awaited()
 
 
 @pytest.mark.parametrize("runtime_json", ['{"n":-0}', '{"n":1e-400}', '{"__fixed__":"1.0"}'])
@@ -284,7 +284,9 @@ def test_fresh_database_stamps_schema_and_policy_in_transaction():
 
 @pytest.mark.parametrize("policy", [{}, current_execution_policy()])
 def test_snapshot_export_policy_and_typed_jsonb_roundtrip(policy):
-    from test_bds_snapshot import _FakeBds, _FakeConnection
+    from hashlib import sha256
+
+    from test_bds_snapshot import _block_row, _chain_genesis, _FakeBds, _FakeConnection
     from xian_runtime_types.encoding import decode, encode
 
     from xian.services.bds.snapshot import export_bds_snapshot, import_bds_snapshot
@@ -296,18 +298,26 @@ def test_snapshot_export_policy_and_typed_jsonb_roundtrip(policy):
             {"key": "schema_version", "value": str(sql.SCHEMA_VERSION), "updated_at": now},
             {"key": "execution_policy", "value": json.dumps(policy), "updated_at": now},
         ],
+        "blocks": [_block_row(0, "GENESIS", "GENESIS", now)],
         "state": [
             {
                 "key": "con.s",
                 "value": wire,
                 "last_change_id": 1,
                 "last_tx_hash": "TX",
-                "last_block_height": 1,
+                "last_block_height": 0,
                 "updated_at": now,
             }
         ],
     }
-    status = {"indexed": {"indexed_height": None}, "spool_pending_count": 0}
+    status = {
+        "indexed": {
+            "indexed_height": 0,
+            "indexed_block_hash": "GENESIS",
+            "indexed_app_hash": "GENESIS",
+        },
+        "spool_pending_count": 0,
+    }
     with TemporaryDirectory() as directory:
         path = Path(directory) / "snapshot.tar.gz"
         bds = _FakeBds(_FakeConnection(rows), status)
@@ -316,10 +326,18 @@ def test_snapshot_export_policy_and_typed_jsonb_roundtrip(policy):
                 asyncio.run(export_bds_snapshot(bds=bds, output_path=path))
             assert not path.exists()
             return
-        asyncio.run(export_bds_snapshot(bds=bds, output_path=path))
+        genesis = _chain_genesis()
+        asyncio.run(export_bds_snapshot(bds=bds, output_path=path, genesis=genesis))
         connection = _FakeConnection({})
         destination = _FakeBds(connection, status)
-        asyncio.run(import_bds_snapshot(bds=destination, snapshot_path=path))
+        asyncio.run(
+            import_bds_snapshot(
+                bds=destination,
+                snapshot_path=path,
+                genesis=genesis,
+                expected_sha256=sha256(path.read_bytes()).hexdigest(),
+            )
+        )
         restored = connection.inserted["state"][0][1]
         assert restored == wire
         assert isinstance(decode(restored), ContractingSet)

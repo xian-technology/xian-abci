@@ -182,6 +182,40 @@ def _indexed_receipt_fields(block_results: dict[str, Any]) -> list[tuple[int, st
     ]
 
 
+async def read_finalized_checkpoint(
+    source: RpcBlockSource, height: int, chain_id: str | None
+) -> tuple[str, str]:
+    block, results = await asyncio.gather(source.block(height), source.block_results(height))
+    header = block["block"]["header"]
+    if int(header["height"]) != height or int(results["height"]) != height:
+        raise ValueError(f"RPC returned the wrong height for BDS checkpoint {height}")
+    if chain_id is not None and header.get("chain_id") != chain_id:
+        raise ValueError(f"RPC returned a different chain for BDS checkpoint {height}")
+    block_hash = block["block_id"]["hash"]
+    if not isinstance(block_hash, str) or not block_hash:
+        raise ValueError(f"RPC returned no block hash for BDS checkpoint {height}")
+    return block_hash.upper(), finalized_app_hash(results)
+
+
+async def _verified_archive_height(
+    archive: RpcBlockSource, local: RpcBlockSource, *, chain_id: str, initial_height: int
+) -> int:
+    if not chain_id:
+        raise ValueError("Trusted BDS archive recovery requires a local genesis chain ID")
+    checkpoint_height = min(await asyncio.gather(archive.latest_height(), local.latest_height()))
+    if checkpoint_height < initial_height:
+        raise ValueError(
+            "Trusted BDS archive and local node have no committed checkpoint in common"
+        )
+    archive_checkpoint, local_checkpoint = await asyncio.gather(
+        read_finalized_checkpoint(archive, checkpoint_height, chain_id),
+        read_finalized_checkpoint(local, checkpoint_height, chain_id),
+    )
+    if archive_checkpoint != local_checkpoint:
+        raise ValueError(f"Trusted BDS archive disagrees with local block {checkpoint_height}")
+    return checkpoint_height
+
+
 class BdsReindexer:
     def __init__(
         self,
@@ -192,6 +226,7 @@ class BdsReindexer:
         trusted_block_source: RpcBlockSource | None = None,
         chain_id: str | None = None,
         read_committed_block: Callable[[int], Awaitable[tuple[dict, dict]]] | None = None,
+        archive_checkpoint_height: int | None = None,
     ):
         self.chain_id = chain_id
         self.bds = bds
@@ -199,6 +234,7 @@ class BdsReindexer:
         self.state_patch_manager = state_patch_manager
         self.trusted_block_source = trusted_block_source
         self._read_committed_block = read_committed_block or self._read_block_and_results
+        self.archive_checkpoint_height = archive_checkpoint_height
         self._policy_validated = False
 
     async def _validate_source_policy(self) -> None:
@@ -213,7 +249,7 @@ class BdsReindexer:
         end_height: int | None = None,
     ) -> ReindexPlan:
         await self._validate_source_policy()
-        latest_height = await self.block_source.latest_height()
+        latest_height = await self._latest_height()
         status = await self.bds.get_status(current_block_height=latest_height)
         if status.get("db_status") == "error":
             raise RuntimeError(status["db_error"])
@@ -231,6 +267,21 @@ class BdsReindexer:
             start_height=next_height,
             end_height=resolved_end,
         )
+
+    async def _latest_height(self) -> int:
+        if self.archive_checkpoint_height is not None:
+            return self.archive_checkpoint_height
+        return await self.block_source.latest_height()
+
+    async def verify_rebuild_range(self, first_height: int, end_height: int | None) -> None:
+        if end_height is not None and end_height < first_height:
+            raise ValueError(f"BDS rebuild end height must be at least {first_height}")
+        latest_height = await self._latest_height()
+        if latest_height >= first_height:
+            await self.build_payload(first_height)
+            last_height = latest_height if end_height is None else min(end_height, latest_height)
+            if last_height != first_height:
+                await self.build_payload(last_height)
 
     async def reindex_range(self, plan: ReindexPlan) -> int:
         persisted = 0
@@ -435,15 +486,18 @@ async def run_bds_reindex(
     *,
     constants: Constants,
     rpc_url: str | None = None,
+    trusted_archive_rpc_url: str | None = None,
     start_height: int | None = None,
     end_height: int | None = None,
     reset: bool = False,
 ) -> ReindexPlan:
+    if rpc_url and trusted_archive_rpc_url:
+        raise ValueError("Choose either an RPC source or a trusted archival RPC")
     cometbft_genesis = load_genesis_data(constants)
     chain_id = cometbft_genesis.get("chain_id")
     bds_config = resolve_bds_config(constants)
     bds = BDS(config=bds_config)
-    source_rpc_url = resolve_rpc_url(constants, rpc_url)
+    source_rpc_url = resolve_rpc_url(constants, rpc_url or trusted_archive_rpc_url)
     trusted_rpc_url = resolve_rpc_url(constants)
     block_source = CometBftRpcClient(source_rpc_url)
     trusted_block_source = (
@@ -452,9 +506,14 @@ async def run_bds_reindex(
     try:
         validate_genesis_execution_policy(cometbft_genesis)
         await _validate_source_policies(block_source, trusted_block_source)
+        first_height = initial_block_height(cometbft_genesis)
+        archive_checkpoint_height = None
+        if trusted_archive_rpc_url and trusted_block_source is not None:
+            archive_checkpoint_height = await _verified_archive_height(
+                block_source, trusted_block_source, chain_id=chain_id, initial_height=first_height
+            )
         if reset:
-            _check_start_height(start_height, initial_block_height(cometbft_genesis))
-        await bds.initialize_storage(cometbft_genesis, reset=reset)
+            _check_start_height(start_height, first_height)
         with Driver(vm_profile=VM_EXECUTION_MODE, storage_home=constants.STORAGE_HOME) as driver:
             state_patch_manager = StatePatchManager(driver, chain_id=chain_id)
             state_patch_manager.load_patches(resolve_state_patch_dir(constants))
@@ -462,9 +521,13 @@ async def run_bds_reindex(
                 bds=bds,
                 block_source=block_source,
                 state_patch_manager=state_patch_manager,
-                trusted_block_source=trusted_block_source,
+                trusted_block_source=None if trusted_archive_rpc_url else trusted_block_source,
                 chain_id=chain_id,
+                archive_checkpoint_height=archive_checkpoint_height,
             )
+            if reset:
+                await reindexer.verify_rebuild_range(first_height, end_height)
+            await bds.initialize_storage(cometbft_genesis, reset=reset)
             plan = await reindexer.build_plan(
                 start_height=start_height,
                 end_height=end_height,

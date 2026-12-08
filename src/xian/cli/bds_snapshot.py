@@ -13,6 +13,7 @@ from xian.services.bds.snapshot import (
     export_bds_snapshot,
     import_bds_snapshot,
 )
+from xian.utils.cometbft import load_genesis_data
 
 
 def build_parser() -> ArgumentParser:
@@ -41,7 +42,11 @@ def build_parser() -> ArgumentParser:
     import_cmd.add_argument(
         "--clear-spool",
         action="store_true",
-        help="Delete all local spool files before importing the snapshot",
+        help="Delete all local spool files after the snapshot is installed",
+    )
+    import_cmd.add_argument(
+        "--expected-sha256",
+        help="Verify the archive against a SHA-256 from an independently trusted publisher",
     )
     return parser
 
@@ -49,6 +54,8 @@ def build_parser() -> ArgumentParser:
 async def _run_export(*, output_path: str | None, force: bool) -> dict:
     constants = Constants()
     bds = BDS(config=resolve_bds_config(constants))
+    genesis = load_genesis_data(constants)
+    bds.follow_chain_start(genesis)
     try:
         await bds.open_storage()
         await bds.ensure_schema()
@@ -64,15 +71,20 @@ async def _run_export(*, output_path: str | None, force: bool) -> dict:
             bds=bds,
             output_path=resolved_output,
             force=force,
+            genesis=genesis,
         )
     finally:
         await bds.close()
 
 
-async def _run_import(*, input_path: str, clear_spool: bool) -> dict:
+async def _run_import(*, input_path: str, clear_spool: bool, expected_sha256: str | None) -> dict:
     constants = Constants()
     bds = BDS(config=resolve_bds_config(constants))
-    trusted_block_source = CometBftRpcClient(resolve_rpc_url(constants))
+    genesis = load_genesis_data(constants)
+    bds.follow_chain_start(genesis)
+    trusted_block_source = (
+        None if expected_sha256 is not None else CometBftRpcClient(resolve_rpc_url(constants))
+    )
     try:
         await bds.open_storage()
         return await import_bds_snapshot(
@@ -80,9 +92,12 @@ async def _run_import(*, input_path: str, clear_spool: bool) -> dict:
             snapshot_path=Path(input_path).expanduser().resolve(),
             clear_spool=clear_spool,
             trusted_block_source=trusted_block_source,
+            expected_sha256=expected_sha256,
+            genesis=genesis,
         )
     finally:
-        await trusted_block_source.close()
+        if trusted_block_source is not None:
+            await trusted_block_source.close()
         await bds.close()
 
 
@@ -102,6 +117,7 @@ def main(argv: list[str] | None = None) -> int:
             _run_import(
                 input_path=args.input_path,
                 clear_spool=args.clear_spool,
+                expected_sha256=args.expected_sha256,
             )
         )
         print(

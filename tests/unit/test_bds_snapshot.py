@@ -1,14 +1,21 @@
 import base64
+import hashlib
 import json
+import os
 import tarfile
 import unittest
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from uuid import uuid4
+
+import asyncpg
 
 from xian.execution_policy import current_execution_policy
 from xian.services.bds import sql
+from xian.services.bds.bds import BDS
+from xian.services.bds.config import BdsConfig
 from xian.services.bds.snapshot import (
     SNAPSHOT_FORMAT_VERSION,
     TABLE_SPECS,
@@ -18,6 +25,28 @@ from xian.services.bds.snapshot import (
     import_bds_snapshot,
     serialize_snapshot_row,
 )
+
+
+def _chain_genesis(first_height=1):
+    return {
+        "chain_id": "test-chain",
+        "initial_height": str(first_height),
+        "abci_genesis": {
+            "genesis": [{"key": "__execution_policy", "value": current_execution_policy()}]
+        },
+    }
+
+
+def _block_row(height, block_hash, app_hash, now):
+    return {
+        "height": height,
+        "block_hash": block_hash,
+        "block_time": height,
+        "block_time_iso": now,
+        "tx_count": 1,
+        "app_hash": app_hash,
+        "created_at": now,
+    }
 
 
 class _FakeTransaction:
@@ -44,9 +73,14 @@ class _FakeConnection:
         self.rows_by_table = rows_by_table
         self.inserted = {}
         self.sequence_resets = 0
+        self.indexed = {}
 
-    def transaction(self):
+    def transaction(self, **kwargs):
         return _FakeTransaction()
+
+    async def fetchrow(self, query):
+        assert query == sql.select_index_status()
+        return self.indexed
 
     async def cursor(self, query):
         table = query.split("FROM ", 1)[1].split(" ", 1)[0]
@@ -81,8 +115,10 @@ class _FakeDb:
 
 
 class _FakeBds:
-    def __init__(self, connection, status):
+    def __init__(self, connection, status, *, first_height=1):
         self.db = _FakeDb(connection)
+        self.first_height = first_height
+        connection.indexed = status["indexed"]
         self._status = status
         self.reset_count = 0
         self.clear_spool_count = 0
@@ -91,7 +127,7 @@ class _FakeBds:
     async def get_status(self):
         return self._status
 
-    async def reset_schema(self):
+    async def replace_schema(self, connection):
         self.reset_count += 1
 
     def clear_spool(self):
@@ -108,11 +144,120 @@ class _FakeBlockSource:
     async def block(self, height: int) -> dict:
         return self.blocks[height]
 
+    async def execution_policy(self) -> dict:
+        return current_execution_policy()
+
     async def block_results(self, height: int) -> dict:
         return {"height": str(height), "app_hash": base64.b64encode(bytes(range(32))).decode()}
 
 
+@unittest.skipUnless(os.environ.get("XIAN_TEST_BDS_DSN"), "requires PostgreSQL")
+class BdsSnapshotRecoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_failed_import_preserves_committed_database_and_spool(self):
+        dsn = os.environ["XIAN_TEST_BDS_DSN"]
+        schema = f"bds_restore_{uuid4().hex}"
+        admin = await asyncpg.connect(dsn)
+        self.addAsyncCleanup(admin.close)
+        await admin.execute(f"CREATE SCHEMA {schema}")
+        self.addAsyncCleanup(admin.execute, f"DROP SCHEMA {schema} CASCADE")
+
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        spool = directory / "spool"
+        spool.mkdir()
+        original_spool_file = spool / "pending.json"
+        original_spool_file.write_text("pending", encoding="utf-8")
+        genesis = _chain_genesis()
+        bds = BDS(BdsConfig(spool_dir=str(spool)))
+        bds.db.pool = await asyncpg.create_pool(
+            dsn, min_size=1, max_size=1, server_settings={"search_path": schema}
+        )
+        self.addAsyncCleanup(bds.close)
+        await bds.reset_schema()
+        await bds.process_genesis_block(genesis)
+
+        now = datetime(2026, 1, 1, tzinfo=UTC)
+        duplicated = {
+            "key": "con.value",
+            "value": "1",
+            "last_change_id": 1,
+            "last_tx_hash": None,
+            "last_block_height": 1,
+            "updated_at": now,
+        }
+        app_hash = bytes(range(32)).hex().upper()
+        rows = {
+            "bds_meta": [
+                {"key": "schema_version", "value": str(sql.SCHEMA_VERSION), "updated_at": now},
+                {
+                    "key": "execution_policy",
+                    "value": json.dumps(current_execution_policy()),
+                    "updated_at": now,
+                },
+            ],
+            "blocks": [
+                _block_row(0, "GENESIS", "GENESIS", now),
+                _block_row(1, "BLOCK-1", app_hash, now),
+            ],
+            "state": [duplicated, duplicated],
+        }
+        status = {
+            "indexed": {
+                "indexed_height": 1,
+                "indexed_block_hash": "BLOCK-1",
+                "indexed_app_hash": app_hash,
+            },
+            "spool_pending_count": 0,
+        }
+        archive = directory / "restore.tar.gz"
+        await export_bds_snapshot(
+            bds=_FakeBds(_FakeConnection(rows), status), output_path=archive, genesis=genesis
+        )
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+
+        with self.assertRaises(asyncpg.UniqueViolationError):
+            await import_bds_snapshot(
+                bds=bds,
+                snapshot_path=archive,
+                clear_spool=True,
+                genesis=genesis,
+                expected_sha256=digest,
+            )
+
+        self.assertEqual(await bds.db.fetchval("SELECT MAX(height) FROM blocks"), 0)
+        self.assertEqual(await bds.db.fetchval("SELECT COUNT(*) FROM state"), 1)
+        self.assertTrue(original_spool_file.exists())
+
+
 class BdsSnapshotTests(unittest.IsolatedAsyncioTestCase):
+    async def test_export_rejects_a_checkpoint_missing_from_the_block_rows(self):
+        now = datetime(2026, 1, 1, tzinfo=UTC)
+        rows = {
+            "bds_meta": [
+                {"key": "schema_version", "value": str(sql.SCHEMA_VERSION), "updated_at": now},
+                {
+                    "key": "execution_policy",
+                    "value": json.dumps(current_execution_policy()),
+                    "updated_at": now,
+                },
+            ],
+        }
+        bds = _FakeBds(
+            _FakeConnection(rows),
+            {
+                "indexed": {
+                    "indexed_height": 12,
+                    "indexed_block_hash": "BLOCK-12",
+                    "indexed_app_hash": "APP-12",
+                },
+                "spool_pending_count": 0,
+            },
+        )
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / "snapshot.tar.gz"
+            with self.assertRaisesRegex(ValueError, "checkpoint.*block table"):
+                await export_bds_snapshot(bds=bds, output_path=output)
+            self.assertFalse(output.exists())
+
     def test_default_snapshot_output_path_includes_height(self):
         output = default_snapshot_output_path(
             output_dir=Path("/tmp"),
@@ -148,6 +293,8 @@ class BdsSnapshotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(restored[9], datetime(2026, 1, 1, tzinfo=UTC))
 
     async def test_export_and_import_snapshot_roundtrip(self):
+        now = datetime(2026, 1, 1, tzinfo=UTC)
+        genesis = _chain_genesis(12)
         rows_by_table = {
             "bds_meta": [
                 {
@@ -162,15 +309,8 @@ class BdsSnapshotTests(unittest.IsolatedAsyncioTestCase):
                 },
             ],
             "blocks": [
-                {
-                    "height": 12,
-                    "block_hash": "BLOCK-12",
-                    "block_time": 12,
-                    "block_time_iso": datetime(2026, 1, 1, tzinfo=UTC),
-                    "tx_count": 1,
-                    "app_hash": bytes(range(32)).hex().upper(),
-                    "created_at": datetime(2026, 1, 1, tzinfo=UTC),
-                }
+                _block_row(0, "GENESIS", "GENESIS", now),
+                _block_row(12, "BLOCK-12", bytes(range(32)).hex().upper(), now),
             ],
             "transactions": [
                 {
@@ -249,7 +389,7 @@ class BdsSnapshotTests(unittest.IsolatedAsyncioTestCase):
             "spool_pending_count": 0,
         }
         connection = _FakeConnection(rows_by_table)
-        bds = _FakeBds(connection, status)
+        bds = _FakeBds(connection, status, first_height=12)
 
         with TemporaryDirectory() as temp_dir:
             snapshot_path = Path(temp_dir) / "snapshot.tar.gz"
@@ -258,6 +398,7 @@ class BdsSnapshotTests(unittest.IsolatedAsyncioTestCase):
                 bds=bds,
                 output_path=snapshot_path,
                 force=False,
+                genesis=genesis,
             )
 
             self.assertEqual(export_result["indexed_height"], 12)
@@ -268,22 +409,25 @@ class BdsSnapshotTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 metadata["indexed"]["indexed_block_time_iso"], "2026-01-01T00:00:00+00:00"
             )
-            self.assertEqual(metadata["tables"]["blocks"]["row_count"], 1)
+            self.assertEqual(metadata["tables"]["blocks"]["row_count"], 2)
             self.assertEqual(metadata["tables"]["state_changes"]["row_count"], 1)
             self.assertEqual(metadata["tables"]["addresses"]["row_count"], 1)
 
             import_connection = _FakeConnection({})
-            import_bds = _FakeBds(import_connection, status)
+            import_bds = _FakeBds(import_connection, status, first_height=12)
             trusted_block_source = _FakeBlockSource()
             trusted_block_source.blocks[12] = {
                 "block_id": {"hash": "BLOCK-12"},
-                "block": {"header": {"app_hash": "PREVIOUS"}},
+                "block": {
+                    "header": {"height": "12", "chain_id": "test-chain", "app_hash": "PREVIOUS"}
+                },
             }
             import_result = await import_bds_snapshot(
                 bds=import_bds,
                 snapshot_path=snapshot_path,
                 clear_spool=True,
                 trusted_block_source=trusted_block_source,
+                genesis=genesis,
             )
 
             self.assertEqual(import_bds.reset_count, 1)
@@ -293,6 +437,29 @@ class BdsSnapshotTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(import_connection.inserted["state_changes"][0][0], 5)
             self.assertEqual(import_connection.inserted["rewards"][0][8], Decimal("12.34"))
             self.assertEqual(import_result["indexed_height"], 12)
+
+            pinned = _FakeBds(_FakeConnection({}), status, first_height=12)
+            digest = hashlib.sha256(snapshot_path.read_bytes()).hexdigest()
+            with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+                await import_bds_snapshot(
+                    bds=pinned,
+                    snapshot_path=snapshot_path,
+                    genesis=genesis,
+                    expected_sha256="0" * 64,
+                )
+            with self.assertRaisesRegex(ValueError, "local chain and genesis"):
+                await import_bds_snapshot(
+                    bds=pinned,
+                    snapshot_path=snapshot_path,
+                    genesis=genesis | {"chain_id": "other"},
+                    expected_sha256=digest,
+                )
+            self.assertEqual(pinned.reset_count, 0)
+            restored = await import_bds_snapshot(
+                bds=pinned, snapshot_path=snapshot_path, genesis=genesis, expected_sha256=digest
+            )
+            self.assertEqual(restored["indexed_height"], 12)
+            self.assertEqual(pinned.reset_count, 1)
 
     async def test_import_snapshot_rejects_unsafe_link_member(self):
         status = {
@@ -343,7 +510,7 @@ class BdsSnapshotTests(unittest.IsolatedAsyncioTestCase):
         trusted_block_source = _FakeBlockSource()
         trusted_block_source.blocks[12] = {
             "block_id": {"hash": "BLOCK-999"},
-            "block": {"header": {"app_hash": "APP-12"}},
+            "block": {"header": {"height": "12", "app_hash": "APP-12"}},
         }
 
         with TemporaryDirectory() as temp_dir:

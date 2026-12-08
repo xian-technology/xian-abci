@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import tarfile
 from dataclasses import dataclass
@@ -11,14 +12,17 @@ from typing import Any
 
 from xian_runtime_types.encoding import decode_wire_numbers, loads_wire_json
 
+from xian.checkpoint_validation import canonical_hex
 from xian.execution_policy import (
     EXECUTION_POLICY_KEY,
     current_execution_policy,
     validate_execution_policy,
+    validate_genesis_execution_policy,
 )
+from xian.node_setup import genesis_sha256
 from xian.services.bds import sql
-from xian.services.bds.bds import BDS
-from xian.services.bds.reindex import RpcBlockSource, finalized_app_hash
+from xian.services.bds.bds import BDS, GENESIS_BLOCK_HASH, initial_block_height
+from xian.services.bds.reindex import RpcBlockSource, read_finalized_checkpoint
 from xian.services.bds.serializer import canonical_json_text
 
 SNAPSHOT_FORMAT_VERSION = 2
@@ -307,7 +311,53 @@ def _snapshot_meta_values(path: Path) -> dict[str, str]:
     return values
 
 
-def _preflight_snapshot(root: Path, metadata: dict[str, Any]) -> None:
+def _snapshot_chain_identity(genesis: dict[str, Any]) -> dict[str, Any]:
+    validate_genesis_execution_policy(genesis)
+    return {
+        "chain_id": genesis["chain_id"],
+        "genesis_sha256": genesis_sha256(genesis),
+        "initial_height": initial_block_height(genesis),
+    }
+
+
+def _snapshot_checkpoint(metadata: dict[str, Any]) -> tuple[int | None, str | None, str | None]:
+    indexed = metadata.get("indexed")
+    if not isinstance(indexed, dict):
+        raise ValueError("BDS snapshot indexed metadata missing")
+    height = indexed.get("indexed_height")
+    block_hash = indexed.get("indexed_block_hash")
+    app_hash = indexed.get("indexed_app_hash")
+    if height is None and block_hash is None and app_hash is None:
+        return None, None, None
+    if type(height) is not int or height < 0:
+        raise ValueError("BDS snapshot checkpoint height is invalid")
+    if (
+        not isinstance(block_hash, str)
+        or not block_hash
+        or not isinstance(app_hash, str)
+        or not app_hash
+    ):
+        raise ValueError("BDS snapshot checkpoint hashes are missing")
+    return height, block_hash.upper(), app_hash.upper()
+
+
+def _validate_snapshot_history(path: Path, metadata: dict[str, Any], first_height: int) -> None:
+    expected = 0
+    last = (None, None, None)
+    for row in _snapshot_rows(path):
+        height = row["height"]
+        if type(height) is not int or height != expected:
+            raise ValueError(f"BDS snapshot block history is not contiguous at height {expected}")
+        block_hash, app_hash = row["block_hash"], row["app_hash"]
+        if height == 0 and (block_hash, app_hash) != (GENESIS_BLOCK_HASH, GENESIS_BLOCK_HASH):
+            raise ValueError("BDS snapshot genesis block identity is invalid")
+        last = (height, block_hash.upper(), app_hash.upper())
+        expected = first_height if height == 0 else height + 1
+    if last != _snapshot_checkpoint(metadata):
+        raise ValueError("BDS snapshot checkpoint does not match the block table")
+
+
+def _preflight_snapshot(root: Path, metadata: dict[str, Any], first_height: int) -> None:
     validate_execution_policy(metadata.get("execution_policy"))
     for spec in TABLE_SPECS:
         count = 0
@@ -322,6 +372,7 @@ def _preflight_snapshot(root: Path, metadata: dict[str, Any]) -> None:
         raise ValueError("BDS snapshot schema metadata mismatch")
     raw = meta_rows.get("execution_policy")
     validate_execution_policy(json.loads(raw) if raw is not None else None)
+    _validate_snapshot_history(root / "blocks.jsonl", metadata, first_height)
 
 
 def _safe_extract_snapshot(archive: tarfile.TarFile, destination: Path) -> None:
@@ -338,14 +389,12 @@ async def export_bds_snapshot(
     bds: BDS,
     output_path: Path,
     force: bool = False,
+    genesis: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if output_path.exists() and not force:
         raise FileExistsError(f"snapshot already exists: {output_path}")
     output_path.parent.mkdir(parents=True, exist_ok=True)
     status = await bds.get_status()
-    indexed = dict(status["indexed"])
-    if isinstance(block_time := indexed.get("indexed_block_time_iso"), datetime):
-        indexed["indexed_block_time_iso"] = block_time.isoformat()
 
     with TemporaryDirectory() as temp_dir:
         temp_root = Path(temp_dir)
@@ -354,13 +403,20 @@ async def export_bds_snapshot(
             "schema_version": sql.SCHEMA_VERSION,
             "execution_policy": current_execution_policy(),
             "exported_at": datetime.now(UTC).isoformat(),
-            "indexed": indexed,
             "spool_pending_count": status["spool_pending_count"],
             "tables": {},
         }
+        if genesis is not None:
+            metadata["chain"] = _snapshot_chain_identity(genesis)
 
         async with bds.db.acquire() as connection:
-            async with connection.transaction():
+            async with connection.transaction(isolation="repeatable_read", readonly=True):
+                indexed = dict(await connection.fetchrow(sql.select_index_status()))
+                indexed.pop("indexed_first_height", None)
+                indexed.pop("indexed_first_native_height", None)
+                if isinstance(block_time := indexed.get("indexed_block_time_iso"), datetime):
+                    indexed["indexed_block_time_iso"] = block_time.isoformat()
+                metadata["indexed"] = indexed
                 for spec in TABLE_SPECS:
                     row_count = 0
                     table_path = temp_root / f"{spec.name}.jsonl"
@@ -378,7 +434,7 @@ async def export_bds_snapshot(
                             row_count += 1
                     metadata["tables"][spec.name] = {"row_count": row_count}
 
-        _preflight_snapshot(temp_root, metadata)
+        _preflight_snapshot(temp_root, metadata, bds.first_height)
         metadata_path = temp_root / "metadata.json"
         metadata_path.write_text(
             json.dumps(metadata, indent=2, sort_keys=True),
@@ -395,7 +451,7 @@ async def export_bds_snapshot(
 
     return {
         "output_path": str(output_path),
-        "indexed_height": status["indexed"]["indexed_height"],
+        "indexed_height": indexed["indexed_height"],
         "spool_pending_count": status["spool_pending_count"],
         "tables": metadata["tables"],
     }
@@ -407,14 +463,22 @@ async def import_bds_snapshot(
     snapshot_path: Path,
     clear_spool: bool = False,
     trusted_block_source: RpcBlockSource | None = None,
+    expected_sha256: str | None = None,
+    genesis: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if not snapshot_path.exists():
         raise FileNotFoundError(f"snapshot not found: {snapshot_path}")
 
     with TemporaryDirectory() as temp_dir:
         temp_root = Path(temp_dir)
-        with tarfile.open(snapshot_path, "r:gz") as archive:
-            _safe_extract_snapshot(archive, temp_root)
+        with snapshot_path.open("rb") as handle:
+            if expected_sha256 is not None:
+                checksum = canonical_hex(expected_sha256, "trusted BDS snapshot SHA-256")
+                if hashlib.file_digest(handle, "sha256").hexdigest() != checksum:
+                    raise ValueError("BDS snapshot archive SHA-256 mismatch")
+                handle.seek(0)
+            with tarfile.open(fileobj=handle, mode="r:gz") as archive:
+                _safe_extract_snapshot(archive, temp_root)
 
         metadata = json.loads((temp_root / "metadata.json").read_text(encoding="utf-8"))
         if metadata.get("snapshot_format_version") != SNAPSHOT_FORMAT_VERSION:
@@ -422,18 +486,23 @@ async def import_bds_snapshot(
         if metadata.get("schema_version") != sql.SCHEMA_VERSION:
             raise ValueError("BDS snapshot schema version mismatch")
         validate_execution_policy(metadata.get("execution_policy"))
+        chain = _snapshot_chain_identity(genesis) if genesis is not None else None
+        if expected_sha256 is not None and (chain is None or metadata.get("chain") != chain):
+            raise ValueError("Pinned BDS snapshot must identify the local chain and genesis")
+        if chain is not None and "chain" in metadata and metadata["chain"] != chain:
+            raise ValueError("BDS snapshot identifies a different chain or genesis")
         await _verify_snapshot_indexed_chain_state(
             metadata=metadata,
             trusted_block_source=trusted_block_source,
+            chain_id=chain["chain_id"] if chain is not None else None,
+            checksum_verified=expected_sha256 is not None,
         )
 
-        _preflight_snapshot(temp_root, metadata)
-        await bds.reset_schema()
-        if clear_spool:
-            bds.clear_spool()
+        _preflight_snapshot(temp_root, metadata, bds.first_height)
 
         async with bds.db.acquire() as connection:
             async with connection.transaction():
+                await bds.replace_schema(connection)
                 for spec in TABLE_SPECS:
                     table_path = temp_root / f"{spec.name}.jsonl"
                     batch: list[tuple[Any, ...]] = []
@@ -473,6 +542,8 @@ async def import_bds_snapshot(
                     """
                 )
 
+    if clear_spool:
+        bds.clear_spool()
     compacted = await bds.compact_spool()
     status = await bds.get_status()
     return {
@@ -489,33 +560,23 @@ async def _verify_snapshot_indexed_chain_state(
     *,
     metadata: dict[str, Any],
     trusted_block_source: RpcBlockSource | None,
+    chain_id: str | None,
+    checksum_verified: bool,
 ) -> None:
-    indexed = metadata.get("indexed")
-    if not isinstance(indexed, dict):
-        raise ValueError("BDS snapshot indexed metadata missing")
-
-    indexed_height = indexed.get("indexed_height")
-    if indexed_height is None:
+    height, block_hash, app_hash = _snapshot_checkpoint(metadata)
+    if height is None:
+        raise ValueError("BDS snapshot has no indexed checkpoint to restore")
+    if checksum_verified:
         return
-
-    indexed_block_hash = indexed.get("indexed_block_hash")
-    indexed_app_hash = indexed.get("indexed_app_hash")
-    if not isinstance(indexed_block_hash, str) or indexed_block_hash == "":
-        raise ValueError("BDS snapshot indexed block hash missing")
-    if not isinstance(indexed_app_hash, str) or indexed_app_hash == "":
-        raise ValueError("BDS snapshot indexed app hash missing")
-
-    if trusted_block_source is None:
-        return
-
-    trusted_block = await trusted_block_source.block(int(indexed_height))
-    trusted_block_hash = str(trusted_block["block_id"]["hash"]).upper()
-    trusted_app_hash = str(trusted_block["block"]["header"]["app_hash"]).upper()
-    if trusted_block_hash != str(indexed_block_hash).upper():
+    if trusted_block_source is None or height == 0:
+        raise ValueError(
+            "BDS snapshot requires a trusted SHA-256 or a locally verifiable checkpoint"
+        )
+    validate_execution_policy(await trusted_block_source.execution_policy())
+    trusted_block_hash, trusted_app_hash = await read_finalized_checkpoint(
+        trusted_block_source, height, chain_id
+    )
+    if trusted_block_hash != block_hash:
         raise ValueError("BDS snapshot indexed block hash mismatch")
-    # Older RPC backfills stored the header root (the previous height).
-    if trusted_app_hash == indexed_app_hash.upper():
-        return
-    results = await trusted_block_source.block_results(int(indexed_height))
-    if finalized_app_hash(results) != indexed_app_hash.upper():
+    if trusted_app_hash != app_hash:
         raise ValueError("BDS snapshot indexed app hash mismatch")
