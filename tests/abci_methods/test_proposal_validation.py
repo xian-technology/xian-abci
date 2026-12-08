@@ -10,6 +10,7 @@ import nacl.encoding
 import nacl.signing
 import pytest
 import xian_vm_core
+from google.protobuf.timestamp_pb2 import Timestamp
 from loguru import logger
 from receipt_fixture import receipt_response
 from xian_runtime_types.encoding import decode, encode
@@ -748,9 +749,7 @@ class TestProposalValidation(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.app._pending_commit_driver_state)
         self.assertFalse(self.app._state_transition_lock.locked())
 
-    async def test_paid_rejected_deployments_have_deterministic_error_receipts(self):
-        from google.protobuf.timestamp_pb2 import Timestamp
-
+    async def _fund_deployment_signer(self):
         timestamp = Timestamp()
         timestamp.FromJsonString(self.app.genesis["genesis_time"])
         await self.app.init_chain(RequestInitChain(time=timestamp))
@@ -759,6 +758,37 @@ class TestProposalValidation(unittest.IsolatedAsyncioTestCase):
         driver.set(f"currency.balances:{sender}", 1_000_000)
         driver.commit()
         self.app.state_root_cache.rebuild_from_driver(driver)
+        return timestamp, sender
+
+    async def test_failed_deployment_receipt_uses_authored_diagnostic_range(self):
+        timestamp, _ = await self._fund_deployment_signer()
+        timestamp.seconds += 1
+        source = "# Header\n\n@export\ndef f():\n  return 1\n\n# Duplicate\n@export\ndef f():\n  return 2\n"
+        tx = make_signed_tx_bytes(
+            nonce=0,
+            contract="submission",
+            function="submit_contract",
+            chi_supplied=200_000,
+            kwargs={"name": "con_diagnostic", "code": source},
+        )
+
+        response = await self.app.finalize_block(
+            RequestFinalizeBlock(txs=[tx], height=1, time=timestamp)
+        )
+        [result] = response.tx_results
+        receipt = json.loads(result.data)
+        self.assertEqual(result.code, 1)
+        self.assertIn("duplicate function", receipt["result"])
+        self.assertIn(
+            '"range":{"start_line":9,"start_column":0,"end_line":10,"end_column":10}',
+            receipt["result"],
+        )
+        await self.app.commit()
+        self.assertIsNone(self.app.client.raw_driver.get("con_diagnostic.__source__"))
+
+    async def test_paid_rejected_deployments_have_deterministic_error_receipts(self):
+        timestamp, sender = await self._fund_deployment_signer()
+        driver = self.app.client.raw_driver
         source = "a=1\nb=2\n@export\ndef a():\n    return 1\n@export\ndef b():\n    return 2\n"
         errors = []
 
