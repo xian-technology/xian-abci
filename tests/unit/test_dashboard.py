@@ -70,6 +70,33 @@ def dashboard_request(
 
 
 class DashboardTests(unittest.TestCase):
+    def test_receipt_state_filters_share_the_legacy_limit_and_can_be_removed(self) -> None:
+        manager = SubscriptionManager(max_state_subscriptions_per_client=2)
+        client = object()
+        manager.add_client(client)
+        legacy = {"type": "state", "key": "con.token.*"}
+        exact = {"type": "state_v2", "key": "con_token.rows:[]?*"}
+        prefix = {"type": "state_v2", "key": "con_token.rows:", "match": "prefix"}
+
+        def send(action, **data):
+            return manager.handle_message(client, {"action": action, **data})
+
+        self.assertEqual(send("subscribe", **legacy)["status"], "ok")
+        self.assertEqual(send("subscribe", **exact)["status"], "ok")
+        self.assertEqual(send("subscribe", **exact)["status"], "ok")
+        self.assertEqual(send("subscribe", **prefix)["status"], "error")
+        self.assertEqual(send("list")["state_v2"], [{"key": exact["key"], "match": "exact"}])
+        self.assertEqual(send("unsubscribe", **legacy)["status"], "ok")
+        self.assertEqual(send("subscribe", **prefix)["status"], "ok")
+        self.assertEqual(send("unsubscribe", **prefix)["status"], "ok")
+        self.assertEqual(send("list")["state_v2"], [{"key": exact["key"], "match": "exact"}])
+        self.assertEqual(send("unsubscribe_all")["status"], "ok")
+        self.assertEqual(
+            send("list"), {"status": "ok", "action": "list", "state": [], "events": []}
+        )
+        self.assertEqual(send("subscribe", **(exact | {"key": []}))["status"], "error")
+        self.assertEqual(send("subscribe", **(exact | {"match": "glob"}))["status"], "error")
+
     @unittest.skipUnless(shutil.which("node"), "Node.js is required for dashboard render tests")
     def test_transaction_reward_rendering(self) -> None:
         result = subprocess.run(
@@ -552,6 +579,105 @@ class DashboardTests(unittest.TestCase):
 
 
 class DashboardRouteTests(unittest.IsolatedAsyncioTestCase):
+    async def test_dashboard_state_v2_uses_exact_receipt_keys_and_values(self) -> None:
+        key = "con_token.rows:[]?*"
+        other_key = "con_token.rows:other_key"
+        tagged_value = {"amount": {"__fixed__": "0.000000000000000000000000000001"}}
+        receipt = canonical_json_text(
+            {"state": [{"key": key, "value": tagged_value}, {"key": other_key, "value": None}]}
+        ).encode()
+        result = MessageToDict(
+            ExecTxResult(
+                data=receipt,
+                events=[
+                    Event(
+                        type="StateChange",
+                        attributes=[
+                            EventAttribute(key="con_token_rows__other_key", value="legacy")
+                        ],
+                    )
+                ],
+            )
+        )
+        subscriptions = SubscriptionManager()
+        exact, prefix, legacy, nonmatch = (object() for _ in range(4))
+        for client, request in [
+            (exact, {"type": "state_v2", "key": key}),
+            (prefix, {"type": "state_v2", "key": "con_token.rows:", "match": "prefix"}),
+            (legacy, {"type": "state", "key": "con.token.rows:*"}),
+            (nonmatch, {"type": "state_v2", "key": "con_token.rows:*"}),
+        ]:
+            subscriptions.add_client(client)
+            subscriptions.handle_message(client, {"action": "subscribe", **request})
+        app = {"subscriptions": subscriptions}
+
+        def event(payload):
+            return {
+                "result": {
+                    "data": {
+                        "type": "tendermint/event/Tx",
+                        "value": {"TxResult": {"result": payload}},
+                    }
+                }
+            }
+
+        with patch("xian.dashboard.app._queue_dashboard_ws_message") as queue:
+            await _handle_cometbft_event(app, event(result))
+            messages = [(call.args[1], json.loads(call.args[2])) for call in queue.call_args_list]
+            self.assertCountEqual(
+                messages,
+                [
+                    (
+                        legacy,
+                        {
+                            "type": "state_change",
+                            "key": "con.token.rows:other.key",
+                            "value": "legacy",
+                        },
+                    ),
+                    (exact, {"type": "state_change_v2", "key": key, "value": tagged_value}),
+                    (prefix, {"type": "state_change_v2", "key": key, "value": tagged_value}),
+                    (prefix, {"type": "state_change_v2", "key": other_key, "value": None}),
+                ],
+            )
+
+            queue.reset_mock()
+            await _handle_cometbft_event(app, event(result | {"data": "invalid!"}))
+            self.assertEqual([call.args[1] for call in queue.call_args_list], [legacy])
+
+    async def test_dashboard_state_v2_reads_committed_fee_writes_on_failure(self) -> None:
+        key = "currency.balances:fee_payer"
+        receipt = canonical_json_text(
+            {"status": 1, "state": [{"key": key, "value": {"__fixed__": "1.25"}}]}
+        ).encode()
+        result = MessageToDict(ExecTxResult(code=1, data=receipt))
+        subscriptions = SubscriptionManager()
+        client = object()
+        subscriptions.add_client(client)
+        subscriptions.handle_message(
+            client, {"action": "subscribe", "type": "state_v2", "key": key}
+        )
+        with patch("xian.dashboard.app._queue_dashboard_ws_message") as queue:
+            await _handle_cometbft_event(
+                {"subscriptions": subscriptions},
+                {
+                    "result": {
+                        "data": {
+                            "type": "tendermint/event/Tx",
+                            "value": {"TxResult": {"result": result}},
+                        }
+                    }
+                },
+            )
+        self.assertEqual(
+            json.loads(queue.call_args.args[2]),
+            {
+                "type": "state_change_v2",
+                "key": key,
+                "value": {"__fixed__": "1.25"},
+            },
+        )
+
     async def test_dashboard_subscribers_receive_plain_cometbft_event_strings(self) -> None:
         client = object()
         subscriptions = SubscriptionManager()
