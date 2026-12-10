@@ -253,13 +253,18 @@ def test_typed_state_and_result_direct_and_spool_persistence_are_identical():
             original.block_meta, original.block_time, original.app_hash, [transaction]
         )
         assert asyncio.run(bds.persist_block(block))
-        records.append((connection.execute_calls, connection.fetchval_calls))
+        records.append(connection.execute_calls)
         inserted = next(
             args for query, args in connection.execute_calls if query == sql.insert_transaction()
         )
         assert isinstance(decode(inserted[12]), ContractingSet)
         assert json.loads(inserted[13])["kwargs"]["literal"] == {"__fixed__": "3"}
-        assert isinstance(decode(connection.fetchval_calls[0][1][7]), ContractingSet)
+        state_values = next(
+            args[8]
+            for query, args in connection.execute_calls
+            if query == sql.write_state_changes()
+        )
+        assert isinstance(decode(state_values[0]), ContractingSet)
     assert records[0] == records[1]
 
 

@@ -290,28 +290,40 @@ def insert_transaction():
     """
 
 
-def insert_state_change():
+def write_state_changes():
     return """
-    INSERT INTO state_changes(
-        block_height, block_hash, block_time, tx_hash, tx_index, write_index,
-        key, new_value, previous_change_id, previous_tx_hash, origin_type,
-        created_at
+    -- Assign IDs in receipt order before linking repeated writes to each key.
+    WITH ordered AS MATERIALIZED (
+        SELECT input.*,
+               nextval((SELECT pg_get_serial_sequence('state_changes', 'change_id'))::regclass)
+                   AS change_id
+        FROM unnest(
+            $5::text[], $6::integer[], $7::integer[], $8::text[], $9::jsonb[], $10::text[]
+        ) WITH ORDINALITY AS input(tx_hash, tx_index, write_index, key, value, origin, receipt_order)
+        ORDER BY receipt_order
+    ), linked AS (
+        SELECT ordered.*,
+               lag(change_id, 1, state.last_change_id) OVER history AS previous_change_id,
+               lag(tx_hash, 1, state.last_tx_hash) OVER history AS previous_tx_hash
+        FROM ordered LEFT JOIN state USING (key)
+        WINDOW history AS (PARTITION BY ordered.key ORDER BY receipt_order)
+    ), inserted AS (
+        INSERT INTO state_changes(
+            change_id, block_height, block_hash, block_time, tx_hash, tx_index, write_index,
+            key, new_value, previous_change_id, previous_tx_hash, origin_type, created_at
+        ) OVERRIDING SYSTEM VALUE
+        SELECT change_id, $1, $2, $3, tx_hash, tx_index, write_index,
+               key, value, previous_change_id, previous_tx_hash, origin, $4
+        FROM linked
+        ORDER BY receipt_order
+        RETURNING change_id, key, new_value, tx_hash, block_height, created_at
     )
-    VALUES (
-        $1, $2, $3, $4, $5, $6,
-        $7, $8, $9, $10, $11,
-        $12
-    )
-    RETURNING change_id;
-    """
-
-
-def upsert_state():
-    return """
     INSERT INTO state(
         key, value, last_change_id, last_tx_hash, last_block_height, updated_at
     )
-    VALUES ($1, $2, $3, $4, $5, $6)
+    SELECT DISTINCT ON (key) key, new_value, change_id, tx_hash, block_height, created_at
+    FROM inserted
+    ORDER BY key, change_id DESC
     ON CONFLICT (key) DO UPDATE SET
         value = EXCLUDED.value,
         last_change_id = EXCLUDED.last_change_id,

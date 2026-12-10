@@ -27,9 +27,7 @@ class _FakeTransactionContext:
 class _FakeConnection:
     def __init__(self, *, block_identity=None):
         self.execute_calls: list[tuple[str, tuple[object, ...]]] = []
-        self.fetchval_calls: list[tuple[str, tuple[object, ...]]] = []
         self.fetchrow_calls: list[tuple[str, tuple[object, ...]]] = []
-        self.state_index: dict[str, tuple[int, str]] = {}
         self.block_identity = block_identity
         self.batches = []
 
@@ -52,8 +50,7 @@ class _FakeConnection:
         if query == sql.insert_block():
             self.execute_calls.append((query, args))
             return args[0] if self.block_identity is None else None
-        self.fetchval_calls.append((query, args))
-        return len(self.fetchval_calls)
+        raise AssertionError(f"Unexpected fetchval query: {query}")
 
     async def fetchrow(self, query: str, *args):
         if query == sql.select_indexed_block_span():
@@ -67,14 +64,6 @@ class _FakeConnection:
         assert query == sql.select_block_identity()
         self.fetchrow_calls.append((query, args))
         return self.block_identity
-
-    async def fetch(self, query: str, keys: list[str]):
-        assert "FROM state" in query
-        return [
-            {"key": key, "last_change_id": change_id, "last_tx_hash": tx_hash}
-            for key, (change_id, tx_hash) in self.state_index.items()
-            if key in keys
-        ]
 
 
 class _FakeAcquireContext:
@@ -117,17 +106,18 @@ class BdsConcurrentPersistenceTests(unittest.IsolatedAsyncioTestCase):
         barrier = asyncio.Barrier(2)
         sync_writers = False
         fail_state_batch = False
+        history_round_trips = []
 
         class ConcurrentInsertConnection(asyncpg.Connection):
             async def execute(self, query, *args, **kwargs):
                 if sync_writers and query == sql.lock_block_projection():
                     await barrier.wait()
-                return await super().execute(query, *args, **kwargs)
-
-            async def executemany(self, query, args, **kwargs):
-                if fail_state_batch and query == sql.upsert_state():
-                    raise RuntimeError("interrupted state batch")
-                return await super().executemany(query, args, **kwargs)
+                result = await super().execute(query, *args, **kwargs)
+                if "INSERT INTO state_changes" in query:
+                    history_round_trips.append(query)
+                    if fail_state_batch:
+                        raise RuntimeError("interrupted state batch")
+                return result
 
         dsn = os.environ["XIAN_TEST_BDS_DSN"]
         schema = f"bds_replay_{uuid4().hex}"
@@ -164,6 +154,7 @@ class BdsConcurrentPersistenceTests(unittest.IsolatedAsyncioTestCase):
             await connection.fetchval(sql.insert_block(), 0, "GENESIS", 0, now, 0, "GENESIS", now)
 
         key = "con_settings.enabled"
+        other_key = "con_settings.limit"
         tx_data = {"sender": "alice", "nonce": 1, "contract": "con_settings", "function": "set"}
         tx = BdsTransactionPayload(
             tx_index=0,
@@ -173,7 +164,11 @@ class BdsConcurrentPersistenceTests(unittest.IsolatedAsyncioTestCase):
                 "hash": "TX-1",
                 "status": 0,
                 "chi_used": 12,
-                "state": [{"key": key, "value": False}],
+                "state": [
+                    {"key": key, "value": False},
+                    {"key": other_key, "value": None},
+                    {"key": key, "value": "pending"},
+                ],
             },
         )
         payload = BdsBlockPayload(
@@ -195,37 +190,63 @@ class BdsConcurrentPersistenceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await bds.db.fetchval(f"SELECT COUNT(*) FROM {table}"), 0)
         self.assertEqual(await bds.db.fetchval("SELECT COUNT(*) FROM blocks"), 1)
         fail_state_batch = False
+        history_round_trips.clear()
 
         sync_writers = True
         async with asyncio.timeout(10):
             persisted = await asyncio.gather(bds.persist_block(payload), bds.persist_block(payload))
 
         self.assertEqual(persisted, [True, True])
+        self.assertEqual(len(history_round_trips), 1)
         self.assertEqual(
             await bds.db.fetchval("SELECT tx_count FROM addresses WHERE address = 'alice'"), 1
         )
-        changes = await bds.db.fetch(
-            "SELECT origin_type, previous_tx_hash FROM state_changes ORDER BY tx_index"
-        )
+        changes = await bds.db.fetch("""
+            SELECT change_id, key, new_value, previous_change_id, previous_tx_hash, origin_type
+            FROM state_changes ORDER BY tx_index, write_index
+        """)
+        first, other, last, patch = (change["change_id"] for change in changes)
+        self.assertEqual(sorted([first, other, last, patch]), [first, other, last, patch])
         self.assertEqual(
-            [tuple(row) for row in changes], [("transaction", None), ("state_patch", "TX-1")]
+            [tuple(row)[1:] for row in changes],
+            [
+                (key, "false", None, None, "transaction"),
+                (other_key, "null", None, None, "transaction"),
+                (key, '"pending"', first, "TX-1", "transaction"),
+                (key, "true", last, "TX-1", "state_patch"),
+            ],
         )
-        state = await bds.db.fetchrow("SELECT last_tx_hash, value FROM state")
-        self.assertEqual(tuple(state), ("PATCH-12", "true"))
+        state = await bds.db.fetchrow(
+            "SELECT last_change_id, last_tx_hash, value FROM state WHERE key = $1", [key]
+        )
+        self.assertEqual(tuple(state), (patch, "PATCH-12", "true"))
         sync_writers = False
-        await bds.db.fetchval(sql.insert_block(), [14, "BLOCK-14", 14, now, 0, "APP-14", now])
-        status = await bds.get_status(current_block_height=14)
+        self.assertTrue(
+            await bds.persist_block(
+                replace(
+                    ahead,
+                    transactions=[],
+                    state_patches=[{"changes": [{"key": key, "value": False}]}],
+                    state_patch_hash="PATCH-13",
+                )
+            )
+        )
+        previous = await bds.db.fetchrow(
+            "SELECT previous_change_id, previous_tx_hash FROM state_changes WHERE block_height = 13"
+        )
+        self.assertEqual(tuple(previous), (patch, "PATCH-12"))
+        await bds.db.fetchval(sql.insert_block(), [15, "BLOCK-15", 15, now, 0, "APP-15", now])
+        status = await bds.get_status(current_block_height=15)
         self.assertIsNone(status["indexed"]["indexed_height"])
         self.assertFalse(await bds.persist_block(ahead))
-        self.assertEqual(await bds.db.fetchval("SELECT COUNT(*) FROM blocks"), 3)
+        self.assertEqual(await bds.db.fetchval("SELECT COUNT(*) FROM blocks"), 4)
 
 
 class BdsPersistenceTests(unittest.IsolatedAsyncioTestCase):
-    async def test_block_batches_latest_state_but_keeps_all_predecessors(self):
+    async def test_block_batches_state_writes_in_receipt_order(self):
         key = "con_settings.enabled"
         bds = BDS(BdsConfig())
         connection = _FakeConnection()
-        connection.state_index[key] = (42, "PREVIOUS-TX")
         bds.db.pool = _FakePool(connection)
         transactions = []
         for index, value in [(0, None), (2, "text")]:
@@ -260,46 +281,23 @@ class BdsPersistenceTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(await bds.persist_block(block))
 
-        changes = [
-            args for query, args in connection.fetchval_calls if query == sql.insert_state_change()
-        ]
+        changes = next(
+            args[4:]
+            for query, args in connection.execute_calls
+            if query == sql.write_state_changes()
+        )
         self.assertEqual(
-            [(row[4], row[7], row[8], row[9]) for row in changes],
+            list(zip(*changes, strict=True)),
             [
-                (0, "null", 42, "PREVIOUS-TX"),
-                (2, '"text"', 1, "TX-0"),
-                (3, "true", 2, "TX-2"),
+                ("TX-0", 0, 0, key, "null", "transaction"),
+                ("TX-2", 2, 0, key, '"text"', "transaction"),
+                ("PATCH-12", 3, 0, key, "true", "state_patch"),
             ],
         )
-        state_batches = [rows for query, rows in connection.batches if query == sql.upsert_state()]
-        self.assertEqual(state_batches, [[(key, "true", 3, "PATCH-12", 12, block_time)]])
         address_batches = [
             rows for query, rows in connection.batches if query == sql.upsert_address_activity()
         ]
         self.assertEqual([row[4] for row in address_batches[0]], ["TX-0", "TX-2", "PATCH-12"])
-
-    async def test_persist_block_links_patch_writes_to_previous_state(self):
-        key = "con_settings.enabled"
-        bds = BDS(BdsConfig())
-        connection = _FakeConnection()
-        connection.state_index[key] = (42, "PREVIOUS-TX")
-        bds.db.pool = _FakePool(connection)
-        payload = BdsBlockPayload(
-            block_meta={"height": 12, "hash": "BLOCK-12", "nanos": 12},
-            block_time=datetime(2026, 1, 1, tzinfo=UTC),
-            app_hash="APP-12",
-            state_patches=[{"changes": [{"key": key, "value": True}]}],
-            state_patch_hash="PATCH-12",
-        )
-
-        self.assertTrue(await bds.persist_block(payload))
-
-        change = next(
-            args for query, args in connection.fetchval_calls if query == sql.insert_state_change()
-        )
-        self.assertEqual(change[4], 0)
-        self.assertEqual(change[6], key)
-        self.assertEqual(change[8:11], (42, "PREVIOUS-TX", "state_patch"))
 
     async def test_persist_block_places_patch_after_sparse_transaction_indices(self):
         bds = BDS(BdsConfig())
@@ -478,10 +476,13 @@ def balance_of(address: str):
         self.assertIsInstance(tx_insert[14], str)
         self.assertEqual(json.loads(tx_insert[14])["kind"], "genesis")
 
-        state_change = connection.fetchval_calls[0][1]
-        self.assertIsInstance(state_change[7], str)
+        state_values = next(
+            args[8]
+            for query, args in connection.execute_calls
+            if query == sql.write_state_changes()
+        )
         self.assertEqual(
-            json.loads(state_change[7]),
+            json.loads(state_values[0]),
             {"nested": True, "amount": "10"},
         )
 
@@ -561,9 +562,12 @@ def balance_of(address: str):
         self.assertEqual(address_upserts[0][5], "currency")
         self.assertEqual(address_upserts[0][6], "transfer")
 
-        state_change = connection.fetchval_calls[0][1]
-        self.assertIsInstance(state_change[7], str)
-        self.assertEqual(json.loads(state_change[7]), {"balance": "95"})
+        state_values = next(
+            args[8]
+            for query, args in connection.execute_calls
+            if query == sql.write_state_changes()
+        )
+        self.assertEqual(json.loads(state_values[0]), {"balance": "95"})
 
         event_insert = next(
             args for query, args in connection.execute_calls if query == sql.insert_event()
@@ -654,12 +658,7 @@ def balance_of(address: str):
         ]
         self.assertEqual(reward_queries, [])
 
-    async def test_persist_transaction_uses_reward_records_source_contract(
-        self,
-    ):
-        bds = BDS(BdsConfig())
-        connection = _FakeConnection()
-
+    async def test_persist_transaction_indexes_structured_and_legacy_rewards(self):
         tx = BdsTransactionPayload(
             tx_index=0,
             envelope={
@@ -698,20 +697,28 @@ def balance_of(address: str):
             },
         )
 
-        self.assertTrue(
-            await _persist_transaction_block(bds, connection, tx, datetime(2026, 1, 1, tzinfo=UTC))
+        cases = (
+            (tx, [(0, "alice", "con_parent", "3.5"), (1, "bob", "con_child", "1.5")]),
+            (
+                replace(tx, tx_result={**tx.tx_result, "reward_records": []}),
+                [(0, "alice", None, "5")],
+            ),
         )
-
-        reward_inserts = [
-            args for query, args in connection.execute_calls if query == sql.insert_reward()
-        ]
-        self.assertEqual(len(reward_inserts), 2)
-        self.assertEqual(reward_inserts[0][5], "alice")
-        self.assertEqual(reward_inserts[0][6], "con_parent")
-        self.assertEqual(str(reward_inserts[0][7]), "3.5")
-        self.assertEqual(reward_inserts[1][5], "bob")
-        self.assertEqual(reward_inserts[1][6], "con_child")
-        self.assertEqual(str(reward_inserts[1][7]), "1.5")
+        for transaction, expected in cases:
+            with self.subTest(expected=expected):
+                bds = BDS(BdsConfig())
+                connection = _FakeConnection()
+                self.assertTrue(
+                    await _persist_transaction_block(
+                        bds, connection, transaction, datetime(2026, 1, 1, tzinfo=UTC)
+                    )
+                )
+                reward_inserts = [
+                    (row[3], row[5], row[6], str(row[7]))
+                    for query, row in connection.execute_calls
+                    if query == sql.insert_reward()
+                ]
+                self.assertEqual(reward_inserts, expected)
 
     async def test_persist_transaction_indexes_nested_contract_deployments(
         self,
