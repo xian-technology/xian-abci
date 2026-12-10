@@ -24,7 +24,7 @@ malachitebft-signing-ed25519 = { package = "arc-malachitebft-signing-ed25519", v
 malachitebft-sync = { package = "arc-malachitebft-sync", version = "=0.9.0" }
 
 multiaddr = "0.19"
-postcard = { version = "1.1", features = ["alloc"] }
+postcard = { version = "1.1", default-features = false, features = ["alloc"] }
 prost = "0.13"
 prost-types = "0.13"
 redb = "2.6.3"
