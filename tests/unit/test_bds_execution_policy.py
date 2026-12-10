@@ -217,7 +217,7 @@ def test_direct_persistence_rejects_database_policy_before_block_query():
 
 
 def test_typed_state_and_result_direct_and_spool_persistence_are_identical():
-    from test_bds_persistence import _FakeConnection
+    from test_bds_persistence import _FakeConnection, _FakePool
     from xian_runtime_types.encoding import decode
 
     value = ContractingSet([True, 2, "2", None])
@@ -241,22 +241,18 @@ def test_typed_state_and_result_direct_and_spool_persistence_are_identical():
             "rewards": {},
         },
     )
-    original = payload()
+    original = payload(12)
     original = BdsBlockPayload(original.block_meta, original.block_time, original.app_hash, [tx])
     recovered = BdsBlockPayload.from_spool_dict(original.to_spool_dict())
     records = []
     for transaction in [tx, recovered.transactions[0]]:
         bds = BDS(BdsConfig())
         connection = _FakeConnection()
-        asyncio.run(
-            bds._persist_transaction(
-                connection,
-                block_meta=original.block_meta,
-                block_time=original.block_time,
-                current_index={},
-                tx=transaction,
-            )
+        bds.db.pool = _FakePool(connection)
+        block = BdsBlockPayload(
+            original.block_meta, original.block_time, original.app_hash, [transaction]
         )
+        assert asyncio.run(bds.persist_block(block))
         records.append((connection.execute_calls, connection.fetchval_calls))
         inserted = next(
             args for query, args in connection.execute_calls if query == sql.insert_transaction()

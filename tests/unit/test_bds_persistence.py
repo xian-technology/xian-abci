@@ -31,6 +31,7 @@ class _FakeConnection:
         self.fetchrow_calls: list[tuple[str, tuple[object, ...]]] = []
         self.state_index: dict[str, tuple[int, str]] = {}
         self.block_identity = block_identity
+        self.batches = []
 
     def transaction(self, *, isolation=None):
         return _FakeTransactionContext()
@@ -38,6 +39,12 @@ class _FakeConnection:
     async def execute(self, query: str, *args):
         self.execute_calls.append((query, args))
         return "OK"
+
+    async def executemany(self, query, rows):
+        rows = list(rows)
+        self.batches.append((query, rows))
+        for row in rows:
+            await self.execute(query, *row)
 
     async def fetchval(self, query: str, *args):
         if query == sql.select_execution_policy():
@@ -92,17 +99,35 @@ class _FakePool:
         return _FakeAcquireContext(self.connection)
 
 
+async def _persist_transaction_block(bds, connection, tx, block_time):
+    bds.db.pool = _FakePool(connection)
+    return await bds.persist_block(
+        BdsBlockPayload(
+            block_meta={"height": 12, "hash": "BLOCK-12", "nanos": 12},
+            block_time=block_time,
+            app_hash="APP-12",
+            transactions=[tx],
+        )
+    )
+
+
 @unittest.skipUnless(os.environ.get("XIAN_TEST_BDS_DSN"), "requires PostgreSQL")
 class BdsConcurrentPersistenceTests(unittest.IsolatedAsyncioTestCase):
     async def test_concurrent_block_replay_projects_writes_once(self):
         barrier = asyncio.Barrier(2)
         sync_writers = False
+        fail_state_batch = False
 
         class ConcurrentInsertConnection(asyncpg.Connection):
             async def execute(self, query, *args, **kwargs):
                 if sync_writers and query == sql.lock_block_projection():
                     await barrier.wait()
                 return await super().execute(query, *args, **kwargs)
+
+            async def executemany(self, query, args, **kwargs):
+                if fail_state_batch and query == sql.upsert_state():
+                    raise RuntimeError("interrupted state batch")
+                return await super().executemany(query, args, **kwargs)
 
         dsn = os.environ["XIAN_TEST_BDS_DSN"]
         schema = f"bds_replay_{uuid4().hex}"
@@ -164,6 +189,13 @@ class BdsConcurrentPersistenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await bds.persist_block(ahead))
         self.assertEqual(await bds.db.fetchval("SELECT COUNT(*) FROM blocks"), 1)
 
+        fail_state_batch = True
+        self.assertFalse(await bds.persist_block(payload))
+        for table in ("transactions", "state_changes", "addresses", "state_patches"):
+            self.assertEqual(await bds.db.fetchval(f"SELECT COUNT(*) FROM {table}"), 0)
+        self.assertEqual(await bds.db.fetchval("SELECT COUNT(*) FROM blocks"), 1)
+        fail_state_batch = False
+
         sync_writers = True
         async with asyncio.timeout(10):
             persisted = await asyncio.gather(bds.persist_block(payload), bds.persist_block(payload))
@@ -178,6 +210,8 @@ class BdsConcurrentPersistenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             [tuple(row) for row in changes], [("transaction", None), ("state_patch", "TX-1")]
         )
+        state = await bds.db.fetchrow("SELECT last_tx_hash, value FROM state")
+        self.assertEqual(tuple(state), ("PATCH-12", "true"))
         sync_writers = False
         await bds.db.fetchval(sql.insert_block(), [14, "BLOCK-14", 14, now, 0, "APP-14", now])
         status = await bds.get_status(current_block_height=14)
@@ -187,6 +221,63 @@ class BdsConcurrentPersistenceTests(unittest.IsolatedAsyncioTestCase):
 
 
 class BdsPersistenceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_block_batches_latest_state_but_keeps_all_predecessors(self):
+        key = "con_settings.enabled"
+        bds = BDS(BdsConfig())
+        connection = _FakeConnection()
+        connection.state_index[key] = (42, "PREVIOUS-TX")
+        bds.db.pool = _FakePool(connection)
+        transactions = []
+        for index, value in [(0, None), (2, "text")]:
+            payload = {
+                "sender": "alice",
+                "nonce": index,
+                "contract": "con_settings",
+                "function": "set",
+            }
+            transactions.append(
+                BdsTransactionPayload(
+                    tx_index=index,
+                    envelope={"payload": payload},
+                    payload=payload,
+                    tx_result={
+                        "hash": f"TX-{index}",
+                        "status": 0,
+                        "chi_used": 12,
+                        "state": [{"key": key, "value": value}],
+                    },
+                )
+            )
+        block_time = datetime(2026, 1, 1, tzinfo=UTC)
+        block = BdsBlockPayload(
+            block_meta={"height": 12, "hash": "BLOCK-12", "nanos": 12},
+            block_time=block_time,
+            app_hash="APP-12",
+            transactions=transactions,
+            state_patches=[{"changes": [{"key": key, "value": True}]}],
+            state_patch_hash="PATCH-12",
+        )
+
+        self.assertTrue(await bds.persist_block(block))
+
+        changes = [
+            args for query, args in connection.fetchval_calls if query == sql.insert_state_change()
+        ]
+        self.assertEqual(
+            [(row[4], row[7], row[8], row[9]) for row in changes],
+            [
+                (0, "null", 42, "PREVIOUS-TX"),
+                (2, '"text"', 1, "TX-0"),
+                (3, "true", 2, "TX-2"),
+            ],
+        )
+        state_batches = [rows for query, rows in connection.batches if query == sql.upsert_state()]
+        self.assertEqual(state_batches, [[(key, "true", 3, "PATCH-12", 12, block_time)]])
+        address_batches = [
+            rows for query, rows in connection.batches if query == sql.upsert_address_activity()
+        ]
+        self.assertEqual([row[4] for row in address_batches[0]], ["TX-0", "TX-2", "PATCH-12"])
+
     async def test_persist_block_links_patch_writes_to_previous_state(self):
         key = "con_settings.enabled"
         bds = BDS(BdsConfig())
@@ -439,12 +530,8 @@ def balance_of(address: str):
             },
         )
 
-        await bds._persist_transaction(
-            connection,
-            block_meta={"height": 1, "hash": "BLOCK-1", "nanos": 1},
-            block_time=datetime(2026, 1, 1, tzinfo=UTC),
-            current_index={},
-            tx=tx,
+        self.assertTrue(
+            await _persist_transaction_block(bds, connection, tx, datetime(2026, 1, 1, tzinfo=UTC))
         )
 
         tx_insert = next(
@@ -558,12 +645,8 @@ def balance_of(address: str):
             },
         )
 
-        await bds._persist_transaction(
-            connection,
-            block_meta={"height": 1, "hash": "BLOCK-1", "nanos": 1},
-            block_time=datetime(2026, 1, 1, tzinfo=UTC),
-            current_index={},
-            tx=tx,
+        self.assertTrue(
+            await _persist_transaction_block(bds, connection, tx, datetime(2026, 1, 1, tzinfo=UTC))
         )
 
         reward_queries = [
@@ -615,12 +698,8 @@ def balance_of(address: str):
             },
         )
 
-        await bds._persist_transaction(
-            connection,
-            block_meta={"height": 1, "hash": "BLOCK-1", "nanos": 1},
-            block_time=datetime(2026, 1, 1, tzinfo=UTC),
-            current_index={},
-            tx=tx,
+        self.assertTrue(
+            await _persist_transaction_block(bds, connection, tx, datetime(2026, 1, 1, tzinfo=UTC))
         )
 
         reward_inserts = [
@@ -670,12 +749,10 @@ def balance_of(address: str):
             },
         )
 
-        await bds._persist_transaction(
-            connection,
-            block_meta={"height": 7, "hash": "BLOCK-7", "nanos": 7},
-            block_time=datetime(2026, 1, 1, 12, 0, tzinfo=UTC),
-            current_index={},
-            tx=tx,
+        self.assertTrue(
+            await _persist_transaction_block(
+                bds, connection, tx, datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+            )
         )
 
         contract_upserts = [
