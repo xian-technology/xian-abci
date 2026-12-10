@@ -48,7 +48,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: xian-technology/xian-contracting
-          ref: f1dcd8e47d836757ca2922965ead9691b008dead
+          ref: f71358842672c9ef2f430ba16917cc4d13d44ba4
           path: xian-contracting
 
       - name: Check out xian-configs
