@@ -4,14 +4,14 @@ import ast
 import asyncio
 import json
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal
 from itertools import batched
 from pathlib import Path
 from timeit import default_timer as timer
-from typing import Any
+from typing import Any, NamedTuple
 
 from loguru import logger
 from xian_runtime_types.encoding import decode_wire_numbers
@@ -55,6 +55,24 @@ def _nullable_jsonb_param(value: Any) -> str | None:
     if value is None:
         return None
     return canonical_json_text(value)
+
+
+def _receipt_rewards(
+    result: dict[str, Any],
+) -> Iterator[tuple[str, str | None, str | None, Decimal]]:
+    if records := result.get("reward_records"):
+        for record in records:
+            yield (
+                str(record.get("type", "")),
+                record.get("recipient_key"),
+                record.get("source_contract"),
+                canonical_decimal(record.get("value", 0)),
+            )
+        return
+
+    for reward_type, rewards in (result.get("rewards") or {}).items():
+        for recipient_key, value in rewards.items():
+            yield reward_type, recipient_key, None, canonical_decimal(value)
 
 
 def _normalize_json_text(value: Any) -> str | None:
@@ -148,19 +166,45 @@ class SpoolStatusSnapshot:
     newest_pending: dict[str, Any] | None
 
 
+class _StateWrite(NamedTuple):
+    tx_hash: str
+    tx_index: int
+    write_index: int
+    key: str
+    value: str
+    origin: str
+
+
+async def _write_state_changes(
+    connection,
+    block_meta: dict[str, Any],
+    block_time: datetime,
+    writes: list[_StateWrite],
+) -> None:
+    if writes:
+        # Column arrays retain receipt order and keep the parameter count fixed.
+        await connection.execute(
+            sql.write_state_changes(),
+            block_meta["height"],
+            block_meta["hash"],
+            block_meta["nanos"],
+            block_time,
+            *zip(*writes, strict=True),
+        )
+
+
 @dataclass(slots=True)
 class _BlockProjectionBatches:
     addresses: list[tuple[Any, ...]] = field(default_factory=list)
     rewards: list[tuple[Any, ...]] = field(default_factory=list)
     events: list[tuple[Any, ...]] = field(default_factory=list)
-    latest_state: dict[str, tuple[Any, ...]] = field(default_factory=dict)
+    state_writes: list[_StateWrite] = field(default_factory=list)
 
     async def flush(self, connection) -> None:
         for query, rows in (
             (sql.upsert_address_activity, self.addresses),
             (sql.insert_reward, self.rewards),
             (sql.insert_event, self.events),
-            (sql.upsert_state, self.latest_state.values()),
         ):
             if rows:
                 await connection.executemany(query(), rows)
@@ -838,36 +882,22 @@ class BDS:
                     block_time,
                 )
 
-                current_index: dict[str, tuple[int | None, str | None]] = {}
-                for write_index, state in enumerate(genesis_state):
-                    key = state["key"]
-                    value = _jsonb_param(state["value"])
-                    previous_change_id, previous_tx_hash = current_index.get(key, (None, None))
-                    change_id = await connection.fetchval(
-                        sql.insert_state_change(),
-                        0,
-                        GENESIS_BLOCK_HASH,
-                        0,
-                        GENESIS_TX_HASH,
-                        0,
-                        write_index,
-                        key,
-                        value,
-                        previous_change_id,
-                        previous_tx_hash,
-                        "genesis",
-                        block_time,
-                    )
-                    current_index[key] = (change_id, GENESIS_TX_HASH)
-                    await connection.execute(
-                        sql.upsert_state(),
-                        key,
-                        value,
-                        change_id,
-                        GENESIS_TX_HASH,
-                        0,
-                        block_time,
-                    )
+                await _write_state_changes(
+                    connection,
+                    {"height": 0, "hash": GENESIS_BLOCK_HASH, "nanos": 0},
+                    block_time,
+                    [
+                        _StateWrite(
+                            GENESIS_TX_HASH,
+                            0,
+                            write_index,
+                            state["key"],
+                            _jsonb_param(state["value"]),
+                            "genesis",
+                        )
+                        for write_index, state in enumerate(genesis_state)
+                    ],
+                )
 
                 for contract_name, record in self._collect_contract_records(genesis_state).items():
                     display_source = record["source"]
@@ -943,15 +973,6 @@ class BDS:
         self, connection, payload: BdsBlockPayload, created_at: datetime
     ) -> None:
         state_patches = payload.state_patches or []
-        touched_keys = {
-            state_change["key"]
-            for tx in payload.transactions
-            for state_change in tx.tx_result["state"]
-        }
-        touched_keys.update(
-            change["key"] for patch in state_patches for change in patch.get("changes", [])
-        )
-        current_index = await self._load_current_state_index(connection, touched_keys)
         batches = _BlockProjectionBatches()
 
         if payload.transactions:
@@ -968,7 +989,6 @@ class BDS:
                 connection,
                 block_meta=payload.block_meta,
                 block_time=created_at,
-                current_index=current_index,
                 batches=batches,
                 tx=tx,
             )
@@ -980,7 +1000,6 @@ class BDS:
                 connection,
                 block_meta=payload.block_meta,
                 block_time=created_at,
-                current_index=current_index,
                 batches=batches,
                 state_patches=state_patches,
                 state_patch_hash=payload.state_patch_hash
@@ -988,9 +1007,8 @@ class BDS:
                 tx_index=patch_tx_index,
             )
 
-        # History IDs have been assigned in receipt order. Flush the remaining
-        # projections and each key's final value in the same block transaction.
         await batches.flush(connection)
+        await _write_state_changes(connection, payload.block_meta, created_at, batches.state_writes)
 
     async def _projection_tip(self, connection) -> int | None:
         if self._history_checked:
@@ -1052,7 +1070,6 @@ class BDS:
         *,
         block_meta: dict[str, Any],
         block_time: datetime,
-        current_index: dict[str, tuple[int | None, str | None]],
         batches: _BlockProjectionBatches,
         tx: BdsTransactionPayload,
     ) -> None:
@@ -1074,71 +1091,22 @@ class BDS:
             )
         )
 
-        for write_index, state_change in enumerate(tx_result["state"]):
-            key = state_change["key"]
-            value = _jsonb_param(state_change["value"])
-            previous_change_id, previous_tx_hash = current_index.get(key, (None, None))
-            change_id = await connection.fetchval(
-                sql.insert_state_change(),
-                block_meta["height"],
-                block_meta["hash"],
-                block_meta["nanos"],
+        batches.state_writes.extend(
+            _StateWrite(
                 tx_hash,
                 tx_index,
                 write_index,
-                key,
-                value,
-                previous_change_id,
-                previous_tx_hash,
+                change["key"],
+                _jsonb_param(change["value"]),
                 "transaction",
-                block_time,
             )
-            current_index[key] = (change_id, tx_hash)
-            batches.latest_state[key] = (
-                key,
-                value,
-                change_id,
-                tx_hash,
-                block_meta["height"],
-                block_time,
-            )
+            for write_index, change in enumerate(tx_result["state"])
+        )
 
-        reward_index = 0
-        reward_records = tx_result.get("reward_records") or []
-        if reward_records:
-            for record in reward_records:
-                batches.rewards.append(
-                    (
-                        block_meta["height"],
-                        tx_hash,
-                        tx_index,
-                        reward_index,
-                        str(record.get("type", "")),
-                        record.get("recipient_key"),
-                        record.get("source_contract"),
-                        canonical_decimal(record.get("value", 0)),
-                        block_time,
-                    )
-                )
-                reward_index += 1
-        else:
-            reward_groups = tx_result.get("rewards") or {}
-            for reward_type, rewards in reward_groups.items():
-                for recipient_key, value in rewards.items():
-                    batches.rewards.append(
-                        (
-                            block_meta["height"],
-                            tx_hash,
-                            tx_index,
-                            reward_index,
-                            reward_type,
-                            recipient_key,
-                            None,
-                            canonical_decimal(value),
-                            block_time,
-                        )
-                    )
-                    reward_index += 1
+        batches.rewards.extend(
+            (block_meta["height"], tx_hash, tx_index, index, *reward, block_time)
+            for index, reward in enumerate(_receipt_rewards(tx_result))
+        )
 
         for event_index, event in enumerate(tx_result.get("events", [])):
             batches.events.append(
@@ -1181,7 +1149,6 @@ class BDS:
         *,
         block_meta: dict[str, Any],
         block_time: datetime,
-        current_index: dict[str, tuple[int | None, str | None]],
         batches: _BlockProjectionBatches,
         state_patches: list[dict[str, Any]],
         state_patch_hash: str,
@@ -1248,34 +1215,17 @@ class BDS:
             )
         )
 
-        for write_index, change in enumerate(flattened_changes):
-            key = change["key"]
-            value = _jsonb_param(change["value"])
-            previous_change_id, previous_tx_hash = current_index.get(key, (None, None))
-            change_id = await connection.fetchval(
-                sql.insert_state_change(),
-                block_meta["height"],
-                block_meta["hash"],
-                block_meta["nanos"],
+        batches.state_writes.extend(
+            _StateWrite(
                 state_patch_hash,
                 tx_index,
                 write_index,
-                key,
-                value,
-                previous_change_id,
-                previous_tx_hash,
+                change["key"],
+                _jsonb_param(change["value"]),
                 "state_patch",
-                block_time,
             )
-            current_index[key] = (change_id, state_patch_hash)
-            batches.latest_state[key] = (
-                key,
-                value,
-                change_id,
-                state_patch_hash,
-                block_meta["height"],
-                block_time,
-            )
+            for write_index, change in enumerate(flattened_changes)
+        )
 
         await connection.execute(
             sql.insert_state_patch_record(),
@@ -1287,24 +1237,6 @@ class BDS:
             _jsonb_param(state_patches),
             block_time,
         )
-
-    async def _load_current_state_index(
-        self,
-        connection,
-        keys: set[str],
-    ) -> dict[str, tuple[int | None, str | None]]:
-        if not keys:
-            return {}
-
-        rows = await connection.fetch(
-            """
-            SELECT key, last_change_id, last_tx_hash
-            FROM state
-            WHERE key = ANY($1::text[]);
-            """,
-            list(keys),
-        )
-        return {row["key"]: (row["last_change_id"], row["last_tx_hash"]) for row in rows}
 
     async def get_contracts(self, limit: int = 100, offset: int = 0):
         rows = await self.db.fetch(sql.select_contracts(), [limit, offset])
