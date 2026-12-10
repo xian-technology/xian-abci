@@ -277,6 +277,13 @@ class XianMetricsCollector:
                     bds_status.get("current_block_height"),
                 ),
                 ("height_lag", bds_status.get("height_lag")),
+                ("indexed_time_lag_seconds", bds_status.get("indexed_time_lag_seconds")),
+                ("next_required_height", bds_status.get("next_required_height")),
+                ("earliest_retained_height", bds_status.get("earliest_retained_height")),
+                (
+                    "retained_history_margin_blocks",
+                    bds_status.get("retained_history_margin_blocks"),
+                ),
                 ("catching_up", bds_status.get("catching_up")),
                 ("db_ok", bds_status.get("db_status") == "ok"),
                 ("alert_count", len(bds_status.get("alerts", []))),
@@ -400,8 +407,9 @@ class MetricsService:
 
     async def _refresh_bds_status_once(self) -> None:
         try:
-            self.last_bds_status = await self.app.bds.get_status(
-                current_block_height=self.app.committed_block_meta()["height"]
+            committed = self.app.committed_block_meta()
+            self.last_bds_status = await self.app.bds.get_monitoring_status(
+                current_block_height=committed["height"], current_block_nanos=committed["nanos"]
             )
             self.last_bds_refresh_success = True
         except asyncio.CancelledError:

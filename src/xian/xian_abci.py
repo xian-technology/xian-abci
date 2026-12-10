@@ -378,7 +378,7 @@ class Xian:
     async def create(cls, constants=Constants()):
         self = cls(constants=constants)
         if self.bds_enabled:
-            self.bds = BDS(self.bds_config)
+            self.bds = BDS(self.bds_config, profiler=self.profiler)
         return self
 
     async def start_runtime(self):

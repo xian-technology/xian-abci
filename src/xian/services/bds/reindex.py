@@ -21,6 +21,7 @@ from xian.execution_policy import (
     validate_execution_policy,
     validate_genesis_execution_policy,
 )
+from xian.perf import NoopPerfTracker
 from xian.services.bds.bds import BDS, initial_block_height
 from xian.services.bds.payloads import BdsBlockPayload, BdsTransactionPayload
 from xian.services.bds.runtime import resolve_bds_config
@@ -121,6 +122,10 @@ class CometBftRpcClient:
     async def latest_height(self) -> int:
         status = await self._get("status")
         return int(status["sync_info"]["latest_block_height"])
+
+    async def earliest_height(self) -> int:
+        status = await self._get("status")
+        return int(status["sync_info"]["earliest_block_height"])
 
     async def block(self, height: int) -> dict[str, Any]:
         return await self._get("block", {"height": str(height)})
@@ -224,6 +229,7 @@ class BdsReindexer:
         trusted_block_source: RpcBlockSource | None = None,
         chain_id: str | None = None,
         archive_checkpoint_height: int | None = None,
+        profiler=None,
     ):
         self.chain_id = chain_id
         self.bds = bds
@@ -232,6 +238,7 @@ class BdsReindexer:
         self.trusted_block_source = trusted_block_source
         self.archive_checkpoint_height = archive_checkpoint_height
         self._policy_validated = False
+        self.profiler = profiler or NoopPerfTracker()
 
     async def _validate_source_policy(self) -> None:
         if not self._policy_validated:
@@ -298,22 +305,29 @@ class BdsReindexer:
 
     async def index_block(self, height: int) -> None:
         payload = await self.build_payload(height)
-        if not await self.bds.persist_block(payload):
-            raise RuntimeError(f"BDS could not persist block {height}")
+        with self.profiler.scope("bds_postgres_write"):
+            if not await self.bds.persist_block(payload):
+                raise RuntimeError(f"BDS could not persist block {height}")
 
     async def build_payload(self, height: int) -> BdsBlockPayload:
-        await self._validate_source_policy()
-        async with asyncio.TaskGroup() as reads:
-            block_read = reads.create_task(self.block_source.block(height))
-            results_read = reads.create_task(self.block_source.block_results(height))
-        block_response = block_read.result()
-        block_results = results_read.result()
-        await self._verify_block_against_trusted_source(
-            height=height,
-            block_response=block_response,
-            block_results=block_results,
-        )
+        with self.profiler.scope("bds_rpc_fetch"):
+            await self._validate_source_policy()
+            async with asyncio.TaskGroup() as reads:
+                block_read = reads.create_task(self.block_source.block(height))
+                results_read = reads.create_task(self.block_source.block_results(height))
+            block_response = block_read.result()
+            block_results = results_read.result()
+            await self._verify_block_against_trusted_source(
+                height=height,
+                block_response=block_response,
+                block_results=block_results,
+            )
+        with self.profiler.scope("bds_decode"):
+            return self._decode_block_payload(height, block_response, block_results)
 
+    def _decode_block_payload(
+        self, height: int, block_response: dict, block_results: dict
+    ) -> BdsBlockPayload:
         block = block_response["block"]
         header = block["header"]
         _validate_block_coordinates(header, block_results, height, self.chain_id)
