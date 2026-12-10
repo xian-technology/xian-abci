@@ -5,7 +5,7 @@ import asyncio
 import json
 import shutil
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal
 from itertools import batched
@@ -146,6 +146,24 @@ class SpoolStatusSnapshot:
     total_bytes: int
     oldest_pending: dict[str, Any] | None
     newest_pending: dict[str, Any] | None
+
+
+@dataclass(slots=True)
+class _BlockProjectionBatches:
+    addresses: list[tuple[Any, ...]] = field(default_factory=list)
+    rewards: list[tuple[Any, ...]] = field(default_factory=list)
+    events: list[tuple[Any, ...]] = field(default_factory=list)
+    latest_state: dict[str, tuple[Any, ...]] = field(default_factory=dict)
+
+    async def flush(self, connection) -> None:
+        for query, rows in (
+            (sql.upsert_address_activity, self.addresses),
+            (sql.insert_reward, self.rewards),
+            (sql.insert_event, self.events),
+            (sql.upsert_state, self.latest_state.values()),
+        ):
+            if rows:
+                await connection.executemany(query(), rows)
 
 
 class BdsHistoryError(RuntimeError):
@@ -389,7 +407,9 @@ class BDS:
         indexed = status["indexed"]
         indexed_height = indexed["indexed_height"]
         indexed_nanos = indexed["indexed_block_time"]
-        if current_block_nanos is not None and indexed_nanos is not None:
+        if indexed_height == current_block_height:
+            status["indexed_time_lag_seconds"] = 0.0
+        elif indexed_height and current_block_nanos is not None and indexed_nanos is not None:
             status["indexed_time_lag_seconds"] = max(current_block_nanos - indexed_nanos, 0) / 1e9
 
         if status["db_status"] != "ok" or indexed_height is None or self._block_source is None:
@@ -932,13 +952,24 @@ class BDS:
             change["key"] for patch in state_patches for change in patch.get("changes", [])
         )
         current_index = await self._load_current_state_index(connection, touched_keys)
+        batches = _BlockProjectionBatches()
+
+        if payload.transactions:
+            await connection.executemany(
+                sql.insert_transaction(),
+                (
+                    self._transaction_values(payload.block_meta, created_at, tx)
+                    for tx in payload.transactions
+                ),
+            )
 
         for tx in payload.transactions:
-            await self._persist_transaction(
+            await self._project_transaction(
                 connection,
                 block_meta=payload.block_meta,
                 block_time=created_at,
                 current_index=current_index,
+                batches=batches,
                 tx=tx,
             )
 
@@ -950,11 +981,16 @@ class BDS:
                 block_meta=payload.block_meta,
                 block_time=created_at,
                 current_index=current_index,
+                batches=batches,
                 state_patches=state_patches,
                 state_patch_hash=payload.state_patch_hash
                 or f"STATE_PATCH_{payload.block_meta['height']}",
                 tx_index=patch_tx_index,
             )
+
+        # History IDs have been assigned in receipt order. Flush the remaining
+        # projections and each key's final value in the same block transaction.
+        await batches.flush(connection)
 
     async def _projection_tip(self, connection) -> int | None:
         if self._history_checked:
@@ -984,27 +1020,19 @@ class BDS:
         )
         return False
 
-    async def _persist_transaction(
-        self,
-        connection,
-        *,
-        block_meta: dict[str, Any],
-        block_time: datetime,
-        current_index: dict[str, tuple[int | None, str | None]],
-        tx: BdsTransactionPayload,
-    ) -> None:
+    @staticmethod
+    def _transaction_values(
+        block_meta: dict[str, Any], block_time: datetime, tx: BdsTransactionPayload
+    ) -> tuple[Any, ...]:
         tx_result = tx.tx_result
         payload = tx.payload
         tx_hash = tx_result["hash"]
-        tx_index = int(tx.tx_index)
-
-        await connection.execute(
-            sql.insert_transaction(),
+        return (
             tx_hash,
             block_meta["height"],
             block_meta["hash"],
             block_meta["nanos"],
-            tx_index,
+            int(tx.tx_index),
             payload["sender"],
             payload["nonce"],
             payload["contract"],
@@ -1017,16 +1045,33 @@ class BDS:
             json.dumps(tx.envelope, separators=(",", ":")),
             block_time,
         )
-        await connection.execute(
-            sql.upsert_address_activity(),
-            payload["sender"],
-            block_meta["height"],
-            block_time,
-            tx_index,
-            tx_hash,
-            payload["contract"],
-            payload["function"],
-            block_time,
+
+    async def _project_transaction(
+        self,
+        connection,
+        *,
+        block_meta: dict[str, Any],
+        block_time: datetime,
+        current_index: dict[str, tuple[int | None, str | None]],
+        batches: _BlockProjectionBatches,
+        tx: BdsTransactionPayload,
+    ) -> None:
+        tx_result = tx.tx_result
+        payload = tx.payload
+        tx_hash = tx_result["hash"]
+        tx_index = int(tx.tx_index)
+
+        batches.addresses.append(
+            (
+                payload["sender"],
+                block_meta["height"],
+                block_time,
+                tx_index,
+                tx_hash,
+                payload["contract"],
+                payload["function"],
+                block_time,
+            )
         )
 
         for write_index, state_change in enumerate(tx_result["state"]):
@@ -1049,8 +1094,7 @@ class BDS:
                 block_time,
             )
             current_index[key] = (change_id, tx_hash)
-            await connection.execute(
-                sql.upsert_state(),
+            batches.latest_state[key] = (
                 key,
                 value,
                 change_id,
@@ -1063,51 +1107,54 @@ class BDS:
         reward_records = tx_result.get("reward_records") or []
         if reward_records:
             for record in reward_records:
-                await connection.execute(
-                    sql.insert_reward(),
-                    block_meta["height"],
-                    tx_hash,
-                    tx_index,
-                    reward_index,
-                    str(record.get("type", "")),
-                    record.get("recipient_key"),
-                    record.get("source_contract"),
-                    canonical_decimal(record.get("value", 0)),
-                    block_time,
+                batches.rewards.append(
+                    (
+                        block_meta["height"],
+                        tx_hash,
+                        tx_index,
+                        reward_index,
+                        str(record.get("type", "")),
+                        record.get("recipient_key"),
+                        record.get("source_contract"),
+                        canonical_decimal(record.get("value", 0)),
+                        block_time,
+                    )
                 )
                 reward_index += 1
         else:
             reward_groups = tx_result.get("rewards") or {}
             for reward_type, rewards in reward_groups.items():
                 for recipient_key, value in rewards.items():
-                    await connection.execute(
-                        sql.insert_reward(),
-                        block_meta["height"],
-                        tx_hash,
-                        tx_index,
-                        reward_index,
-                        reward_type,
-                        recipient_key,
-                        None,
-                        canonical_decimal(value),
-                        block_time,
+                    batches.rewards.append(
+                        (
+                            block_meta["height"],
+                            tx_hash,
+                            tx_index,
+                            reward_index,
+                            reward_type,
+                            recipient_key,
+                            None,
+                            canonical_decimal(value),
+                            block_time,
+                        )
                     )
                     reward_index += 1
 
         for event_index, event in enumerate(tx_result.get("events", [])):
-            await connection.execute(
-                sql.insert_event(),
-                block_meta["height"],
-                tx_hash,
-                tx_index,
-                event_index,
-                str(event.get("contract", "")),
-                str(event.get("event", "ContractEvent")),
-                str(event.get("signer", "")),
-                str(event.get("caller", "")),
-                _jsonb_param(event.get("data_indexed", {})),
-                _jsonb_param(event.get("data", {})),
-                block_time,
+            batches.events.append(
+                (
+                    block_meta["height"],
+                    tx_hash,
+                    tx_index,
+                    event_index,
+                    str(event.get("contract", "")),
+                    str(event.get("event", "ContractEvent")),
+                    str(event.get("signer", "")),
+                    str(event.get("caller", "")),
+                    _jsonb_param(event.get("data_indexed", {})),
+                    _jsonb_param(event.get("data", {})),
+                    block_time,
+                )
             )
 
         if tx_result["status"] == 0:
@@ -1135,6 +1182,7 @@ class BDS:
         block_meta: dict[str, Any],
         block_time: datetime,
         current_index: dict[str, tuple[int | None, str | None]],
+        batches: _BlockProjectionBatches,
         state_patches: list[dict[str, Any]],
         state_patch_hash: str,
         tx_index: int,
@@ -1187,16 +1235,17 @@ class BDS:
             ),
             block_time,
         )
-        await connection.execute(
-            sql.upsert_address_activity(),
-            "sys",
-            block_meta["height"],
-            block_time,
-            tx_index,
-            state_patch_hash,
-            "STATE_PATCHER",
-            "STATE_PATCH",
-            block_time,
+        batches.addresses.append(
+            (
+                "sys",
+                block_meta["height"],
+                block_time,
+                tx_index,
+                state_patch_hash,
+                "STATE_PATCHER",
+                "STATE_PATCH",
+                block_time,
+            )
         )
 
         for write_index, change in enumerate(flattened_changes):
@@ -1219,8 +1268,7 @@ class BDS:
                 block_time,
             )
             current_index[key] = (change_id, state_patch_hash)
-            await connection.execute(
-                sql.upsert_state(),
+            batches.latest_state[key] = (
                 key,
                 value,
                 change_id,
@@ -1383,7 +1431,11 @@ class BDS:
                 utc_datetime(end_time) if end_time is not None else None,
             ],
         )
-        market = {"source": spec.source, "market_id": market_id_text, "pair_id": market_id_int}
+        market = {
+            "source": spec.source,
+            "market_id": market_id_text,
+            "pair_id": market_id_int,
+        }
         return {
             "available": True,
             "contract": spec.contract,

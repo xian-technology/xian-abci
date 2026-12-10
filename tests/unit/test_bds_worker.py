@@ -96,15 +96,40 @@ class BdsWorkerTests(unittest.IsolatedAsyncioTestCase):
             }
             bds.db.fetchrow = AsyncMock(return_value=tip)
 
-            status = await bds.get_monitoring_status(current_block_height=12)
+            status = await bds.get_monitoring_status(
+                current_block_height=12, current_block_nanos=2_000_000_009
+            )
 
             bds.db.fetchrow.assert_awaited_once_with(sql.select_indexed_tip())
             self.assertEqual(status["height_lag"], 3)
+            self.assertEqual(status["indexed_time_lag_seconds"], 2)
             self.assertEqual(status["next_required_height"], 10)
             self.assertEqual(status["earliest_retained_height"], 11)
             self.assertEqual(status["retained_history_margin_blocks"], -1)
             self.assertIsNone(status["indexed"]["indexed_tx_count"])
             self.assertIn("index_history_pruned", [alert["code"] for alert in status["alerts"]])
+
+            bds._block_source.earliest_height.return_value = 10
+            status = await bds.get_monitoring_status(current_block_height=12)
+            self.assertEqual(status["retained_history_margin_blocks"], 0)
+            self.assertNotIn("index_history_pruned", [alert["code"] for alert in status["alerts"]])
+
+    async def test_unindexed_native_history_omits_time_lag(self):
+        with TemporaryDirectory() as spool_dir:
+            bds = _RecordingBDS(spool_dir)
+            bds._history_checked = True
+            bds.db.fetchrow = AsyncMock(return_value={"indexed_height": 0, "indexed_block_time": 0})
+
+            idle = await bds.get_monitoring_status(
+                current_block_height=0, current_block_nanos=2_000_000_000
+            )
+            behind = await bds.get_monitoring_status(
+                current_block_height=1, current_block_nanos=3_000_000_000
+            )
+
+            self.assertEqual(idle["indexed_time_lag_seconds"], 0)
+            self.assertEqual(behind["height_lag"], 1)
+            self.assertNotIn("indexed_time_lag_seconds", behind)
 
     async def test_monitoring_withholds_tip_when_history_has_a_gap(self):
         with TemporaryDirectory() as spool_dir:
