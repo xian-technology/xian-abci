@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, MagicMock
 
+from xian.services.bds import sql
 from xian.services.bds.bds import BDS
 from xian.services.bds.config import BdsConfig
 from xian.services.bds.payloads import BdsBlockPayload
@@ -79,6 +80,46 @@ class BdsWorkerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(bds._indexed_height, 5)
         finally:
             await bds.close()
+
+    async def test_monitoring_reads_only_the_tip_and_reports_pruned_history(self):
+        with TemporaryDirectory() as spool_dir:
+            bds = _RecordingBDS(spool_dir, indexed_height=9)
+            bds._history_checked = True
+            bds._block_source = MagicMock()
+            bds._block_source.earliest_height = AsyncMock(return_value=11)
+            tip = {
+                "indexed_height": 9,
+                "indexed_block_hash": "BLOCK-9",
+                "indexed_block_time": 9,
+                "indexed_block_time_iso": datetime(2026, 1, 1, tzinfo=UTC),
+                "indexed_app_hash": "APP-9",
+            }
+            bds.db.fetchrow = AsyncMock(return_value=tip)
+
+            status = await bds.get_monitoring_status(current_block_height=12)
+
+            bds.db.fetchrow.assert_awaited_once_with(sql.select_indexed_tip())
+            self.assertEqual(status["height_lag"], 3)
+            self.assertEqual(status["next_required_height"], 10)
+            self.assertEqual(status["earliest_retained_height"], 11)
+            self.assertEqual(status["retained_history_margin_blocks"], -1)
+            self.assertIsNone(status["indexed"]["indexed_tx_count"])
+            self.assertIn("index_history_pruned", [alert["code"] for alert in status["alerts"]])
+
+    async def test_monitoring_withholds_tip_when_history_has_a_gap(self):
+        with TemporaryDirectory() as spool_dir:
+            bds = _RecordingBDS(spool_dir)
+            bds.db.fetchrow = AsyncMock(
+                return_value={**_indexed_span(12), "indexed_block_count": 11}
+            )
+            await bds.get_status(current_block_height=12)
+            bds.db.fetchrow = AsyncMock(return_value={"indexed_height": 12})
+
+            status = await bds.get_monitoring_status(current_block_height=12)
+
+            self.assertIsNone(status["height_lag"])
+            self.assertIsNone(status["indexed"]["indexed_height"])
+            self.assertIn("index_history_gap", [alert["code"] for alert in status["alerts"]])
 
     async def test_gapped_history_never_reports_a_ready_height(self):
         with TemporaryDirectory() as spool_dir:

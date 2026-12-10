@@ -3,8 +3,9 @@ from __future__ import annotations
 import unittest
 from dataclasses import dataclass
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
-from xian.metrics import MetricsConfig, XianMetricsCollector
+from xian.metrics import MetricsConfig, MetricsService, XianMetricsCollector
 
 
 def test_metrics_parser_uses_its_config_defaults():
@@ -16,6 +17,24 @@ def test_metrics_parser_uses_its_config_defaults():
         bds_refresh_seconds: float = 7.0
 
     assert CustomMetricsConfig.from_runtime_settings({}) == CustomMetricsConfig()
+
+class BdsMetricsRefreshTests(unittest.IsolatedAsyncioTestCase):
+    async def test_refresh_uses_the_lightweight_monitoring_path(self):
+        status = {"db_status": "ok", "height_lag": 2}
+        app = SimpleNamespace(
+            committed_block_meta=lambda: {"height": 10, "nanos": 123},
+            bds=SimpleNamespace(get_monitoring_status=AsyncMock(return_value=status)),
+        )
+        service = MetricsService(app, MetricsConfig())
+
+        await service._refresh_bds_status_once()
+
+        app.bds.get_monitoring_status.assert_awaited_once_with(
+            current_block_height=10, current_block_nanos=123
+        )
+        self.assertEqual(service.last_bds_status, status)
+        self.assertTrue(service.last_bds_refresh_success)
+
 
 class BdsMetricsCollectorTests(unittest.TestCase):
     def test_metrics_collector_exports_latest_block_metadata(

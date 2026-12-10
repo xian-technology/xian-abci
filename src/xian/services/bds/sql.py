@@ -608,6 +608,19 @@ def select_index_status():
     """
 
 
+def select_indexed_tip():
+    return """
+    SELECT height AS indexed_height,
+           block_hash AS indexed_block_hash,
+           block_time AS indexed_block_time,
+           block_time_iso AS indexed_block_time_iso,
+           app_hash AS indexed_app_hash
+    FROM blocks
+    ORDER BY height DESC
+    LIMIT 1;
+    """
+
+
 def lock_block_projection():
     return "LOCK TABLE blocks IN SHARE ROW EXCLUSIVE MODE;"
 

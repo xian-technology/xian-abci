@@ -21,6 +21,7 @@ from xian.execution_policy import (
     validate_execution_policy,
     validate_genesis_execution_policy,
 )
+from xian.perf import NoopPerfTracker
 from xian.services.bds import market_sql, sql
 from xian.services.bds.candles import CandleSourceSpec, get_candle_source_spec
 from xian.services.bds.config import BdsConfig
@@ -159,13 +160,15 @@ class BDS:
     CATCHUP_RETRY_DELAY_SECONDS = 2.0
     SPOOL_COMPACTION_BATCH_SIZE = 1_000
 
-    def __init__(self, config: BdsConfig):
+    def __init__(self, config: BdsConfig, *, profiler=None):
         self.config = config
+        self.profiler = profiler or NoopPerfTracker()
         self.db = DB(config)
         self.spool_dir = Path(config.spool_dir or ".bds-spool")
         self._catchup_task: asyncio.Task | None = None
         self._indexed_height: int | None = None
         self._history_checked = False
+        self._history_error: str | None = None
         # The chain's first block (CometBFT genesis initial_height): 1, or
         # later for a chain restarted from a recovery genesis.
         self.first_height = 1
@@ -185,6 +188,7 @@ class BDS:
         await connection.execute(sql.drop_all_tables())
         await self._create_schema(connection)
         self._history_checked = False
+        self._history_error = None
         self._indexed_height = None
 
     async def ensure_schema(self) -> None:
@@ -232,6 +236,7 @@ class BDS:
             state_patch_manager=state_patch_manager,
             chain_id=genesis["chain_id"],
             read_committed_block=self._block_source.committed_block if native else None,
+            profiler=self.profiler,
         )
         self._catchup_task = asyncio.create_task(
             self._run_catchup(genesis, block_committed, committed_block_meta, native=native),
@@ -375,6 +380,47 @@ class BDS:
         )
 
     async def get_status(self, *, current_block_height: int | None = None) -> dict[str, Any]:
+        return await self._get_status(current_block_height, verify_history=True)
+
+    async def get_monitoring_status(
+        self, *, current_block_height: int, current_block_nanos: int | None = None
+    ) -> dict[str, Any]:
+        status = await self._get_status(current_block_height, verify_history=False)
+        indexed = status["indexed"]
+        indexed_height = indexed["indexed_height"]
+        indexed_nanos = indexed["indexed_block_time"]
+        if current_block_nanos is not None and indexed_nanos is not None:
+            status["indexed_time_lag_seconds"] = max(current_block_nanos - indexed_nanos, 0) / 1e9
+
+        if status["db_status"] != "ok" or indexed_height is None or self._block_source is None:
+            return status
+        next_height = max(indexed_height + 1, self.first_height)
+        status["next_required_height"] = next_height
+        try:
+            async with asyncio.timeout(1):
+                earliest = await self._block_source.earliest_height()
+        except Exception as exc:
+            logger.bind(error_type=type(exc).__name__).debug("BDS retention status unavailable")
+            return status
+        if earliest <= 0:
+            return status
+
+        margin = next_height - earliest
+        status["earliest_retained_height"] = earliest
+        status["retained_history_margin_blocks"] = margin
+        if margin < 0:
+            status["alerts"].append(
+                {
+                    "level": "error",
+                    "code": "index_history_pruned",
+                    "message": "The node no longer retains the next required BDS block",
+                }
+            )
+        return status
+
+    async def _get_status(
+        self, current_block_height: int | None, *, verify_history: bool
+    ) -> dict[str, Any]:
         spool_snapshot = self._spool_status_snapshot()
 
         db_status = "ok"
@@ -390,15 +436,28 @@ class BDS:
             "indexed_app_hash": None,
         }
         try:
-            row = await self.db.fetchrow(sql.select_index_status())
-            if row is not None:
-                self._validated_indexed_height(row)
-                indexed = {field: row[field] for field in indexed}
+            if verify_history:
+                row = await self.db.fetchrow(sql.select_index_status())
+                if row is not None:
+                    self._validated_indexed_height(row)
+                    indexed = {field: row[field] for field in indexed}
+                    self._history_error = None
+            else:
+                row = await self.db.fetchrow(sql.select_indexed_tip())
+                if self._history_error is not None:
+                    raise BdsHistoryError(self._history_error)
+                # The follower verifies continuity at startup. Every subsequent
+                # write claims exactly the next height inside its SQL transaction.
+                if self._history_checked and row is not None:
+                    indexed.update(row)
+                    height = indexed["indexed_height"]
+                    indexed["indexed_block_count"] = (
+                        1 if height == 0 else height - self.first_height + 2
+                    )
         except BdsHistoryError as exc:
             db_status = "error"
             history_error = db_error = str(exc)
-            self._indexed_height = None
-            self._history_checked = False
+            self._record_history_gap(exc)
         except Exception as exc:
             indexed["indexed_height"] = self._indexed_height
             db_status = "error"
@@ -527,9 +586,19 @@ class BDS:
 
     async def _refresh_indexed_height(self) -> int | None:
         span = await self.db.fetchrow(sql.select_indexed_block_span())
-        self._indexed_height = self._validated_indexed_height(span)
+        try:
+            self._indexed_height = self._validated_indexed_height(span)
+        except BdsHistoryError as exc:
+            self._record_history_gap(exc)
+            raise
         self._history_checked = True
+        self._history_error = None
         return self._indexed_height
+
+    def _record_history_gap(self, error: BdsHistoryError) -> None:
+        self._history_error = str(error)
+        self._indexed_height = None
+        self._history_checked = False
 
     def _validated_indexed_height(self, span) -> int | None:
         last = span["indexed_height"]

@@ -404,7 +404,7 @@ class Xian:
     async def create(cls, constants=Constants(), *, malachite: bool = False):
         self = cls(constants=constants, malachite=malachite)
         if self.bds_enabled:
-            self.bds = BDS(self.bds_config)
+            self.bds = BDS(self.bds_config, profiler=self.profiler)
         return self
 
     async def start_runtime(self):
