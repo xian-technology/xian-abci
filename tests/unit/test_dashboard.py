@@ -31,6 +31,7 @@ from xian.dashboard.app import (
     _resolved_rpc_url_variants,
     create_app,
     dashboard_security_middleware,
+    handle_abci_query,
     handle_address,
     handle_addresses,
     handle_block,
@@ -581,6 +582,28 @@ class DashboardTests(unittest.TestCase):
 
 
 class DashboardRouteTests(unittest.IsolatedAsyncioTestCase):
+    async def test_abci_query_preserves_typed_strings_and_handles_missing_values(self) -> None:
+        request = SimpleNamespace(
+            app={"session": object()}, match_info={"path": "get/con_settings.value"}
+        )
+        cases = [("str", text.encode(), text) for text in ("true", "123", "null", "[]", "", "\0")]
+        cases.extend(
+            [("", None, None), ("", b"\x00", None), ("dict", b'{"ready":true}', {"ready": True})]
+        )
+        for info, raw, expected in cases:
+            value = None if raw is None else base64.b64encode(raw).decode()
+            with (
+                self.subTest(info=info, value=value),
+                patch("xian.dashboard.app._request_rpc_url", return_value="http://node:26657"),
+                patch(
+                    "xian.dashboard.app._raw_rpc",
+                    return_value={"response": {"code": 0, "info": info, "value": value}},
+                ),
+            ):
+                response = await handle_abci_query(request)
+                self.assertEqual(response.status, 200)
+                self.assertEqual(json.loads(response.text)["response"]["value"], expected)
+
     async def test_native_peers_do_not_imply_comet_localnet_rpc_ports(self) -> None:
         status = {"node_info": {"version": "xian-malachite/0.1.0", "moniker": "node-0"}}
         net_info = {"peers": [{"node_info": {"moniker": "node-1"}}]}

@@ -322,10 +322,12 @@ def _decode_block_tx_entry(b64: str, chain_id: str | None = None) -> dict:
     return entry
 
 
-def _decode_abci_value(b64: str) -> str | dict | list | None:
+def _decode_abci_value(b64: str, *, info: str | None = None) -> str | dict | list | None:
     """Decode a base64 ABCI response value."""
     try:
         raw = _decode_b64(b64)
+        if info == "str":
+            return raw
         try:
             return json.loads(raw)
         except json.JSONDecodeError:
@@ -1684,8 +1686,12 @@ async def handle_abci_query(
         )
 
         response = result.get("response", {})
-        if response.get("value"):
-            decoded = _decode_abci_value(response["value"])
+        value = response.get("value")
+        info = response.get("info")
+        if value == "AA==" and not info:
+            response["value"] = None
+        elif isinstance(value, str):
+            decoded = _decode_abci_value(value, info=info)
             if decoded is not None:
                 response["value"] = decoded
 
