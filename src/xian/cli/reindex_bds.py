@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from argparse import ArgumentParser
+from pathlib import Path
 
 from xian.constants import Constants
 from xian.services.bds.reindex import run_bds_reindex
@@ -11,6 +12,7 @@ def build_parser() -> ArgumentParser:
     parser = ArgumentParser(
         description="Backfill or catch up the local BDS index from the node RPC"
     )
+    parser.add_argument("--home", type=Path, help="Xian application home containing config/")
     sources = parser.add_mutually_exclusive_group()
     sources.add_argument(
         "--rpc-url",
@@ -44,7 +46,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     plan = asyncio.run(
         run_bds_reindex(
-            constants=Constants(),
+            constants=Constants(args.home),
             rpc_url=args.rpc_url,
             trusted_archive_rpc_url=args.trusted_archive_rpc_url,
             start_height=args.start_height,

@@ -9,6 +9,7 @@ from unittest import mock
 
 from contracting.storage.driver import Driver
 
+from xian.constants import Constants
 from xian.execution_policy import current_execution_policy
 from xian.services.bds.bds import BDS
 from xian.services.bds.payloads import BdsBlockPayload
@@ -19,10 +20,15 @@ from xian.services.bds.reindex import (
     _verified_archive_height,
     datetime_to_nanos,
     parse_rfc3339_nano,
+    resolve_rpc_url,
     run_bds_reindex,
 )
 from xian.utils.encoding import canonical_json_text, encode_transaction_bytes
 from xian.utils.state_patches import StatePatchManager
+
+
+def test_default_bds_rpc_uses_loopback_when_native_home_has_no_comet_config(tmp_path):
+    assert resolve_rpc_url(Constants(tmp_path)) == "http://127.0.0.1:26657"
 
 
 class _FakeBlockSource:
@@ -606,27 +612,32 @@ class RunBdsReindexTests(unittest.IsolatedAsyncioTestCase):
                 "genesis": [{"key": "__execution_policy", "value": current_execution_policy()}]
             },
         }
+        home = Path(self.enterContext(TemporaryDirectory()))
+        constants = Constants(home)
+        constants.XIAN_CONFIG.parent.mkdir()
+        constants.XIAN_CONFIG.write_text('[bds]\nrpc_url = "http://node:30123"\n', encoding="utf-8")
         with (
             mock.patch("xian.services.bds.reindex.load_genesis_data", return_value=genesis),
-            mock.patch("xian.services.bds.reindex.resolve_bds_config"),
             mock.patch("xian.services.bds.reindex.BDS", return_value=bds),
             mock.patch("xian.services.bds.reindex.Driver"),
             mock.patch("xian.services.bds.reindex.StatePatchManager") as patch_manager,
             mock.patch("xian.services.bds.reindex.resolve_state_patch_dir"),
             mock.patch(
-                "xian.services.bds.reindex.resolve_rpc_url",
-                side_effect=["http://archive:26657", "http://127.0.0.1:26657"],
-            ),
-            mock.patch("xian.services.bds.reindex.CometBftRpcClient", side_effect=[archive, local]),
+                "xian.services.bds.reindex.CometBftRpcClient", side_effect=[archive, local]
+            ) as rpc_client,
         ):
             patch_manager.return_value.build_applied_patches_for_block.return_value = (None, [])
             result = await run_bds_reindex(
-                constants=self._constants(),
+                constants=constants,
                 trusted_archive_rpc_url="http://archive:26657",
                 end_height=2,
                 reset=True,
             )
 
+        self.assertEqual(
+            rpc_client.call_args_list,
+            [mock.call("http://archive:26657"), mock.call("http://node:30123")],
+        )
         local.block.assert_awaited_once_with(12)
         self.assertEqual(result.latest_height, 12)
         self.assertEqual(

@@ -18,6 +18,7 @@ from xian.utils.cometbft import load_genesis_data
 
 def build_parser() -> ArgumentParser:
     parser = ArgumentParser(description="Export or import BDS snapshots for fast bootstrap")
+    parser.add_argument("--home", type=Path, help="Xian application home containing config/")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     export = subparsers.add_parser("export")
@@ -51,8 +52,7 @@ def build_parser() -> ArgumentParser:
     return parser
 
 
-async def _run_export(*, output_path: str | None, force: bool) -> dict:
-    constants = Constants()
+async def _run_export(*, constants: Constants, output_path: str | None, force: bool) -> dict:
     bds = BDS(config=resolve_bds_config(constants))
     genesis = load_genesis_data(constants)
     bds.follow_chain_start(genesis)
@@ -77,14 +77,16 @@ async def _run_export(*, output_path: str | None, force: bool) -> dict:
         await bds.close()
 
 
-async def _run_import(*, input_path: str, clear_spool: bool, expected_sha256: str | None) -> dict:
-    constants = Constants()
+async def _run_import(
+    *, constants: Constants, input_path: str, clear_spool: bool, expected_sha256: str | None
+) -> dict:
     bds = BDS(config=resolve_bds_config(constants))
     genesis = load_genesis_data(constants)
     bds.follow_chain_start(genesis)
-    trusted_block_source = (
-        None if expected_sha256 is not None else CometBftRpcClient(resolve_rpc_url(constants))
-    )
+    trusted_block_source = None
+    if expected_sha256 is None:
+        rpc_url = resolve_rpc_url(constants, configured_rpc_url=bds.config.rpc_url)
+        trusted_block_source = CometBftRpcClient(rpc_url)
     try:
         await bds.open_storage()
         return await import_bds_snapshot(
@@ -104,9 +106,12 @@ async def _run_import(*, input_path: str, clear_spool: bool, expected_sha256: st
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    constants = Constants(args.home)
 
     if args.command == "export":
-        result = asyncio.run(_run_export(output_path=args.output_path, force=args.force))
+        result = asyncio.run(
+            _run_export(constants=constants, output_path=args.output_path, force=args.force)
+        )
         print(
             "BDS snapshot exported: "
             f"output_path={result['output_path']} "
@@ -115,6 +120,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         result = asyncio.run(
             _run_import(
+                constants=constants,
                 input_path=args.input_path,
                 clear_spool=args.clear_spool,
                 expected_sha256=args.expected_sha256,

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from argparse import ArgumentParser
+from pathlib import Path
 
 from xian.constants import Constants
 from xian.services.bds.bds import BDS
@@ -11,6 +12,7 @@ from xian.utils.cometbft import load_genesis_data
 
 def build_parser() -> ArgumentParser:
     parser = ArgumentParser(description="Safely inspect, drain, or compact the local BDS spool")
+    parser.add_argument("--home", type=Path, help="Xian application home containing config/")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     compact = subparsers.add_parser("compact")
@@ -44,8 +46,7 @@ def _require_offline(command: str, acknowledged: bool) -> None:
     )
 
 
-async def _run_compact() -> dict:
-    constants = Constants()
+async def _run_compact(*, constants: Constants) -> dict:
     bds = BDS(config=resolve_bds_config(constants))
     bds.follow_chain_start(load_genesis_data(constants))
     try:
@@ -61,10 +62,10 @@ async def _run_compact() -> dict:
         await bds.close()
 
 
-async def _run_drain(*, timeout_seconds: float) -> dict:
-    bds = BDS(config=resolve_bds_config(Constants()))
+async def _run_drain(*, constants: Constants, timeout_seconds: float) -> dict:
+    bds = BDS(config=resolve_bds_config(constants))
     try:
-        await bds.initialize_storage(load_genesis_data(Constants()))
+        await bds.initialize_storage(load_genesis_data(constants))
         return await bds.drain_spool(timeout_seconds=timeout_seconds)
     finally:
         await bds.close()
@@ -73,10 +74,11 @@ async def _run_drain(*, timeout_seconds: float) -> dict:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    constants = Constants(args.home)
 
     if args.command == "compact":
         _require_offline("compact", args.offline)
-        result = asyncio.run(_run_compact())
+        result = asyncio.run(_run_compact(constants=constants))
         compacted = result["compacted"]
         print(
             "BDS spool compacted: "
@@ -86,7 +88,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     else:
         _require_offline("drain", args.offline)
-        result = asyncio.run(_run_drain(timeout_seconds=args.timeout_seconds))
+        result = asyncio.run(_run_drain(constants=constants, timeout_seconds=args.timeout_seconds))
         print(
             "BDS spool drain complete: "
             f"timed_out={result['timed_out']} "

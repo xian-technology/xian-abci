@@ -22,6 +22,7 @@ from xian.execution_policy import (
     validate_execution_policy,
     validate_genesis_execution_policy,
 )
+from xian.node_defaults import DEFAULT_RPC_LADDR
 from xian.perf import NoopPerfTracker
 from xian.services.bds.bds import BDS, initial_block_height
 from xian.services.bds.payloads import BdsBlockPayload, BdsTransactionPayload
@@ -76,12 +77,14 @@ def datetime_to_nanos(value: datetime) -> int:
 def resolve_rpc_url(
     constants: Constants,
     explicit_rpc_url: str | None = None,
+    *,
+    configured_rpc_url: str | None = None,
 ) -> str:
-    if explicit_rpc_url:
-        return normalize_rpc_url(explicit_rpc_url)
+    if rpc_url := explicit_rpc_url or configured_rpc_url:
+        return normalize_rpc_url(rpc_url)
 
-    config = load_tendermint_config(constants)
-    laddr = str(config.get("rpc", {}).get("laddr", "http://127.0.0.1:26657"))
+    config = load_tendermint_config(constants) if constants.COMETBFT_CONFIG.exists() else {}
+    laddr = str(config.get("rpc", {}).get("laddr", DEFAULT_RPC_LADDR))
     return resolve_local_rpc_url(laddr)
 
 
@@ -517,8 +520,10 @@ async def run_bds_reindex(
     chain_id = cometbft_genesis.get("chain_id")
     bds_config = resolve_bds_config(constants)
     bds = BDS(config=bds_config)
-    source_rpc_url = resolve_rpc_url(constants, rpc_url or trusted_archive_rpc_url)
-    trusted_rpc_url = resolve_rpc_url(constants)
+    source_rpc_url = resolve_rpc_url(
+        constants, rpc_url or trusted_archive_rpc_url, configured_rpc_url=bds_config.rpc_url
+    )
+    trusted_rpc_url = resolve_rpc_url(constants, configured_rpc_url=bds_config.rpc_url)
     block_source = CometBftRpcClient(source_rpc_url)
     trusted_block_source = (
         None if source_rpc_url == trusted_rpc_url else CometBftRpcClient(trusted_rpc_url)

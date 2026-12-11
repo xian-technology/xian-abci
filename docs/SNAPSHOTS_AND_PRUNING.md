@@ -194,13 +194,14 @@ adoption, idle behavior and recovery's required independent checkpoint.
 BDS snapshots restore the indexed Postgres state separately from the application
 and consensus stores.
 
-Use the dedicated BDS snapshot CLI:
+Pass the native application home, which contains `config/genesis.json`,
+`config/xian.toml`, and the `xian/` state directory. Set `[bds].rpc_url` in
+`xian.toml` when the node RPC uses a custom address. The native local default
+is `http://127.0.0.1:26657`.
 
 ```bash
-uv run xian-bds-snapshot export
-uv run xian-bds-snapshot export --output-path ./xian-bds-snapshot.tar.gz
-uv run xian-bds-snapshot import --input-path ./xian-bds-snapshot.tar.gz
-uv run xian-bds-snapshot import --input-path ./xian-bds-snapshot.tar.gz --expected-sha256 <digest>
+uv run xian-bds-snapshot --home /path/to/node/app export --output-path ./xian-bds-snapshot.tar.gz
+uv run xian-bds-snapshot --home /path/to/node/app import --input-path ./xian-bds-snapshot.tar.gz
 ```
 
 Stop the live BDS writer during import. The default import checks the snapshot
@@ -219,9 +220,9 @@ from local node RPC by default. The Postgres block row and all its projections
 commit in one transaction at the next height, respecting the genesis initial
 height. A database with missing historical blocks reports `index_history_gap`
 and withholds its indexed height. Recover by restoring a verified BDS snapshot
-or stopping the writer and running `xian-bds-reindex --reset` from the chain's
-initial height. Reset preserves legacy spool files. An explicit `--start-height`
-must equal the next required height.
+or stopping the writer and running `xian-bds-reindex --home /path/to/node/app --reset`
+from the chain's initial height. Reset preserves legacy spool files. An explicit
+`--start-height` must equal the next required height.
 
 A rebuild needs both blocks and execution results. When the local node has
 pruned the required history, `xian-bds-reindex --trusted-archive-rpc-url <url>`
@@ -230,30 +231,19 @@ a shared finalized checkpoint. It supplies the older blocks and receipts, and
 the reindex range ends at or before that checkpoint. `--rpc-url` instead checks
 the supplied source against retained local data at every requested height.
 
-A node upgraded with existing spool files can drain them with the node stopped
-using `xian-bds-spool drain --offline`. This is particularly important when
-the corresponding RPC history has been pruned. Live indexing creates no spool
-files. After RPC recovery, `xian-bds-spool compact --offline` reclaims a legacy
-file after checking its height, block hash and app hash against the index.
+A node with existing spool files can drain them with the node stopped using
+`xian-bds-spool --home /path/to/node/app drain --offline`. This is particularly
+important when the corresponding RPC history has been pruned. After RPC
+recovery, `compact --offline` reclaims a legacy file after checking its height,
+block hash and app hash against the index.
 
 ## Pruning
 
-Current Xian pruning is block-history pruning through `retain_height` in
-`ResponseCommit`.
-
-What pruning affects:
-
-- local CometBFT history retained for RPC and replay
-
-What pruning does not separately affect:
-
-- the current LMDB application state
-
-Operationally that means:
-
-- pruned nodes still keep the latest Xian application state
-- pruned nodes lose older block history over time
-- local historical rebuilds become limited to the retained history window
+Use `xian-malachite prune-history` on a stopped replica. It keeps current LMDB
+application state and historical evidence context, while deleting eligible
+consensus block bodies and execution receipts together. Local historical
+rebuilds use the retained window. On historical CometBFT nodes the ABCI
+`ResponseCommit.retain_height` field sets the block-store cutoff.
 
 ## Snapshot And Pruning Interaction
 

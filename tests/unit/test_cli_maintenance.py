@@ -72,31 +72,37 @@ def test_state_snapshot_cli_export_import_and_list(monkeypatch, capsys, tmp_path
 def test_bds_snapshot_cli_export_and_import(monkeypatch, capsys, tmp_path):
     calls = []
 
-    async def fake_export(*, output_path, force):
-        calls.append(("export", output_path, force))
+    async def fake_export(*, constants, output_path, force):
+        calls.append(("export", constants.COMETBFT_HOME, output_path, force))
         return {"output_path": "/tmp/bds.tar.gz", "indexed_height": 9}
 
-    async def fake_import(*, input_path, clear_spool, expected_sha256):
-        calls.append(("import", input_path, clear_spool, expected_sha256))
+    async def fake_import(*, constants, input_path, clear_spool, expected_sha256):
+        calls.append(("import", constants.COMETBFT_HOME, input_path, clear_spool, expected_sha256))
         return {"snapshot_path": "/tmp/bds.tar.gz", "indexed_height": 9}
 
     monkeypatch.setattr(bds_snapshot, "_run_export", fake_export)
     monkeypatch.setattr(bds_snapshot, "_run_import", fake_import)
 
     output_path = tmp_path / "bds.tar.gz"
-    assert bds_snapshot.main(["export", "--output-path", str(output_path), "--force"]) == 0
-    assert calls[-1] == ("export", str(output_path), True)
+    home_args = ["--home", str(tmp_path)]
+    assert (
+        bds_snapshot.main([*home_args, "export", "--output-path", str(output_path), "--force"]) == 0
+    )
+    assert calls[-1] == ("export", tmp_path, str(output_path), True)
     assert "BDS snapshot exported:" in capsys.readouterr().out
 
     input_path = tmp_path / "bds-in.tar.gz"
-    assert bds_snapshot.main(["import", "--input-path", str(input_path), "--clear-spool"]) == 0
-    assert calls[-1] == ("import", str(input_path), True, None)
+    assert (
+        bds_snapshot.main([*home_args, "import", "--input-path", str(input_path), "--clear-spool"])
+        == 0
+    )
+    assert calls[-1] == ("import", tmp_path, str(input_path), True, None)
     assert "BDS snapshot imported:" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(("indexed_height", "expected_height"), [(None, 7), (5, 7), (8, 8)])
 def test_reindex_bds_cli_reports_resulting_height(
-    monkeypatch, capsys, indexed_height, expected_height
+    monkeypatch, capsys, tmp_path, indexed_height, expected_height
 ):
     calls = []
 
@@ -109,12 +115,13 @@ def test_reindex_bds_cli_reports_resulting_height(
             latest_height=8,
         )
 
-    monkeypatch.setattr(reindex_bds, "Constants", lambda: "constants")
     monkeypatch.setattr(reindex_bds, "run_bds_reindex", fake_run_bds_reindex)
 
     assert (
         reindex_bds.main(
             [
+                "--home",
+                str(tmp_path),
                 "--rpc-url",
                 "http://node:26657",
                 "--start-height",
@@ -127,9 +134,10 @@ def test_reindex_bds_cli_reports_resulting_height(
         == 0
     )
 
+    (call,) = calls
+    assert call.pop("constants").STORAGE_HOME == tmp_path / "xian"
     assert calls == [
         {
-            "constants": "constants",
             "rpc_url": "http://node:26657",
             "trusted_archive_rpc_url": None,
             "start_height": 3,
@@ -162,8 +170,9 @@ def test_bds_spool_commands_require_offline_acknowledgement():
         bds_spool.main(["drain"])
 
 
-def test_bds_spool_compact_prints_summary(monkeypatch, capsys):
-    async def fake_run_compact():
+def test_bds_spool_compact_prints_summary(monkeypatch, capsys, tmp_path):
+    async def fake_run_compact(*, constants):
+        assert constants.COMETBFT_HOME == tmp_path
         return {
             "compacted": {
                 "indexed_height": 7,
@@ -175,23 +184,27 @@ def test_bds_spool_compact_prints_summary(monkeypatch, capsys):
 
     monkeypatch.setattr(bds_spool, "_run_compact", fake_run_compact)
 
-    assert bds_spool.main(["compact", "--offline"]) == 0
+    assert bds_spool.main(["--home", str(tmp_path), "compact", "--offline"]) == 0
 
     out = capsys.readouterr().out
     assert "indexed_height=7" in out
     assert "removed_files=2" in out
 
 
-def test_bds_spool_drain_passes_timeout(monkeypatch, capsys):
+def test_bds_spool_drain_passes_timeout(monkeypatch, capsys, tmp_path):
     captured = {}
 
-    async def fake_run_drain(*, timeout_seconds):
+    async def fake_run_drain(*, constants, timeout_seconds):
+        assert constants.COMETBFT_HOME == tmp_path
         captured["timeout_seconds"] = timeout_seconds
         return {"timed_out": False, "status": {"spool_pending_count": 3}}
 
     monkeypatch.setattr(bds_spool, "_run_drain", fake_run_drain)
 
-    assert bds_spool.main(["drain", "--offline", "--timeout-seconds", "5"]) == 0
+    assert (
+        bds_spool.main(["--home", str(tmp_path), "drain", "--offline", "--timeout-seconds", "5"])
+        == 0
+    )
 
     assert captured["timeout_seconds"] == 5.0
     out = capsys.readouterr().out
