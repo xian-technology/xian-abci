@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from contracting.storage.driver import Driver
 
@@ -21,6 +22,7 @@ from xian.utils.block import (
     set_latest_block,
     set_latest_block_hash,
     stage_latest_block,
+    try_write_latest_block,
     write_latest_block,
 )
 
@@ -196,6 +198,40 @@ class LatestBlockUtilsTests(unittest.TestCase):
                 )
             finally:
                 recovered_driver.close()
+
+    def test_reconcile_repairs_mirror_with_invalid_json_values(self):
+        storage_home = Path(self.enterContext(TemporaryDirectory()))
+        mirror = storage_home / "__latest_block.json"
+        driver = Driver(vm_profile="xian_vm_v2", storage_home=storage_home)
+        self.addCleanup(driver.close)
+        committed_block = stage_latest_block(
+            driver,
+            block_hash=bytes.fromhex("44" * 32),
+            height=8,
+            nanos=800,
+        )
+        driver.commit()
+
+        for content in ("null", "[]", '{"height": 1e999}'):
+            with self.subTest(content=content):
+                mirror.write_text(content, encoding="utf-8")
+                self.assertEqual(reconcile_latest_block(driver, storage_home), committed_block)
+                self.assertEqual(json.loads(mirror.read_text(encoding="utf-8")), committed_block)
+
+    def test_mirror_sync_failure_preserves_previous_file_without_leaving_temp_files(self):
+        with TemporaryDirectory() as tmpdir:
+            storage_home = Path(tmpdir)
+            mirror = storage_home / "__latest_block.json"
+            write_latest_block(LATEST_BLOCK_DEFAULT, storage_home)
+
+            with patch("xian.utils.block.os.fsync", side_effect=OSError("injected sync failure")):
+                written = try_write_latest_block(
+                    {**LATEST_BLOCK_DEFAULT, "height": 8}, storage_home
+                )
+
+            self.assertFalse(written)
+            self.assertEqual(json.loads(mirror.read_text(encoding="utf-8")), LATEST_BLOCK_DEFAULT)
+            self.assertEqual(list(storage_home.iterdir()), [mirror])
 
     def test_reconcile_rejects_invalid_authoritative_marker(self):
         with TemporaryDirectory() as tmpdir:

@@ -29,6 +29,22 @@ def test_partial_runtime_settings_use_defaults(config):
     assert validate_node_config(config) == BdsConfig()
 
 
+@pytest.mark.parametrize(
+    ("config", "message"),
+    [
+        ('pruning_enabled = "false"', "pruning_enabled must be a boolean"),
+        ("blocks_to_keep = true", "blocks_to_keep must be an integer"),
+        ("blocks_to_keep = 1.5", "blocks_to_keep must be an integer"),
+        ('blocks_to_keep = "100"', "blocks_to_keep must be an integer"),
+        ("blocks_to_keep = 0", "blocks_to_keep must be greater than zero"),
+        ("blocks_to_keep = -1", "blocks_to_keep must be greater than zero"),
+    ],
+)
+def test_invalid_pruning_settings_are_rejected_before_startup(config, message):
+    with pytest.raises(ValueError, match=message):
+        validate_node_config(toml_utils.loads(config))
+
+
 @pytest.mark.parametrize("key", ["tx_fee_mode", "max_tx_chi", "max_block_chi"])
 def test_fee_policy_fields_belong_to_chain_state(key):
     with pytest.raises(ValueError, match=f"unknown xian.toml key\\(s\\): {key}"):

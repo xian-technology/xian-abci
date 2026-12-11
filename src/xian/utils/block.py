@@ -22,7 +22,9 @@ def _latest_block_path(storage_home: Path | None = None) -> Path:
     return resolved_storage_home / "__latest_block.json"
 
 
-def _normalize_latest_block(latest_block: dict) -> dict:
+def _normalize_latest_block(latest_block: object) -> dict:
+    if not isinstance(latest_block, dict):
+        raise ValueError("latest-block metadata must be a mapping")
     return {
         "hash": str(latest_block.get("hash", "") or ""),
         "height": int(latest_block.get("height", 0) or 0),
@@ -47,10 +49,10 @@ def _write_latest_block_json(
             suffix=".tmp",
             delete=False,
         ) as temp_file:
+            temp_path = Path(temp_file.name)
             json.dump(_normalize_latest_block(latest_block), temp_file)
             temp_file.flush()
             os.fsync(temp_file.fileno())
-            temp_path = Path(temp_file.name)
 
         if replace_existing:
             os.replace(temp_path, latest_block_path)
@@ -173,7 +175,7 @@ def reconcile_latest_block(raw_driver, storage_home: Path | None = None) -> dict
     try:
         with open(latest_block_path, "r", encoding="utf-8") as latest_block_file:
             mirrored = _normalize_latest_block(json.load(latest_block_file))
-    except (FileNotFoundError, json.JSONDecodeError, OSError, TypeError, ValueError):
+    except (OSError, OverflowError, TypeError, ValueError):
         mirrored = None
 
     if mirrored != committed:

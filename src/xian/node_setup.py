@@ -18,6 +18,7 @@ from xian_runtime_types.encoding import encode_wire, loads_wire_json
 
 from xian import toml_utils
 from xian.execution_policy import VM_EXECUTION_MODE
+from xian.node_config import validate_pruning_settings
 from xian.node_defaults import (
     COMETBFT_DEFAULTS as _COMETBFT_DEFAULTS,
 )
@@ -208,8 +209,7 @@ def resolve_simulation_settings(
 
 
 def validate_node_runtime_settings(options: NodeConfigOptions) -> None:
-    if options.blocks_to_keep <= 0:
-        raise ValueError("blocks_to_keep must be greater than zero")
+    validate_pruning_settings(options.enable_pruning, options.blocks_to_keep)
     if options.metrics.port < 1 or options.metrics.port > 65535:
         raise ValueError("metrics_port must be between 1 and 65535")
     if options.metrics.bds_refresh_seconds <= 0:
