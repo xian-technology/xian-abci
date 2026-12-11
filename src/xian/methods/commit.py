@@ -33,6 +33,7 @@ async def commit(self) -> ResponseCommit:
     retain_height = 0
     if self.pruning_enabled:
         if self.current_block_meta["height"] > self.blocks_to_keep:
+            # CometBFT keeps this height and every later block.
             retain_height = self.current_block_meta["height"] - self.blocks_to_keep
 
     report_check_tx_rejections(self, height=self.current_block_meta["height"])

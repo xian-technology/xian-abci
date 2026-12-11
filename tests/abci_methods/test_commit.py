@@ -58,7 +58,7 @@ class TestCommit(unittest.IsolatedAsyncioTestCase):
 
         report.assert_called_once_with(self.app, height=0)
 
-    async def test_pruning_retains_exactly_blocks_to_keep(self):
+    async def test_pruning_uses_configured_distance_from_tip_as_cutoff(self):
         self.app.pruning_enabled = True
         self.app.blocks_to_keep = 10
         retained = []
