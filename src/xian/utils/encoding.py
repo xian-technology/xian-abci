@@ -19,6 +19,9 @@ from xian_runtime_types.time import Datetime, Timedelta
 
 from xian.log_safety import error_fields
 
+# These bounds describe the transport JSON number domain. Native admission
+# also applies xian-meta/docs/NUMERIC_PROFILE_V2.md to the signed payload,
+# where integers outside the safe JSON range require __big_int__ tags.
 MIN_CANONICAL_JSON_INTEGER = -(2**63)
 MAX_CANONICAL_JSON_INTEGER = 2**64 - 1
 MAX_CANONICAL_JSON_DEPTH = 128
