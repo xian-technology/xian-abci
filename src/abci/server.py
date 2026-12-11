@@ -1,12 +1,10 @@
-"""
-TCP Server that communicates with Tendermint
-"""
+"""Private ABCI server for the consensus process."""
 
 import asyncio
 import inspect
-import os
 import platform
 import signal
+from pathlib import Path
 
 from loguru import logger
 
@@ -120,7 +118,7 @@ class ABCIServer:
 
     protocol: ProtocolHandler
 
-    def __init__(self, app, socket_path="/tmp/abci.sock") -> None:
+    def __init__(self, app, socket_path: str | Path = "/tmp/abci.sock") -> None:
         """
         Requires App and an optional port if you changed the ABCI port on
         Tendermint
@@ -128,7 +126,7 @@ class ABCIServer:
         self.socket_path = socket_path
         self.protocol = ProtocolHandler(app)
 
-    def run(self) -> None:
+    def run(self) -> int:
         """
         Run the application
         """
@@ -141,12 +139,14 @@ class ABCIServer:
             # Unix...register signal handlers
             loop.add_signal_handler(signal.SIGINT, lambda: asyncio.create_task(_stop()))
             loop.add_signal_handler(signal.SIGTERM, lambda: asyncio.create_task(_stop()))
+        exit_code = 0
         try:
             logger.info(" ~ running app - press CTRL-C to stop ~")
             loop.run_until_complete(self._start())
         except asyncio.exceptions.CancelledError:
             pass
         except Exception as e:
+            exit_code = 1
             errno = getattr(e, "errno", None)
             logger.bind(
                 stage="abci_start",
@@ -163,11 +163,9 @@ class ABCIServer:
             loop.stop()
             asyncio.set_event_loop(None)
             loop.close()
+        return exit_code
 
     async def _start(self) -> None:
-        if os.path.exists(self.socket_path):
-            os.remove(self.socket_path)
-
         start_handler = getattr(self.protocol.app, "start_runtime", None)
         if inspect.iscoroutinefunction(start_handler):
             await start_handler()
@@ -208,7 +206,7 @@ class ABCIServer:
             try:
                 message = await read_message(reader, Request)
             except asyncio.IncompleteReadError:
-                logger.error(" ... tendermint closed connection")
+                logger.info("Consensus node closed the application connection")
                 return
 
             req_type = message.WhichOneof("value")

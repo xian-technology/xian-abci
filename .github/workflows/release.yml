@@ -86,9 +86,8 @@ jobs:
       - name: Audit pinned Rust runtime dependencies
         run: |
           cargo install cargo-audit --version 0.23.0 --locked
-          cargo audit update-db
           for crate in xian-compiler-core xian-vm-core; do
-            cargo audit --no-fetch --deny unsound --deny yanked --file "xian-contracting/packages/$crate/Cargo.lock"
+            cargo audit --deny unsound --deny yanked --file "xian-contracting/packages/$crate/Cargo.lock"
           done
 
       - name: Audit locked Python dependencies

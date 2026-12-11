@@ -118,9 +118,8 @@ jobs:
       - name: Audit pinned Rust runtime dependencies
         run: |
           cargo install cargo-audit --version 0.23.0 --locked
-          cargo audit update-db
           for crate in xian-compiler-core xian-vm-core; do
-            cargo audit --no-fetch --deny unsound --deny yanked --file "xian-contracting/packages/$crate/Cargo.lock"
+            cargo audit --deny unsound --deny yanked --file "xian-contracting/packages/$crate/Cargo.lock"
           done
 
       - name: Audit locked Python dependencies
@@ -162,3 +161,21 @@ jobs:
           name: xian-abci-coverage
           path: xian-abci/coverage.xml
           if-no-files-found: error
+
+  validate-malachite:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: malachite-node
+    steps:
+      - name: Check out xian-abci
+        uses: actions/checkout@v7
+
+      - name: Install Rust validation tools
+        run: rustup component add clippy rustfmt
+
+      - name: Validate the Rust node
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked

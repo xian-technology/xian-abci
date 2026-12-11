@@ -391,8 +391,11 @@ def _apply_evidence_and_liveness(
             height=height,
         )
 
-    with self.profiler.scope("finalize_liveness", block_scoped=True):
-        maybe_record_liveness(self, req, height=height)
+    # A Malachite quorum certificate can omit votes from healthy validators.
+    # Only the legacy decided commit drives the downtime counter.
+    if not getattr(self, "malachite", False):
+        with self.profiler.scope("finalize_liveness", block_scoped=True):
+            maybe_record_liveness(self, req, height=height)
 
 
 def _continue_penalties_and_rebalance(self, *, height: int):

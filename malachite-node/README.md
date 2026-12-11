@@ -1,0 +1,154 @@
+# Xian Malachite node
+
+This crate runs Malachite consensus for a fresh Xian chain. It owns validator
+networking, transaction relay and admission queues, the block and receipt store,
+and the HTTP endpoints used by Xian clients. The Xian application executes
+contracts in the native VM and exposes its state machine over a versioned
+private Unix protocol. Build the Rust node and install the Xian application
+from the same revision.
+
+Use the [localnet commands](../../xian-stack/README.md) to create validator
+keys and genesis, start the Rust node and application together, and stop the
+network. To build and test just this crate, run the following from the
+`xian-abci` repository.
+
+```bash
+cargo build --locked --release --manifest-path malachite-node/Cargo.toml
+cargo test --locked --manifest-path malachite-node/Cargo.toml
+```
+
+Consensus votes and proposals are scoped to the v2 genesis signing domain.
+Validators check signed proposal parts against the committed Xian application
+root before voting. Validator updates returned by Xian take effect two heights
+after the block that committed them. All validators use the signing suite
+selected by genesis.
+
+## Node identity
+
+Generate a network seed for each validator or replica. The command prints its
+public libp2p peer ID for peer configuration.
+
+```bash
+xian-malachite keygen --output ./network.key
+```
+
+Generate a separate validator seed using the suite the genesis will declare.
+The command reports `validator_suite`, `validator_public_key` and
+`validator_address`. Use the hexadecimal public key in the agreed genesis and
+keep the seed on the validator.
+
+```bash
+xian-malachite keygen --suite ml_dsa_65 --output ./validator.key
+```
+
+Both commands create private seed files and refuse existing paths. Set
+`network_key` and `validator_key` in the native node configuration. Omit
+`validator_key` for a verifier-only replica. Run
+`xian-malachite --config ./node.json check-config` to check the actual peer ID,
+validator address, chain ID and genesis domain before starting.
+
+## Consensus and durable state
+
+The node waits until the scheduled genesis time before starting consensus. A
+live proposal may be up to five seconds ahead of the receiving validator's
+clock. When a certified parent is already beyond that limit, a proposal may
+advance its time by one nanosecond. Synchronization and replay validate
+monotonic committed time so historical verification stays independent of the
+local clock.
+
+The node persists duplicate votes observed by Malachite and can include up to
+16 proofs in a later proposal, within the genesis evidence byte budget. Each
+proof is checked against the validator set from the height of the duplicate
+vote. The application uses the committed parent and the rooted evidence
+policy to decide if the proof is eligible for a penalty. A proof expires
+when both the height and time limits have elapsed. A quorum certificate
+reports participation only for its signers. Malachite currently leaves
+downtime penalties disabled.
+
+Proof inclusion currently depends on a proposer observing and retaining the
+conflicting votes. The protocol does not relay pending evidence separately
+and does not carry proposal-equivocation or light-client attack proofs.
+
+The application stages execution against the agreed parent height and root. The
+node durably writes the block, receipts, and transaction index directly to their
+final redb locations. A pending checkpoint hides those records until the
+application commits the exact block ID, height, and root in LMDB. The node clears
+that checkpoint and advances the durable head in one write transaction. On
+startup the node either replays the journal against the parent or publishes the
+records already committed by the application. An unfinished decision requires a
+runtime that understands its pending checkpoint format.
+
+Keep the Rust store, consensus WAL, network and validator keys, validator signing journal,
+and Xian application store together when restarting a validator. By default
+the journal lives at `<validator_key>.signing.redb`. One native process can
+hold a local journal at a time. If signing history is lost, retire the former
+validator key and enroll a fresh key through governance.
+
+A validator can use `remote_signer` in its node configuration with a private
+Unix socket and the approved public consensus key in hex. The signing host
+keeps the only authoritative validator key and journal. It accepts one node
+session at a time. The operator [recovery runbook](https://github.com/xian-technology/xian-docs-web/blob/xian-malachite/node/recovery-plans.md#malachite-validator-signing-and-recovery)
+covers enrollment, authenticated forwarding, host handoff and certified
+recovery after losing the node store.
+
+Export committed history with `checkpoint-export` while the source native
+node is stopped. Obtain the archive SHA-256, height, block hash and
+application hash through an independent trusted channel. Run
+`checkpoint-restore` against a fresh replica and its private application
+process. Restore replays the certified history through Xian and retains its
+blocks and receipts. Start the application again for a repeat import or to
+run the replica after import, since the application shuts down when its
+exclusive native writer disconnects.
+
+Public application reads use separate bounded sessions so they can close or
+wait on an indexer independently of consensus. The RPC only returns
+application checkpoints that have been published by the Rust node. A read that
+lands in the publication window waits up to 500 ms for Rust to publish that
+checkpoint, then returns a retryable RPC error if it remains unpublished.
+
+Transaction relay sends pending transactions to configured TCP peers,
+deduplicates received bytes, and rechecks the bounded queue against
+committed state.
+
+## Certified snapshots and retention
+
+Malachite ValueSync fetches decided values and certificates. Xian supplies
+the retained history and verifies state snapshots. `snapshot-export` packages
+the stopped stores and a signed successor obtained with `snapshot-witness`.
+`snapshot-restore` requires independently trusted archive and checkpoint
+commitments. It recomputes the LMDB root, verifies both the head and successor
+certificates, and installs the public stores into a fresh verifier-only home.
+The successor commits the restored application root. The archive digest also
+authenticates historical validator context and receipts.
+
+Nodes keep full history by default. A stopped replica's `prune-history`
+command verifies its published application checkpoint and rooted evidence
+window. It retains historical validator and time metadata for proof
+verification, deletes eligible block and receipt records together, and
+advances the floor advertised by ValueSync and the RPC. Keep an archival
+source for the removed receipts and replay history.
+
+## Committed block and transaction feeds
+
+Use `GET /committed_blocks?after_height=0&limit=1&wait_ms=1000` to replay
+committed blocks from the beginning of a fresh chain. The response includes the
+chain ID, earliest and latest available heights, and `next_after_height`. Each
+entry contains the RPC `block_id`, `block`, and `block_results` for the same
+durably published block. The header carries the previous application hash, and
+the result carries the application hash after executing the block.
+
+Persist `next_after_height` after consuming the page and use it as the next
+request's `after_height`. An empty page leaves the cursor unchanged. Omit the
+cursor to start at the current tip. The maximum page size is four blocks, and
+the maximum wait at the tip is ten seconds. A cursor outside the retained range
+returns an RPC error. Confirm the chain ID when resuming from another endpoint.
+For a BDS-enabled application, point `[bds].rpc_url` in the node's `xian.toml`
+at its Malachite RPC listener. The follower reads through this published feed
+so that index rows only refer to blocks with committed receipts.
+
+Existing subscribers can connect to `/websocket` and subscribe with
+`tm.event='NewBlock'`, `tm.event='Tx'`, or
+`tm.event='Tx' AND EventName.contract='contract_name'`. The connection starts
+each subscription after the published tip and emits only committed data.
+Clients that need to resume after a disconnect can replay committed history with
+the paged feed. Slow WebSocket subscribers can be disconnected.

@@ -1,0 +1,812 @@
+use std::ops::RangeInclusive;
+use std::path::Path;
+
+use anyhow::{Context, Result, ensure};
+use bytes::Bytes;
+use redb::{Database, ReadTransaction, ReadableTable, TableDefinition, WriteTransaction};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tokio::sync::watch;
+
+use crate::consensus::{Address, BlockId, DuplicateVoteEvidence, ProposalPart, ValidatorSet};
+
+mod evidence;
+mod retention;
+mod snapshot;
+
+pub use retention::prune_history;
+
+const STATE: TableDefinition<&str, &[u8]> = TableDefinition::new("state");
+const BLOCKS: TableDefinition<u64, &[u8]> = TableDefinition::new("blocks");
+const TXS: TableDefinition<&[u8; 32], (u64, u32)> = TableDefinition::new("transactions");
+const PARTS: TableDefinition<(u64, &[u8; 32]), &[u8]> = TableDefinition::new("proposal_parts");
+const SYNCED: TableDefinition<(u64, &[u8; 32]), &[u8]> = TableDefinition::new("synced_values");
+const LOCAL: TableDefinition<(u64, u32), &[u8; 32]> = TableDefinition::new("local_proposals");
+const CHAIN: &str = "chain";
+// Old runtimes see no initialized Rust chain in a pruned store, so they cannot
+// start against its existing application checkpoint.
+const PRUNED_CHAIN: &str = "pruned_chain/1";
+const PENDING: &str = "pending";
+// Legacy records in this slot start with a nonzero Postcard block height.
+const PENDING_BLOCK_PREFIX: &[u8] = b"\0xian-block/1";
+
+#[derive(Serialize, Deserialize)]
+pub struct ChainState {
+    pub domain: [u8; 32],
+    pub height: u64,
+    pub time_nanos: u64,
+    pub hash: Option<[u8; 32]>,
+    #[serde(with = "serde_bytes")]
+    pub app_hash: Vec<u8>,
+    pub earliest: Option<(u64, [u8; 32], Vec<u8>)>,
+    pub last_validators: Option<ValidatorSet>,
+    pub certificate: Bytes,
+    pub current_validators: ValidatorSet,
+    pub next_validators: ValidatorSet,
+}
+
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
+pub struct Decision {
+    pub height: u64,
+    pub time_nanos: u64,
+    pub hash: [u8; 32],
+    pub previous_hash: Option<[u8; 32]>,
+    pub value: Bytes,
+    pub certificate: Bytes,
+    pub validators: ValidatorSet,
+    pub upcoming_validators: ValidatorSet,
+    #[serde(with = "serde_bytes")]
+    pub response: Vec<u8>,
+    #[serde(with = "serde_bytes")]
+    pub app_hash: Vec<u8>,
+}
+
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
+struct PendingBlock {
+    height: u64,
+    hash: [u8; 32],
+    app_hash: [u8; 32],
+}
+
+impl PendingBlock {
+    fn for_decision(decision: &Decision) -> Result<Self> {
+        ensure!(decision.height > 0, "cannot stage block height zero");
+        Ok(Self {
+            height: decision.height,
+            hash: decision.hash,
+            app_hash: decision.app_hash.as_slice().try_into()?,
+        })
+    }
+
+    fn encode(&self) -> Result<Vec<u8>> {
+        let mut bytes = PENDING_BLOCK_PREFIX.to_vec();
+        bytes.extend(postcard::to_allocvec(self)?);
+        Ok(bytes)
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Option<Self>> {
+        ensure!(!bytes.is_empty(), "empty pending block record");
+        if bytes[0] != 0 {
+            return Ok(None);
+        }
+        let payload = bytes
+            .strip_prefix(PENDING_BLOCK_PREFIX)
+            .context("unsupported pending block format")?;
+        let pending: Self = postcard::from_bytes(payload)?;
+        ensure!(pending.height > 0, "invalid pending block height");
+        Ok(Some(pending))
+    }
+}
+
+pub struct Store(Database, watch::Sender<u64>);
+
+#[derive(Clone, Copy)]
+pub enum StoreIdentity {
+    Replica,
+    LocalSigner(Address),
+    RemoteSigner(Address),
+}
+
+impl Store {
+    pub fn open_existing(dir: &Path) -> Result<Self> {
+        let database = Database::open(dir.join("chain.redb"))?;
+        Ok(Self(database, watch::Sender::new(0)))
+    }
+
+    pub fn open(dir: &Path) -> Result<Self> {
+        std::fs::create_dir_all(dir)?;
+        let db = Database::create(dir.join("chain.redb"))?;
+        let write = db.begin_write()?;
+        write.open_table(STATE)?;
+        write.open_table(BLOCKS)?;
+        write.open_table(TXS)?;
+        write.open_table(PARTS)?;
+        write.open_table(LOCAL)?;
+        write.open_table(SYNCED)?;
+        write.open_table(evidence::EVIDENCE)?;
+        write.open_table(retention::EVIDENCE_HISTORY)?;
+        write.open_table(retention::EVIDENCE_ROSTERS)?;
+        write.commit()?;
+        let store = Self(db, watch::Sender::new(0));
+        store
+            .1
+            .send_replace(store.state()?.map_or(0, |state| state.height));
+        Ok(store)
+    }
+
+    pub fn committed_heights(&self) -> watch::Receiver<u64> {
+        self.1.subscribe()
+    }
+
+    pub fn published_height(&self) -> u64 {
+        *self.1.borrow()
+    }
+
+    pub fn bind_identity(&self, peer: &[u8], identity: StoreIdentity, wal: &Path) -> Result<bool> {
+        let validator = match identity {
+            StoreIdentity::Replica => None,
+            StoreIdentity::LocalSigner(address) | StoreIdentity::RemoteSigner(address) => {
+                Some(address)
+            }
+        };
+        let binding = postcard::to_allocvec(&(peer, validator))?;
+        let write = self.0.begin_write()?;
+        let started = {
+            let mut table = write.open_table(STATE)?;
+            let started = table.get("started")?.is_some();
+            // A stopped source can have signed at the next height. Only the
+            // remote signer can carry its authoritative watermark into a fresh store.
+            if matches!(identity, StoreIdentity::LocalSigner(_)) && !started {
+                ensure!(
+                    read_chain(&table)?.is_none_or(|head| head.height == 0),
+                    "local validator requires its original consensus store and WAL; use remote signer recovery for a fresh snapshot"
+                );
+            }
+            let saved = table.get("identity")?.map(|key| key.value().to_vec());
+            if let Some(saved) = saved {
+                ensure!(
+                    saved == binding,
+                    "node identity differs from initialized node"
+                );
+            } else {
+                ensure!(
+                    !started && table.get("validator")?.is_none(),
+                    "existing chain store requires its original bound identity"
+                );
+                table.insert("identity", binding.as_slice())?;
+            }
+            ensure!(
+                !started || wal.is_file(),
+                "consensus WAL is missing from an initialized node"
+            );
+            started
+        };
+        write.commit()?;
+        Ok(started)
+    }
+
+    pub fn mark_started(&self) -> Result<()> {
+        let write = self.0.begin_write()?;
+        write.open_table(STATE)?.insert("started", &[1u8][..])?;
+        write.commit()?;
+        Ok(())
+    }
+
+    pub fn state(&self) -> Result<Option<ChainState>> {
+        let read = self.0.begin_read()?;
+        read_chain(&read.open_table(STATE)?)
+    }
+
+    pub fn state_and_floor(&self) -> Result<(Option<ChainState>, u64)> {
+        let read = self.0.begin_read()?;
+        Ok((
+            read_chain(&read.open_table(STATE)?)?,
+            history_floor(&read.open_table(BLOCKS)?)?,
+        ))
+    }
+
+    pub fn history_floor(&self) -> Result<u64> {
+        let read = self.0.begin_read()?;
+        history_floor(&read.open_table(BLOCKS)?)
+    }
+
+    pub fn pending(&self) -> Result<Option<Decision>> {
+        let read = self.0.begin_read()?;
+        let meta = read.open_table(STATE)?;
+        let Some(record) = meta.get(PENDING)? else {
+            return Ok(None);
+        };
+        let Some(pending) = PendingBlock::decode(record.value())? else {
+            return Ok(Some(postcard::from_bytes(record.value())?));
+        };
+        let blocks = read.open_table(BLOCKS)?;
+        let bytes = blocks
+            .get(pending.height)?
+            .context("missing staged block")?;
+        let decision = postcard::from_bytes(bytes.value())?;
+        ensure!(
+            PendingBlock::for_decision(&decision)? == pending,
+            "staged block does not match pending checkpoint"
+        );
+        Ok(Some(decision))
+    }
+
+    pub fn init(&self, genesis: &ChainState) -> Result<()> {
+        self.insert_record(CHAIN, genesis)
+    }
+
+    pub fn stage(&self, decision: &Decision, txs: &[Vec<u8>]) -> Result<()> {
+        let pending = PendingBlock::for_decision(decision)?.encode()?;
+        let record = postcard::to_allocvec(decision)?;
+        let write = self.0.begin_write()?;
+        {
+            let mut meta = write.open_table(STATE)?;
+            ensure!(meta.get(PENDING)?.is_none(), "a block is already staged");
+            let mut blocks = write.open_table(BLOCKS)?;
+            ensure!(
+                blocks.get(decision.height)?.is_none(),
+                "block height already exists in Rust chain store"
+            );
+            blocks.insert(decision.height, record.as_slice())?;
+            index_transactions(&write, decision.height, txs)?;
+            meta.insert(PENDING, pending.as_slice())?;
+        }
+        write.commit()?;
+        Ok(())
+    }
+
+    fn insert_record<T: Serialize>(&self, key: &str, data: &T) -> Result<()> {
+        let write = self.0.begin_write()?;
+        {
+            let mut table = write.open_table(STATE)?;
+            ensure!(
+                table.get(key)?.is_none(),
+                "{key} already exists in Rust chain store"
+            );
+            table.insert(key, postcard::to_allocvec(data)?.as_slice())?;
+        }
+        write.commit()?;
+        Ok(())
+    }
+
+    pub fn save_state(&self, state: &ChainState) -> Result<()> {
+        let write = self.0.begin_write()?;
+        {
+            let mut meta = write.open_table(STATE)?;
+            let key = chain_key(&meta)?;
+            meta.insert(key, postcard::to_allocvec(state)?.as_slice())?;
+        }
+        write.commit()?;
+        Ok(())
+    }
+
+    pub fn complete(
+        &self,
+        prior: &ChainState,
+        decision: &Decision,
+        txs: &[Vec<u8>],
+        included_evidence: &[DuplicateVoteEvidence],
+    ) -> Result<ChainState> {
+        ensure!(
+            decision.height == prior.height + 1,
+            "decision does not extend chain store"
+        );
+        let state = ChainState {
+            domain: prior.domain,
+            height: decision.height,
+            time_nanos: decision.time_nanos,
+            hash: Some(decision.hash),
+            app_hash: decision.app_hash.clone(),
+            earliest: prior.earliest.clone().or_else(|| {
+                Some((
+                    decision.time_nanos,
+                    decision.hash,
+                    decision.app_hash.clone(),
+                ))
+            }),
+            last_validators: Some(decision.validators.clone()),
+            certificate: decision.certificate.clone(),
+            current_validators: prior.next_validators.clone(),
+            next_validators: decision.upcoming_validators.clone(),
+        };
+        let write = self.0.begin_write()?;
+        {
+            let mut meta = write.open_table(STATE)?;
+            {
+                let pending = meta
+                    .remove(PENDING)?
+                    .context("pending decision disappeared")?;
+                finish_pending(&write, pending.value(), decision, txs)?;
+            }
+            let key = chain_key(&meta)?;
+            meta.insert(key, postcard::to_allocvec(&state)?.as_slice())?;
+            remove_proposal_inputs(&write, decision.height)?;
+            evidence::remove_included(&write, included_evidence)?;
+        }
+        write.commit()?;
+        self.1.send_replace(state.height);
+        Ok(state)
+    }
+
+    pub fn block(&self, height: u64) -> Result<Option<Decision>> {
+        let read = self.0.begin_read()?;
+        if height > latest_visible_height(&read)? {
+            return Ok(None);
+        }
+        let table = read.open_table(BLOCKS)?;
+        table
+            .get(height)?
+            .map(|value| Ok(postcard::from_bytes(value.value())?))
+            .transpose()
+    }
+
+    pub fn range(&self, range: RangeInclusive<u64>, limit: usize) -> Result<Vec<Decision>> {
+        let read = self.0.begin_read()?;
+        let end = (*range.end()).min(latest_visible_height(&read)?);
+        if *range.start() > end {
+            return Ok(Vec::new());
+        }
+        let table = read.open_table(BLOCKS)?;
+        table
+            .range(*range.start()..=end)?
+            .take(limit)
+            .map(|row| {
+                let (_, entry) = row?;
+                Ok(postcard::from_bytes(entry.value())?)
+            })
+            .collect()
+    }
+
+    pub fn transaction(&self, hash: &[u8; 32]) -> Result<Option<(Decision, usize)>> {
+        let read = self.0.begin_read()?;
+        let index = read.open_table(TXS)?;
+        let blocks = read.open_table(BLOCKS)?;
+        let Some(location) = index.get(hash)? else {
+            return Ok(None);
+        };
+        let (height, offset) = location.value();
+        if height > latest_visible_height(&read)? {
+            return Ok(None);
+        }
+        let data = blocks.get(height)?.context("missing indexed block")?;
+        Ok(Some((postcard::from_bytes(data.value())?, offset as usize)))
+    }
+
+    pub fn save_part(
+        &self,
+        part: &ProposalPart,
+        id: BlockId,
+        local_round: Option<u32>,
+    ) -> Result<()> {
+        let write = self.0.begin_write()?;
+        {
+            let mut table = write.open_table(PARTS)?;
+            let mut local = write.open_table(LOCAL)?;
+            let key = (part.height.0, &id.0);
+            if table.get(key)?.is_none() {
+                table.insert(key, postcard::to_allocvec(part)?.as_slice())?;
+            }
+            if let Some(round) = local_round {
+                local.insert((part.height.0, round), &id.0)?;
+            }
+        }
+        write.commit()?;
+        Ok(())
+    }
+
+    pub fn part(&self, height: u64, id: BlockId) -> Result<Option<ProposalPart>> {
+        let read = self.0.begin_read()?;
+        let table = read.open_table(PARTS)?;
+        table
+            .get((height, &id.0))?
+            .map(|entry| Ok(postcard::from_bytes(entry.value())?))
+            .transpose()
+    }
+
+    pub fn save_synced(&self, height: u64, id: BlockId, bytes: &[u8]) -> Result<()> {
+        let write = self.0.begin_write()?;
+        {
+            let mut table = write.open_table(SYNCED)?;
+            table.retain(|_, _| false)?;
+            table.insert((height, &id.0), bytes)?;
+        }
+        write.commit()?;
+        Ok(())
+    }
+
+    pub fn synced(&self, height: u64, id: BlockId) -> Result<Option<Bytes>> {
+        let read = self.0.begin_read()?;
+        let table = read.open_table(SYNCED)?;
+        Ok(table
+            .get((height, &id.0))?
+            .map(|entry| Bytes::copy_from_slice(entry.value())))
+    }
+
+    pub fn height_parts(&self, height: u64) -> Result<Vec<(BlockId, ProposalPart)>> {
+        let read = self.0.begin_read()?;
+        let table = read.open_table(PARTS)?;
+        table
+            .range((height, &[0; 32])..=(height, &[255; 32]))?
+            .map(|row| {
+                let (key, entry) = row?;
+                Ok((
+                    BlockId(*key.value().1),
+                    postcard::from_bytes(entry.value())?,
+                ))
+            })
+            .collect()
+    }
+
+    pub fn local_part(&self, height: u64, round: u32) -> Result<Option<(BlockId, ProposalPart)>> {
+        let read = self.0.begin_read()?;
+        let local = read.open_table(LOCAL)?;
+        let Some(id) = local.get((height, round))? else {
+            return Ok(None);
+        };
+        let id = BlockId(*id.value());
+        Ok(Some((
+            id,
+            self.part(height, id)?
+                .context("missing locally proposed value")?,
+        )))
+    }
+}
+
+fn chain_key(meta: &impl ReadableTable<&'static str, &'static [u8]>) -> Result<&'static str> {
+    if meta.get(PRUNED_CHAIN)?.is_some() {
+        ensure!(meta.get(CHAIN)?.is_none(), "ambiguous chain store format");
+        Ok(PRUNED_CHAIN)
+    } else {
+        Ok(CHAIN)
+    }
+}
+
+fn read_chain(
+    meta: &impl ReadableTable<&'static str, &'static [u8]>,
+) -> Result<Option<ChainState>> {
+    let key = chain_key(meta)?;
+    meta.get(key)?
+        .map(|value| Ok(postcard::from_bytes(value.value())?))
+        .transpose()
+}
+
+fn history_floor(blocks: &impl ReadableTable<u64, &'static [u8]>) -> Result<u64> {
+    Ok(blocks.first()?.map_or(1, |(height, _)| height.value()))
+}
+
+fn latest_visible_height(read: &ReadTransaction) -> Result<u64> {
+    // Use the reader's own snapshot. A concurrent commit must not let it see
+    // a staged row through a separate, newer read of the published height.
+    let meta = read.open_table(STATE)?;
+    if let Some(record) = meta.get(PENDING)?
+        && let Some(pending) = PendingBlock::decode(record.value())?
+    {
+        return Ok(pending.height - 1);
+    }
+    Ok(u64::MAX)
+}
+
+fn finish_pending(
+    write: &WriteTransaction,
+    record: &[u8],
+    decision: &Decision,
+    txs: &[Vec<u8>],
+) -> Result<()> {
+    if let Some(pending) = PendingBlock::decode(record)? {
+        ensure!(
+            pending == PendingBlock::for_decision(decision)?,
+            "publication does not match staged checkpoint"
+        );
+        return Ok(());
+    }
+    // Finish a durable decision left by a node that staged its full record
+    // in the metadata table. Committed rows retain their existing format.
+    let legacy: Decision = postcard::from_bytes(record)?;
+    ensure!(
+        &legacy == decision,
+        "publication does not match legacy journal"
+    );
+    write.open_table(BLOCKS)?.insert(decision.height, record)?;
+    index_transactions(write, decision.height, txs)
+}
+
+fn index_transactions(write: &WriteTransaction, height: u64, txs: &[Vec<u8>]) -> Result<()> {
+    let mut index = write.open_table(TXS)?;
+    for (position, tx) in txs.iter().enumerate() {
+        let key = tx_hash(tx);
+        if index.get(&key)?.is_none() {
+            index.insert(&key, (height, position.try_into()?))?;
+        }
+    }
+    Ok(())
+}
+
+fn remove_proposal_inputs(write: &WriteTransaction, height: u64) -> Result<()> {
+    let bytes = (height, &[0; 32])..=(height, &[255; 32]);
+    write
+        .open_table(PARTS)?
+        .retain_in(bytes.clone(), |_, _| false)?;
+    write.open_table(SYNCED)?.retain_in(bytes, |_, _| false)?;
+    write
+        .open_table(LOCAL)?
+        .retain_in((height, 0)..=(height, u32::MAX), |_, _| false)?;
+    Ok(())
+}
+
+pub fn tx_hash(tx: &[u8]) -> [u8; 32] {
+    Sha256::digest(tx).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::consensus::{PrivateKey, Validator};
+
+    fn validators() -> ValidatorSet {
+        let private = PrivateKey::from([5; 32]);
+        ValidatorSet::new(vec![Validator::new(private.public_key(), 1)]).unwrap()
+    }
+
+    fn genesis() -> ChainState {
+        ChainState {
+            domain: [3; 32],
+            height: 0,
+            time_nanos: 10,
+            hash: None,
+            app_hash: vec![0; 32],
+            earliest: None,
+            last_validators: None,
+            certificate: Bytes::new(),
+            current_validators: validators(),
+            next_validators: validators(),
+        }
+    }
+
+    fn sample_decision() -> Decision {
+        Decision {
+            height: 1,
+            time_nanos: 20,
+            hash: [6; 32],
+            previous_hash: None,
+            value: Bytes::from_static(b"block"),
+            certificate: Bytes::from_static(b"certificate"),
+            validators: validators(),
+            upcoming_validators: validators(),
+            response: vec![5; 10],
+            app_hash: vec![8; 32],
+        }
+    }
+
+    #[test]
+    fn pruning_preserves_historical_evidence_and_snapshots_exclude_local_state() {
+        let source = tempfile::tempdir().unwrap();
+        let mut store = Store::open(source.path()).unwrap();
+        let mut state = genesis();
+        store.init(&state).unwrap();
+        let signer = Address([1; 20]);
+        let wal = source.path().join("consensus.wal");
+        store
+            .bind_identity(b"old-peer", StoreIdentity::LocalSigner(signer), &wal)
+            .unwrap();
+        assert!(store.require_replica_identity(b"old-peer").is_err());
+        store.mark_started().unwrap();
+        store.save_synced(5, BlockId([41; 32]), b"scratch").unwrap();
+        for height in 1..=4 {
+            let raw = vec![height as u8];
+            let mut decision = sample_decision();
+            decision.height = height;
+            decision.time_nanos = 10 + height * 10;
+            decision.hash = [height as u8; 32];
+            decision.previous_hash = state.hash;
+            decision.value = crate::consensus::BlockValue {
+                height,
+                time_nanos: decision.time_nanos,
+                proposer: signer,
+                previous_app_hash: state.app_hash.clone(),
+                txs: vec![raw.clone()],
+                previous_commit: None,
+                evidence: vec![],
+            }
+            .encode()
+            .unwrap();
+            store.stage(&decision, std::slice::from_ref(&raw)).unwrap();
+            state = store.complete(&state, &decision, &[raw], &[]).unwrap();
+        }
+
+        assert!(store.prune_before(3, &state, 2, 19).is_err());
+        assert!(store.prune_before(3, &state, 1, 20).is_err());
+        assert_eq!(store.history_floor().unwrap(), 1);
+        assert!(store.transaction(&tx_hash(&[1])).unwrap().is_some());
+        assert_eq!(store.prune_before(3, &state, 1, 19).unwrap(), 2);
+        assert_eq!(store.prune_before(3, &state, 1, 19).unwrap(), 0);
+        assert_eq!(store.history_floor().unwrap(), 3);
+        assert!(store.block(2).unwrap().is_none());
+        assert!(store.transaction(&tx_hash(&[2])).unwrap().is_none());
+        assert!(store.transaction(&tx_hash(&[3])).unwrap().is_some());
+        assert_eq!(
+            store.evidence_context(2).unwrap().unwrap(),
+            (30, validators())
+        );
+        assert_eq!(
+            store.evidence_context(3).unwrap().unwrap(),
+            (40, validators())
+        );
+        assert!(store.evidence_context(5).unwrap().is_none());
+
+        let destination = tempfile::tempdir().unwrap();
+        store.copy_snapshot(destination.path()).unwrap();
+        let replica = Store::open_existing(destination.path()).unwrap();
+        replica.validate_snapshot().unwrap();
+        assert_eq!(replica.history_floor().unwrap(), 3);
+        assert_eq!(
+            replica.evidence_context(2).unwrap().unwrap(),
+            (30, validators())
+        );
+        assert_eq!(replica.state().unwrap().unwrap().height, 4);
+        assert_eq!(
+            replica
+                .transaction(&tx_hash(&[4]))
+                .unwrap()
+                .unwrap()
+                .0
+                .height,
+            4
+        );
+        assert!(replica.synced(5, BlockId([41; 32])).unwrap().is_none());
+        replica
+            .bind_identity(b"new-peer", StoreIdentity::Replica, &wal)
+            .unwrap();
+        assert!(replica.require_replica_identity(b"old-peer").is_err());
+        replica.require_replica_identity(b"new-peer").unwrap();
+        assert!(replica.validate_snapshot().is_err());
+    }
+
+    #[test]
+    fn pending_record_survives_reopen_without_exposing_a_block() {
+        let path = tempfile::tempdir().unwrap();
+        let decision = sample_decision();
+        let store = Store::open(path.path()).unwrap();
+        let before_commit = store.committed_heights();
+        store.init(&genesis()).unwrap();
+        let txs = [b"first".to_vec()];
+        let hash = tx_hash(&txs[0]);
+        store.stage(&decision, &txs).unwrap();
+        {
+            let read = store.0.begin_read().unwrap();
+            let blocks = read.open_table(BLOCKS).unwrap();
+            assert!(blocks.get(decision.height).unwrap().is_some());
+            let index = read.open_table(TXS).unwrap();
+            assert_eq!(index.get(&hash).unwrap().unwrap().value(), (1, 0));
+        }
+        assert!(!before_commit.has_changed().unwrap());
+        assert!(store.transaction(&hash).unwrap().is_none());
+        assert!(store.block(1).unwrap().is_none());
+        assert!(store.range(1..=1, 1).unwrap().is_empty());
+        drop(store);
+
+        let store = Store::open(path.path()).unwrap();
+        let state = store.state().unwrap().unwrap();
+        assert_eq!(state.height, 0);
+        let pending = store.pending().unwrap().unwrap();
+        assert_eq!(pending.hash, decision.hash);
+        let mut completed = store.committed_heights();
+        let mut wrong = sample_decision();
+        wrong.app_hash[0] ^= 1;
+        assert!(store.complete(&state, &wrong, &txs, &[]).is_err());
+        assert!(!completed.has_changed().unwrap());
+        assert!(store.transaction(&hash).unwrap().is_none());
+        store.complete(&state, &pending, &txs, &[]).unwrap();
+        assert!(completed.has_changed().unwrap());
+        assert_eq!(*completed.borrow_and_update(), 1);
+        assert!(store.transaction(&hash).unwrap().is_some());
+        drop(store);
+
+        let store = Store::open(path.path()).unwrap();
+        let head = store.state().unwrap().unwrap();
+        let (block, offset) = store.transaction(&hash).unwrap().unwrap();
+        assert_eq!(offset, 0);
+        assert!(store.pending().unwrap().is_none());
+        assert_eq!(head.height, block.height);
+        assert_eq!(head.app_hash, block.app_hash);
+        assert_eq!(block.response, decision.response);
+    }
+
+    #[test]
+    fn publishes_pending_decision_written_by_an_older_node() {
+        let path = tempfile::tempdir().unwrap();
+        let prior = genesis();
+        let decision = sample_decision();
+        {
+            let store = Store::open(path.path()).unwrap();
+            store.init(&prior).unwrap();
+            store.insert_record("pending", &decision).unwrap();
+        }
+
+        let store = Store::open(path.path()).unwrap();
+        assert!(store.block(1).unwrap().is_none());
+        let pending = store.pending().unwrap().unwrap();
+        assert!(pending == decision);
+        store
+            .complete(&prior, &pending, &[b"legacy".to_vec()], &[])
+            .unwrap();
+        let (block, offset) = store.transaction(&tx_hash(b"legacy")).unwrap().unwrap();
+        assert_eq!(offset, 0);
+        assert!(block == decision);
+        assert_eq!(store.published_height(), 1);
+    }
+
+    #[test]
+    fn refuses_reads_if_pending_format_is_unknown() {
+        let path = tempfile::tempdir().unwrap();
+        let store = Store::open(path.path()).unwrap();
+        let decision = sample_decision();
+        let txs = [b"first".to_vec()];
+        store.init(&genesis()).unwrap();
+        store.stage(&decision, &txs).unwrap();
+
+        let write = store.0.begin_write().unwrap();
+        write
+            .open_table(STATE)
+            .unwrap()
+            .insert(PENDING, &b"\0xian-block/unknown"[..])
+            .unwrap();
+        write.commit().unwrap();
+
+        assert!(store.pending().is_err());
+        assert!(store.block(1).is_err());
+        assert!(store.range(1..=1, 1).is_err());
+        assert!(store.transaction(&tx_hash(&txs[0])).is_err());
+    }
+
+    #[test]
+    fn refuses_changed_identity_or_missing_wal_after_consensus_start() {
+        let path = tempfile::tempdir().unwrap();
+        let wal = path.path().join("consensus.wal");
+        let store = Store::open(path.path()).unwrap();
+        let signer = StoreIdentity::LocalSigner(Address([1; 20]));
+        assert!(store.bind_identity(b"peer", signer, &wal).is_ok());
+        assert!(store.bind_identity(b"other", signer, &wal).is_err());
+        assert!(
+            store
+                .bind_identity(b"peer", StoreIdentity::Replica, &wal)
+                .is_err()
+        );
+        assert!(
+            store
+                .bind_identity(b"peer", StoreIdentity::LocalSigner(Address([2; 20])), &wal)
+                .is_err()
+        );
+        store.mark_started().unwrap();
+        drop(store);
+        let store = Store::open(path.path()).unwrap();
+        assert!(store.bind_identity(b"peer", signer, &wal).is_err());
+        std::fs::write(&wal, b"test wal").unwrap();
+        assert!(store.bind_identity(b"peer", signer, &wal).is_ok());
+    }
+
+    #[test]
+    fn refuses_local_signer_on_committed_snapshot_without_a_started_wal() {
+        let path = tempfile::tempdir().unwrap();
+        let wal = path.path().join("consensus.wal");
+        let store = Store::open(path.path()).unwrap();
+        let parent = genesis();
+        store.init(&parent).unwrap();
+        let decided = sample_decision();
+        store.stage(&decided, &[]).unwrap();
+        store.complete(&parent, &decided, &[], &[]).unwrap();
+
+        let error = store
+            .bind_identity(b"peer", StoreIdentity::LocalSigner(Address([1; 20])), &wal)
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("local validator requires its original consensus store and WAL")
+        );
+        assert!(
+            !store
+                .bind_identity(b"peer", StoreIdentity::RemoteSigner(Address([2; 20])), &wal)
+                .unwrap()
+        );
+    }
+}

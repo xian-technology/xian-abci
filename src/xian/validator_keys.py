@@ -3,6 +3,14 @@
 import base64
 import hashlib
 from enum import Enum
+from functools import lru_cache
+
+from nacl.bindings import (
+    crypto_core_ed25519_add,
+    crypto_core_ed25519_is_valid_point,
+    crypto_scalarmult_ed25519_noclamp,
+)
+from nacl.exceptions import RuntimeError as SodiumRuntimeError
 
 from tendermint.crypto.keys_pb2 import PublicKey
 from xian.formatting import vk_is_formatted
@@ -12,7 +20,26 @@ SUITE_KEY = "validators.consensus_key_type"
 PUBLIC_KEY_PREFIX = "validators.consensus_public_keys:"
 ADDRESS_PREFIX = "validators.consensus_keys:"
 MAX_MEMBERS = 64  # The validator contract's MAX_VALIDATOR_ACCOUNTS.
+MAX_MALACHITE_VALIDATORS = 256  # The native Ed25519 validator set limit.
 MAX_TOTAL_VOTING_POWER = (2**63 - 1) // 8
+_ED25519_IDENTITY = b"\x01" + bytes(31)
+_ED25519_SUBGROUP_ORDER_MINUS_ONE = (2**252 + 27742317777372353535851937790883648492).to_bytes(
+    32, "little"
+)
+
+
+@lru_cache(maxsize=MAX_MALACHITE_VALIDATORS)
+def is_malachite_ed25519_key(raw: bytes) -> bool:
+    """Match the native validator parser's canonical prime-order check."""
+    if not crypto_core_ed25519_is_valid_point(raw):
+        return False
+    # Older libsodium releases can accept mixed-order points above. Check
+    # [L-1]P + P explicitly as described in libsodium's point arithmetic guide.
+    try:
+        inverse = crypto_scalarmult_ed25519_noclamp(_ED25519_SUBGROUP_ORDER_MINUS_ONE, raw)
+        return crypto_core_ed25519_add(inverse, raw) == _ED25519_IDENTITY
+    except SodiumRuntimeError:
+        return False
 
 
 def consensus_address(raw: bytes) -> bytes:

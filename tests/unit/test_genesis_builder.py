@@ -741,17 +741,7 @@ class GenesisBuilderTests(unittest.TestCase):
                         "account_public_key": validator_two_wallet.public_key,
                         "name": "validator-2",
                         "power": 25,
-                        "priv_validator_key": {
-                            "address": "DEF",
-                            "pub_key": {
-                                "type": "tendermint/PubKeyEd25519",
-                                "value": "pub-2",
-                            },
-                            "priv_key": {
-                                "type": "tendermint/PrivKeyEd25519",
-                                "value": "priv-2",
-                            },
-                        },
+                        "validator_public_key_hex": validator_two_wallet.public_key,
                     },
                 ],
                 network="local",
@@ -770,8 +760,14 @@ class GenesisBuilderTests(unittest.TestCase):
         )
         self.assertEqual(state_by_key["validators.fee"], 321)
         self.assertEqual(len(genesis["validators"]), 2)
-        self.assertEqual(genesis["validators"][1]["name"], "validator-2")
-        self.assertEqual(genesis["validators"][1]["power"], "25")
+        self.assertEqual(
+            genesis["validators"][1],
+            build_validator_genesis_entry_from_public_key(
+                public_key_hex=validator_two_wallet.public_key,
+                name="validator-2",
+                power=25,
+            ),
+        )
 
     def test_build_local_network_genesis_applies_validator_constructor_overrides(self):
         founder_private_key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"

@@ -1,6 +1,7 @@
 import unittest
 
 import pytest
+from nacl.signing import SigningKey
 from xian_runtime_types.decimal import ContractingDecimal
 
 from xian.validators import ValidatorHandler
@@ -34,6 +35,26 @@ class _FakeClient:
 class _FakeApp:
     def __init__(self, current_values, committed_values=None):
         self.client = _FakeClient(current_values, committed_values)
+
+
+def test_malachite_validator_transition_retains_previous_set_for_invalid_key():
+    current = SigningKey(bytes(32)).verify_key.encode().hex()
+    replacement = SigningKey(bytes([1]) * 32).verify_key.encode().hex()
+    identity = "01" + "00" * 31
+    app = _FakeApp(
+        {"validators.active_validators": [replacement, identity]},
+        {"validators.__consensus__": {current: 10}},
+    )
+    app.malachite = True
+    handler = ValidatorHandler(app)
+    assert handler.build_validator_updates(1) == []
+    assert app.client.raw_driver.get("validators.__consensus__") == {current: 10}
+
+    app.client.raw_driver.set("validators.active_validators", [replacement])
+    assert update_values(handler.build_validator_updates(2)) == [
+        (replacement, 10),
+        (current, 0),
+    ]
 
 
 class ValidatorHandlerTests(unittest.TestCase):

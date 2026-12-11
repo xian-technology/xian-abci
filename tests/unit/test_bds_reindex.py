@@ -387,6 +387,41 @@ class BdsReindexerTests(unittest.IsolatedAsyncioTestCase):
                 block_results={},
             )
 
+    async def test_verify_checks_finalized_receipts_even_when_block_header_matches(self):
+        block = {"block_id": {"hash": "BLOCK-6"}, "block": {"header": {"app_hash": "PREVIOUS"}}}
+        trusted = _FakeBlockSource()
+        trusted.blocks[6] = block
+        results = {
+            "height": "6",
+            "app_hash": base64.b64encode(b"a" * 32).decode(),
+            "txs_results": [{"code": 0, "data": "AQI="}],
+        }
+        trusted.block_results_map[6] = results
+        reindexer = BdsReindexer(
+            bds=_FakeBds(),
+            block_source=_FakeBlockSource(),
+            state_patch_manager=_FakeStatePatchManager(),
+            trusted_block_source=trusted,
+        )
+        await reindexer._verify_block_against_trusted_source(
+            height=6,
+            block_response=block,
+            block_results=results,
+        )
+        with self.assertRaisesRegex(ValueError, "finalized app hash mismatch"):
+            await reindexer._verify_block_against_trusted_source(
+                height=6,
+                block_response=block,
+                block_results={**results, "app_hash": base64.b64encode(b"b" * 32).decode()},
+            )
+        for receipt in [{"code": 0, "data": "AwQ="}, {"code": 0, "data": "AQI=", "gas_used": "1"}]:
+            with self.assertRaisesRegex(ValueError, "transaction receipt mismatch"):
+                await reindexer._verify_block_against_trusted_source(
+                    height=6,
+                    block_response=block,
+                    block_results={**results, "txs_results": [receipt]},
+                )
+
     async def test_reindex_range_stops_at_first_failed_write(self):
         class _SelectiveBds(_FakeBds):
             def __init__(self):
@@ -470,6 +505,20 @@ class ParseRfc3339NanoTests(unittest.TestCase):
 
 
 class CometBftRpcClientTests(unittest.IsolatedAsyncioTestCase):
+    async def test_native_block_reader_gets_block_and_receipts_from_one_published_page(self):
+        client = CometBftRpcClient("http://127.0.0.1:26657")
+        block = {"block_id": {"hash": "aa"}, "block": {"header": {"height": "7"}}}
+        receipts = {"height": "7", "txs_results": []}
+        with mock.patch.object(
+            client,
+            "_get",
+            side_effect=[{"blocks": [{**block, "block_results": receipts}]}, {"blocks": []}],
+        ) as requested:
+            self.assertEqual(await client.committed_block(7), (block, receipts))
+            requested.assert_awaited_once_with("committed_blocks", {"after_height": "6"})
+            with self.assertRaisesRegex(ValueError, "Committed block 8 is unavailable"):
+                await client.committed_block(8)
+
     async def test_endpoints_delegate_to_get(self):
         client = CometBftRpcClient("tcp://0.0.0.0:26657")
         self.assertEqual(client.rpc_url, "http://0.0.0.0:26657")

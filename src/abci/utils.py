@@ -83,14 +83,16 @@ def write_message(message: Message) -> bytes:
     return buffer.getvalue()
 
 
-async def read_message(reader: StreamReader, message_class: type[Message]) -> Message:
+async def read_message(
+    reader: StreamReader, message_class: type[Message], *, max_bytes: int = _MAX_FRAME_BYTES
+) -> Message:
     """Read one length-delimited protobuf, consuming each frame field once."""
     length = 0
     for shift in range(0, 64, 7):
         byte = (await reader.readexactly(1))[0]
         length |= (byte & 0x7F) << shift
         if byte < 0x80:
-            if length > _MAX_FRAME_BYTES:
+            if length > max_bytes:
                 raise ValueError("ABCI frame length exceeds the protobuf size limit")
             return message_class.FromString(await reader.readexactly(length))
     raise ValueError("Invalid ABCI frame length varint")

@@ -1,9 +1,9 @@
 # xian-abci
 
-`xian-abci` is the CometBFT-facing Xian node runtime. It owns deterministic
-chain execution, ABCI request handling, state export and snapshot flows, and
-the node-adjacent services (BDS indexing, metrics, the optional dashboard) that
-run alongside a Xian validator or full node.
+`xian-abci` provides the Xian application runtime and the Rust Malachite node
+for fresh local chains. The application owns deterministic chain execution,
+ABCI request handling, state export and offline snapshots, and node services
+such as BDS indexing and metrics.
 
 The published PyPI package is `xian-tech-abci`. Console entrypoints
 (`xian-abci`, `xian-dashboard`, `xian-configure-node`, and the BDS / state
@@ -14,15 +14,15 @@ operator-facing `xian-cli`.
 
 ```mermaid
 flowchart LR
-  CometBFT["CometBFT"] --> ABCI["ABCI handlers"]
+  Node["Rust Malachite node and transaction queue"] -->|Private Unix socket| ABCI["ABCI handlers"]
   ABCI --> Executor["Transaction processor"]
   Executor --> VM["Rust xian-vm-core: execution, fees and rewards"]
   Executor --> State["Chain state"]
   ABCI -->|commit notification| BDS["Asynchronous BDS indexer"]
-  BDS -->|read blocks and execution results| CometBFT
+  BDS -->|Read blocks and results| Node
   State --> Snapshots["Export and snapshot tools"]
   ABCI --> Metrics["Metrics"]
-  Dashboard["Optional dashboard"] --> RPC["CometBFT RPC and application queries"]
+  Dashboard["Optional dashboard"] --> RPC["Node RPC and application queries"]
   CLI["xian-cli and xian-stack"] --> Entrypoints["xian-abci entrypoints"]
 ```
 
@@ -49,28 +49,28 @@ uv run xian-bds-spool --help
 
 The native VM (`xian-tech-vm-core`) is a required dependency: it executes
 blocks and is the one transaction admission implementation (CheckTx,
-PrepareProposal, ProcessProposal and FinalizeBlock). Optional extra:
+PrepareProposal, ProcessProposal and FinalizeBlock). It includes the native
+MatRiCT verifier. Fresh networks start with private transfers disabled. The
+MatRiCT genesis profile opts into native private XIAN with strict accounts,
+paid metering, and ML-DSA-65 validators. The historical BN254 pool requires
+the immutable release used by its original network for replay or recovery.
 
-- `zk` — installs the off-chain Python proving toolkit. The VM already links
-  the native verifier; enabling the chain's `zk` feature is a genesis or
-  governed state decision, not a package-extra switch.
+Use [`xian-stack`](../xian-stack) to build the node and start a local Malachite
+network. The private application process reads `config/genesis.json` and the
+optional `config/xian.toml` from the node home and stores committed state in its
+`xian/` directory. Metrics are opt-in through `xian.toml`, with a distinct
+`metrics_port` for each exporter on a shared host. When running the processes
+directly, pass the same private Unix socket path to both processes:
 
-Fresh chains use upstream CometBFT 0.40.0 with the flood mempool. An existing
-Ed25519 chain keeps its validator suite. A fresh ML-DSA-65 chain binds each
-64-character governance account to a separate consensus key in genesis.
-CometBFT proposals, votes and commits on that chain accept only ML-DSA-65.
-Operators generate and check FilePV keys with the pinned `xian-validator-key`
-helper supplied by `xian-stack`. Other mempool modes are rejected at startup. Keep
-rechecks enabled so the mempool removes
-transactions invalidated by a committed nonce, balance, or fee policy change.
-For each sender, a committed nonce makes every lower nonce unusable.
-Bootstrap uses ordinary replay
-or a [verified full-node-store backup](docs/SNAPSHOTS_AND_PRUNING.md); P2P
-application state sync is disabled. Offline application exports remain available.
+```bash
+uv run xian-abci --malachite-home /path/to/node-home --socket /path/to/private/abci.sock
+```
 
-For a ready-made local network instead of wiring the node yourself, use
-[`xian-stack`](../xian-stack). This repo focuses on the runtime and backend
-tooling, not the full localnet UX.
+Malachite starts from a fresh genesis. The node can include verified duplicate
+votes in decided blocks and apply the configured evidence penalties. See the
+[Malachite node guide](malachite-node/README.md) for proof collection and clock
+rules. The no-argument `xian-abci` entrypoint serves existing CometBFT
+workflows, including [verified full-node-store backups](docs/SNAPSHOTS_AND_PRUNING.md).
 
 ## Principles
 
@@ -105,8 +105,9 @@ Local `uv` development requires a sibling checkout of
     transition area; new code should live as importable helpers under
     `src/xian/`.
   - `dashboard/` — the optional operator dashboard.
-- `src/abci/` — lower-level ABCI server and protocol glue.
-- `protos/` — exact CometBFT 0.40.0 `tendermint.*` schemas and their protobuf dependencies.
+- `malachite-node/` — Rust consensus host, transaction queue and client RPC.
+- `src/abci/` — private Unix socket server and protocol glue.
+- `protos/` — ABCI protobuf schemas shared by the Rust host and Python application, from CometBFT 0.40.0.
 - `build_proto.py` — regenerates checked-in protobuf Python stubs under `src/`.
 - `scripts/` — repo-level validation and manual benchmark entrypoints.
 - `tests/` — unit, ABCI-method, integration, governance, tools, and system

@@ -80,6 +80,29 @@ async function renderExplorer(route, response) {
     return detail.innerHTML;
 }
 
+test('shows native predecessor and execution roots without empty CometBFT hash fields', async () => {
+    const height = '12';
+    const predecessor = 'A'.repeat(64);
+    const parentRoot = 'B'.repeat(64);
+    const executionRoot = 'C'.repeat(64);
+    const { element } = openExplorer(`block/${height}`, pathname => {
+        if (pathname === `/api/block/${height}`) return {
+            block_id: { hash: 'D'.repeat(64) },
+            block: { header: {
+                height, app_hash: parentRoot, last_block_id: { hash: predecessor },
+            } },
+        };
+        assert.equal(pathname, `/api/block_results/${height}`);
+        return { height, app_hash_hex: executionRoot };
+    });
+    await nextTurn();
+    const html = element('explorer-detail').innerHTML;
+    assert.match(html, /href="\/explorer\/block\/11"/);
+    assert.match(html, new RegExp(`Previous App Hash<\\/span><span class="data-val">${parentRoot}`));
+    assert.match(html, new RegExp(`Execution App Hash<\\/span><span class="data-val">${executionRoot}`));
+    assert.doesNotMatch(html, /Consensus Hash|Data Hash|Last Commit Hash/);
+});
+
 function renderTransaction(receipt) {
     return renderExplorer(`tx/${'c'.repeat(64)}`, {
         height: '1',

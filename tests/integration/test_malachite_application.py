@@ -1,0 +1,398 @@
+import asyncio
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import pytest
+from abci_node import CHAIN_ID, local_genesis
+from google.protobuf.timestamp_pb2 import Timestamp
+from pqcrypto.sign import ml_dsa_65
+
+from abci.malachite.v1 import application_pb2 as native
+from abci.utils import read_message, write_message
+from tendermint.abci.types_pb2 import (
+    RequestFinalizeBlock,
+    RequestInfo,
+    RequestInitChain,
+    RequestProcessProposal,
+    RequestQuery,
+    ResponseProcessProposal,
+)
+from tendermint.types.params_pb2 import ValidatorParams
+from xian.constants import Constants
+from xian.evidence_policy import validate_genesis_evidence_policy
+from xian.genesis_builder import build_local_network_genesis, write_genesis_block
+from xian.utils.block import stage_latest_block
+from xian.validator_keys import ValidatorSuite
+from xian.xian_abci import Xian
+from xian_accounts import Ed25519Account
+
+
+def make_genesis(home, genesis=None):
+    if genesis is None:
+        genesis = local_genesis()
+    path = home / "config/genesis.json"
+    path.parent.mkdir(parents=True)
+    write_genesis_block(path, genesis)
+    return genesis
+
+
+def init_request(genesis):
+    time = Timestamp()
+    time.FromJsonString(genesis["genesis_time"])
+    policy = validate_genesis_evidence_policy(genesis)
+    params = policy.consensus_params(nanos=time.ToNanoseconds(), height=0)
+    suite = ValidatorSuite.from_genesis(genesis)
+    params.validator.CopyFrom(ValidatorParams(pub_key_types=[suite.comet_name]))
+    req = RequestInitChain(
+        chain_id=genesis["chain_id"], time=time, initial_height=1, consensus_params=params
+    )
+    for member in genesis["validators"]:
+        req.validators.add(
+            pub_key=suite.proto_key(suite.decode_json(member["pub_key"])),
+            power=int(member["power"]),
+        )
+    return req
+
+
+def test_genesis_is_atomic_and_repeatable_across_application_restarts(tmp_path):
+    genesis = make_genesis(tmp_path)
+    constants = Constants(tmp_path)
+
+    async def run():
+        app = await Xian.create(constants, malachite=True)
+        try:
+            req = init_request(genesis)
+            assert not app.metrics_service.config.enabled
+            assert (await app.info(RequestInfo())).last_block_app_hash == b""
+            first = await app.init_chain(req)
+            assert first.app_hash.hex() == genesis["abci_genesis"]["hash"]
+        finally:
+            await app.close()
+
+        app = await Xian.create(constants, malachite=True)
+        try:
+            info = await app.info(RequestInfo())
+            assert info.last_block_height == 0
+            assert info.last_block_app_hash == first.app_hash
+            assert await app.init_chain(req) == first
+        finally:
+            await app.close()
+
+    asyncio.run(run())
+
+
+def test_ml_dsa_init_chain_rejects_another_validator_and_commits_the_configured_key(tmp_path):
+    founder = Ed25519Account.generate()
+    public_key, _ = ml_dsa_65.generate_keypair()
+    genesis = make_genesis(
+        tmp_path,
+        build_local_network_genesis(
+            chain_id=CHAIN_ID,
+            founder_private_key=founder.private_key,
+            validators=[
+                {
+                    "account_public_key": founder.public_key,
+                    "validator_public_key_hex": public_key.hex(),
+                    "validator_key_type": "ml_dsa_65",
+                }
+            ],
+            contracts_dir=Path(__file__).resolve().parents[3] / "xian-configs/contracts",
+        ),
+    )
+
+    async def run():
+        app = await Xian.create(Constants(tmp_path), malachite=True)
+        try:
+            wrong = init_request(genesis)
+            wrong.validators[0].pub_key.mldsa65 = ml_dsa_65.generate_keypair()[0]
+            with pytest.raises(ValueError, match="validators disagree"):
+                await app.init_chain(wrong)
+            assert (await app.info(RequestInfo())).last_block_app_hash == b""
+
+            expected = init_request(genesis)
+            accepted = await app.init_chain(expected)
+            assert accepted.app_hash.hex() == genesis["abci_genesis"]["hash"]
+            assert accepted.validators == expected.validators
+            assert accepted.validators[0].pub_key.mldsa65 == public_key
+            assert await app.init_chain(expected) == accepted
+        finally:
+            await app.close()
+
+    asyncio.run(run())
+
+
+def test_wrong_consensus_request_leaves_genesis_uninitialized(tmp_path):
+    genesis = make_genesis(tmp_path)
+
+    async def run():
+        app = await Xian.create(Constants(tmp_path), malachite=True)
+        try:
+            req = init_request(genesis)
+            req.chain_id = "different-chain"
+            with pytest.raises(ValueError, match="genesis chain ID"):
+                await app.init_chain(req)
+            req.chain_id = CHAIN_ID
+            req.initial_height = 2
+            with pytest.raises(ValueError, match="first height"):
+                await app.init_chain(req)
+            req.initial_height = 1
+            req.consensus_params.validator.pub_key_types[0] = "ml_dsa_65"
+            with pytest.raises(ValueError, match="must use the consensus key type from genesis"):
+                await app.init_chain(req)
+            req.consensus_params.validator.pub_key_types[0] = "ed25519"
+            req.validators.add().CopyFrom(req.validators[0])
+            with pytest.raises(ValueError, match="duplicate Malachite consensus validators"):
+                await app.init_chain(req)
+            del req.validators[-1]
+            req.validators[0].power += 1
+            with pytest.raises(ValueError, match="consensus validators"):
+                await app.init_chain(req)
+            assert (await app.info(RequestInfo())).last_block_app_hash == b""
+            assert (await app.init_chain(init_request(genesis))).app_hash
+        finally:
+            await app.close()
+
+    asyncio.run(run())
+
+
+def test_genesis_commit_failure_can_be_retried(tmp_path, monkeypatch):
+    genesis = make_genesis(tmp_path)
+
+    def fail_commit():
+        raise OSError("simulated LMDB write failure")
+
+    async def run():
+        app = await Xian.create(Constants(tmp_path), malachite=True)
+        try:
+            request = init_request(genesis)
+            with monkeypatch.context() as patch:
+                patch.setattr(app.client.raw_driver, "commit", fail_commit)
+                with pytest.raises(OSError, match="simulated LMDB write failure"):
+                    await app.init_chain(request)
+            assert (await app.info(RequestInfo())).last_block_app_hash == b""
+            assert (await app.init_chain(request)).app_hash.hex() == genesis["abci_genesis"]["hash"]
+        finally:
+            await app.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("damage", "reason"),
+    [
+        ("state", "root disagrees with the application marker"),
+        ("clock", "genesis disagrees with the genesis file"),
+    ],
+)
+def test_application_restart_refuses_inconsistent_genesis(tmp_path, damage, reason):
+    genesis = make_genesis(tmp_path)
+    constants = Constants(tmp_path)
+
+    async def run():
+        app = await Xian.create(constants, malachite=True)
+        try:
+            request = init_request(genesis)
+            initialized = await app.init_chain(request)
+            driver = app.client.raw_driver
+            if damage == "state":
+                driver.set("currency.balances:unexpected", 123)
+            else:
+                stage_latest_block(
+                    driver,
+                    block_hash=initialized.app_hash,
+                    height=0,
+                    nanos=request.time.ToNanoseconds() + 1,
+                )
+            driver.commit()
+        finally:
+            await app.close()
+        with pytest.raises(ValueError, match=reason):
+            await Xian.create(constants, malachite=True)
+
+    asyncio.run(run())
+
+
+def test_stale_and_future_blocks_cannot_mutate_the_application(tmp_path):
+    genesis = make_genesis(tmp_path)
+
+    async def run():
+        app = await Xian.create(Constants(tmp_path), malachite=True)
+        try:
+            req = init_request(genesis)
+            initialized = await app.init_chain(req)
+            block = {"height": 2, "time": req.time, "hash": b"\x02" * 32}
+            proposal = await app.process_proposal(RequestProcessProposal(**block))
+            assert proposal.status == ResponseProcessProposal.REJECT
+            with pytest.raises(ValueError, match="expected Malachite block height 1"):
+                await app.finalize_block(RequestFinalizeBlock(**block))
+            assert (await app.info(RequestInfo())).last_block_height == 0
+            block["height"] = 1
+            for bad_block in (
+                dict(block, hash=b""),
+                dict(block, time=None),
+                dict(block, time=Timestamp(seconds=req.time.seconds - 1)),
+                dict(block, time=Timestamp(nanos=-1)),
+            ):
+                proposal = await app.process_proposal(RequestProcessProposal(**bad_block))
+                assert proposal.status == ResponseProcessProposal.REJECT
+            finalized = await app.finalize_decided_block(
+                native.FinalizeBlock(
+                    parent=native.Checkpoint(app_hash=initialized.app_hash),
+                    block=RequestFinalizeBlock(**block),
+                )
+            )
+            with pytest.raises(ValueError, match="awaiting Commit"):
+                await app.finalize_block(RequestFinalizeBlock(**block))
+            commit = native.CommitBlock(
+                checkpoint=native.Checkpoint(height=1, app_hash=finalized.app_hash),
+                block_id=block["hash"],
+            )
+            assert await app.commit_decided_block(commit) == commit.checkpoint
+            with pytest.raises(ValueError, match="before the first block"):
+                await app.init_chain(req)
+            proposal = await app.process_proposal(RequestProcessProposal(**block))
+            assert proposal.status == ResponseProcessProposal.REJECT
+            with pytest.raises(ValueError, match="expected Malachite block height 2"):
+                await app.finalize_block(RequestFinalizeBlock(**block))
+        finally:
+            await app.close()
+
+    asyncio.run(run())
+
+
+async def start_application(home, socket_path):
+    child = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-m",
+        "xian.xian_abci",
+        "--malachite-home",
+        str(home),
+        "--socket",
+        str(socket_path),
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        async with asyncio.timeout(10):
+            while child.returncode is None:
+                try:
+                    reader, writer = await asyncio.open_unix_connection(socket_path)
+                    return child, reader, writer
+                except (FileNotFoundError, ConnectionRefusedError):
+                    await asyncio.sleep(0.02)
+    except TimeoutError:
+        child.kill()
+    _, stderr = await child.communicate()
+    pytest.fail(f"Application did not listen on its Unix socket:\n{stderr.decode()}")
+
+
+def test_unix_application_reports_committed_state_after_process_restart(tmp_path):
+    genesis = make_genesis(tmp_path)
+    init = init_request(genesis)
+
+    async def call(reader, writer, request, kind):
+        writer.write(write_message(request))
+        await writer.drain()
+        response = await asyncio.wait_for(read_message(reader, native.Response), timeout=10)
+        assert response.WhichOneof("value") == kind
+        return getattr(response, kind)
+
+    async def open_role(reader, writer, role):
+        requested = native.Open(version=1, role=role)
+        assert await call(reader, writer, native.Request(open=requested), "open") == requested
+
+    async def run(socket_path):
+        child, reader, writer = await start_application(tmp_path, socket_path)
+        try:
+            assert socket_path.stat().st_mode & 0o077 == 0
+            await open_role(reader, writer, native.ROLE_CONSENSUS)
+            initialized = await call(reader, writer, native.Request(init_chain=init), "init_chain")
+            time = Timestamp(seconds=init.time.seconds + 1, nanos=init.time.nanos)
+            block = RequestFinalizeBlock(height=1, time=time, hash=b"\x01" * 32)
+            parent = native.Checkpoint(app_hash=initialized.app_hash)
+            finalize = native.FinalizeBlock(parent=parent, block=block)
+            wrong_parent = native.FinalizeBlock(
+                parent=native.Checkpoint(app_hash=b"\xff" * 32), block=block
+            )
+            assert "checkpoint" in await call(
+                reader, writer, native.Request(finalize_block=wrong_parent), "error"
+            )
+            finalized = await call(
+                reader, writer, native.Request(finalize_block=finalize), "finalize_block"
+            )
+            checkpoint = native.Checkpoint(height=1, app_hash=finalized.app_hash)
+            commit = native.CommitBlock(checkpoint=checkpoint, block_id=block.hash)
+            read_reader, read_writer = await asyncio.open_unix_connection(socket_path)
+            await open_role(read_reader, read_writer, native.ROLE_READ)
+            staged_read = await call(
+                read_reader, read_writer, native.Request(info=RequestInfo()), "info"
+            )
+            assert staged_read.info.last_block_height == 0
+            assert staged_read.info.last_block_app_hash == parent.app_hash
+            read_writer.close()
+            await read_writer.wait_closed()
+
+            read_reader, read_writer = await asyncio.open_unix_connection(socket_path)
+            await open_role(read_reader, read_writer, native.ROLE_READ)
+            error = await call(
+                read_reader, read_writer, native.Request(commit_block=commit), "error"
+            )
+            assert "read" in error
+            read_writer.close()
+            await read_writer.wait_closed()
+            wrong_commit = native.CommitBlock(checkpoint=checkpoint, block_id=b"\xff" * 32)
+            assert "finalized block" in await call(
+                reader, writer, native.Request(commit_block=wrong_commit), "error"
+            )
+            await call(reader, writer, native.Request(commit_block=commit), "commit_block")
+            assert (
+                await call(reader, writer, native.Request(commit_block=commit), "commit_block")
+                == checkpoint
+            )
+            stale_batch = native.RecheckBatch(checkpoint=parent, transactions=[b"invalid"])
+            assert "checkpoint" in await call(
+                reader, writer, native.Request(recheck_batch=stale_batch), "error"
+            )
+            batch = native.RecheckBatch(checkpoint=checkpoint, transactions=[b"invalid", b""])
+            checked = await call(
+                reader, writer, native.Request(recheck_batch=batch), "recheck_batch"
+            )
+            assert len(checked.codes) == 2 and all(checked.codes)
+            read_reader, read_writer = await asyncio.open_unix_connection(socket_path)
+            await open_role(read_reader, read_writer, native.ROLE_READ)
+            queried = await call(
+                read_reader,
+                read_writer,
+                native.Request(query=RequestQuery(path="/get/__execution_policy")),
+                "query",
+            )
+            assert queried.height == 1
+            assert queried.code == 0
+            read_writer.close()
+            await read_writer.wait_closed()
+        finally:
+            child.kill()
+            await child.communicate()
+            writer.close()
+            await writer.wait_closed()
+
+        child, reader, writer = await start_application(tmp_path, socket_path)
+        try:
+            await open_role(reader, writer, native.ROLE_CONSENSUS)
+            status = await call(reader, writer, native.Request(info=RequestInfo()), "info")
+            assert status.info.last_block_height == 1
+            assert status.info.last_block_app_hash == finalized.app_hash
+            assert status.committed_block_id == block.hash
+            assert (
+                await call(reader, writer, native.Request(commit_block=commit), "commit_block")
+                == checkpoint
+            )
+        finally:
+            writer.close()
+            await writer.wait_closed()
+            await asyncio.wait_for(child.communicate(), timeout=10)
+            assert child.returncode == 0
+
+    with TemporaryDirectory(prefix="xian-abci-", dir="/tmp") as socket_dir:
+        asyncio.run(run(Path(socket_dir) / "abci.sock"))

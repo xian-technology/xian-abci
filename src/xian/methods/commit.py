@@ -3,7 +3,7 @@ from xian.methods.check_tx import report_check_tx_rejections
 from xian.utils.block import stage_latest_block, try_write_latest_block
 
 
-async def commit(self) -> ResponseCommit:
+async def commit(self, *, consensus_block_id: str | None = None) -> ResponseCommit:
     self._restore_pending_commit_driver_state()
 
     latest_block = stage_latest_block(
@@ -11,6 +11,7 @@ async def commit(self) -> ResponseCommit:
         block_hash=self.merkle_root_hash,
         height=self.current_block_meta["height"],
         nanos=self.current_block_meta["nanos"],
+        consensus_block_id=consensus_block_id,
     )
 
     # One atomic LMDB write; on failure the finalized block writes stay pending,

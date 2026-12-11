@@ -1,11 +1,15 @@
 # Architecture
 
-`xian-abci` is the deterministic node runtime that sits between CometBFT and
-the contract engine.
+`xian-abci` contains the Rust Malachite node and the deterministic application
+runtime that invokes the contract engine.
 
 Main areas:
 
+- `malachite-node/`: Malachite consensus host, transaction queue, block journal,
+  and client RPC
 - `src/xian/xian_abci.py`: runtime assembly, startup wiring, and ABCI dispatch
+- `src/xian/malachite_application.py`: Malachite genesis, proposal boundary,
+  and application restart validation
 - `src/xian/methods/`: ABCI request handlers and query surfaces
 - `src/xian/processor.py`, `execution_engine.py`, and `execution_policy.py`:
   transaction execution flow; every transaction runs in Rust. Blocks run
@@ -37,6 +41,31 @@ Dependency direction:
 - consumes `xian-runtime-types` for shared deterministic values
 - consumes `xian-configs` for canonical contract bundles and network assets
 - is consumed by `xian-cli` and `xian-stack`
+
+## Consensus and execution boundary
+
+The Rust node and application negotiate a versioned protobuf protocol over a
+private Unix socket. The node owns consensus and the transaction queue. One
+consensus session drives admission, proposal validation and block execution.
+Public application reads use independent, bounded read sessions and the RPC
+checks their height against the Rust publication head. Read sessions can
+close independently of the consensus session.
+
+Genesis state and its height-zero application root are written in one LMDB
+transaction. For later blocks, `FinalizeBlock` confirms the agreed parent
+height and root, stages writes and returns receipts, the new application root
+and validator updates. The node journals the decided block and execution
+response before requesting `CommitBlock`. The application checks that the
+requested block ID, height and root match the staged state, then records them
+atomically with that state. It accepts repeat commits of the same checkpoint.
+The node uses `Info` on startup to reconcile any pending journal entry.
+
+Validator updates from block `h` take effect at height `h + 2`. Each block
+after the first carries a verified certificate for the previous block. A
+quorum certificate can omit votes from healthy validators, so the application
+disables automatic downtime penalties in Malachite mode. Malachite supports
+fresh Ed25519 genesis. Equivocation evidence, the ML-DSA-65 validator suite,
+and migration from a CometBFT chain require separate support.
 
 ## Account authorization
 

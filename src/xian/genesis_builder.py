@@ -505,6 +505,23 @@ def build_validator_genesis_entry_from_public_key(
     }
 
 
+def _local_validator_entry(validator: dict[str, Any]) -> dict[str, Any]:
+    name = validator.get("name", "")
+    power = validator.get("power", 10)
+    if "validator_public_key_hex" in validator:
+        if "priv_validator_key" in validator:
+            raise ValueError("provide just one validator key source")
+        return build_validator_genesis_entry_from_public_key(
+            public_key_hex=validator["validator_public_key_hex"],
+            key_type=validator.get("validator_key_type", "ed25519"),
+            power=power,
+            name=name,
+        )
+    return build_validator_genesis_entry(
+        priv_validator_key=validator["priv_validator_key"], power=power, name=name
+    )
+
+
 def derive_genesis_validators_from_bundle(
     *,
     network: str,
@@ -663,18 +680,22 @@ def build_local_network_genesis(
         validator_overrides["genesis_reward_keys"] = genesis_reward_keys
     if validator_constructor_overrides:
         validator_overrides.update(validator_constructor_overrides)
-    public_keys = [v["priv_validator_key"]["pub_key"] for v in validators]
-    suites = {ValidatorSuite.from_json_key(key) for key in public_keys}
-    if len(suites) != 1:
-        raise ValueError("genesis must allow exactly one validator key type")
-    suite = suites.pop()
-    if account_policy is not None and RegistryPolicy.parse(account_policy).version == 2:
-        if suite is not ValidatorSuite.ML_DSA_65:
-            raise ValueError("strict genesis requires ML-DSA-65 validators")
+    strict_accounts = (
+        account_policy is not None and RegistryPolicy.parse(account_policy).version == 2
+    )
+    if strict_accounts:
         require_custody(
             [founder_wallet.public_key, *genesis_nodes, *genesis_reward_keys.values()],
             account_records or {},
         )
+    validator_entries = [_local_validator_entry(validator) for validator in validators]
+    public_keys = [entry["pub_key"] for entry in validator_entries]
+    suites = {ValidatorSuite.from_json_key(key) for key in public_keys}
+    if len(suites) != 1:
+        raise ValueError("genesis must allow exactly one validator key type")
+    suite = suites.pop()
+    if strict_accounts and suite is not ValidatorSuite.ML_DSA_65:
+        raise ValueError("strict genesis requires ML-DSA-65 validators")
     if suite is ValidatorSuite.ML_DSA_65:
         validator_overrides.update(
             genesis_consensus_keys={
@@ -698,14 +719,6 @@ def build_local_network_genesis(
         account_records=account_records,
         genesis_time=resolved_genesis_time,
     )
-    validator_entries = [
-        build_validator_genesis_entry(
-            priv_validator_key=validator["priv_validator_key"],
-            power=validator.get("power", 10),
-            name=validator.get("name", ""),
-        )
-        for validator in validators
-    ]
     return build_cometbft_genesis(
         chain_id=chain_id,
         abci_genesis=abci_genesis,

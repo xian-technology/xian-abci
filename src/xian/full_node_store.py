@@ -40,6 +40,7 @@ from xian.evidence_policy import (
 )
 from xian.execution_policy import EXECUTION_POLICY_KEY, validate_execution_policy
 from xian.full_node_store_limits import FullNodeStoreLimits  # noqa: F401 - public policy API
+from xian.malachite_application import committed_block_id
 from xian.matrict import validate_stored_checkpoint
 from xian.node_setup import genesis_sha256, load_genesis
 from xian.snapshot_attestation import (
@@ -51,6 +52,7 @@ from xian.snapshot_attestation import (
 from xian.snapshot_restore_status import validate_snapshot_restore_complete
 from xian.state_root import HASHED_NODE_KEYS, HASHED_NODE_PREFIXES
 from xian.toml_utils import load as load_toml
+from xian.utils.block import get_committed_latest_block
 
 NativeStoreInspector = Callable[[Path, str, Path], dict]
 MANIFEST_FIELDS = frozenset(
@@ -278,6 +280,31 @@ def _application_checkpoint(home: Path, genesis: dict) -> dict:
         if root.root_hash.hex() != point["app_hash"]:
             raise ValueError("full-node-store checkpoint application root mismatch")
     return point
+
+
+def inspect_malachite_lmdb(lmdb: Path) -> dict:
+    """Recompute a native checkpoint from the copied LMDB without writing to it."""
+    if not (lmdb / "data.mdb").is_file():
+        raise ValueError("snapshot is missing its Xian LMDB")
+    with standalone_environment(lmdb, readonly=True, lock=False) as environment:
+        state = _ReadonlyState(environment)
+        validate_execution_policy(state.value_from_disk(EXECUTION_POLICY_KEY))
+        validate_committed_evidence_policy(state)
+        checkpoint = get_committed_latest_block(state)
+        block_id = committed_block_id(state)
+        if checkpoint["height"] <= 0 or not block_id:
+            raise ValueError("snapshot requires a committed Malachite block")
+        root = StateRootTree.from_storage(
+            environment, list(HASHED_NODE_KEYS), list(HASHED_NODE_PREFIXES)
+        ).root_hash
+        if root != bytes.fromhex(checkpoint["hash"]):
+            raise ValueError("snapshot application root mismatch")
+        return {
+            "height": checkpoint["height"],
+            "app_hash": root.hex(),
+            "block_id": block_id.hex(),
+            "time_nanos": checkpoint["nanos"],
+        }
 
 
 def _reference_config(home: Path) -> tuple[dict, dict, Path]:

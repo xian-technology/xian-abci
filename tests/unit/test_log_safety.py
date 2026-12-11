@@ -383,7 +383,7 @@ def test_abci_startup_error_uses_safe_context_even_without_patcher(tmp_path, mon
     logger.configure(patcher=None)
     logger.add(stream, format="{message} {extra}", diagnose=False, backtrace=False)
     try:
-        ABCIServer(SimpleNamespace()).run()
+        assert ABCIServer(SimpleNamespace()).run() == 1
     finally:
         logger.remove()
     text = stream.getvalue()

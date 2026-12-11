@@ -110,6 +110,7 @@ def stage_latest_block(
     block_hash: bytes,
     height: int,
     nanos: int,
+    consensus_block_id: str | None = None,
 ) -> dict:
     """Stage block metadata in the same durable transaction as block state."""
     latest_block = _normalize_latest_block(
@@ -119,7 +120,10 @@ def stage_latest_block(
             "nanos": nanos,
         }
     )
-    raw_driver.apply_writes({c.LATEST_BLOCK_KEY: latest_block})
+    stored_marker = latest_block.copy()
+    if consensus_block_id is not None:
+        stored_marker["consensus_block_id"] = consensus_block_id
+    raw_driver.apply_writes({c.LATEST_BLOCK_KEY: stored_marker})
     return latest_block
 
 
@@ -195,21 +199,24 @@ def get_nanotime_from_block_time(timeobj) -> int:
     return (seconds * 1_000_000_000) + nanos
 
 
-def apply_state_changes_from_block(client, block):
+def stage_genesis_state(driver, block):
     state_changes = block.get("genesis", [])
     rewards = block.get("rewards", [])
 
     for change in state_changes:
-        client.raw_driver.set(change["key"], decode_wire_numbers(change["value"]))
+        driver.set(change["key"], decode_wire_numbers(change["value"]))
 
     # The keys the genesis hash covers (an export's form), not re-derived
     # from the sender: a second delimiter would store other keys.
     for key, value in exported_nonce_items(block):
-        client.raw_driver.set(key, value)
+        driver.set(key, value)
 
     for change in rewards:
-        client.raw_driver.set(change["key"], decode_wire_numbers(change["value"]))
+        driver.set(change["key"], decode_wire_numbers(change["value"]))
 
+
+def apply_state_changes_from_block(client, block):
+    stage_genesis_state(client.raw_driver, block)
     client.raw_driver.commit()
 
 

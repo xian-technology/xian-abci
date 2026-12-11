@@ -9,7 +9,7 @@ from xian.services.bds.reindex import run_bds_reindex
 
 def build_parser() -> ArgumentParser:
     parser = ArgumentParser(
-        description="Backfill or catch up the local BDS index from CometBFT RPC"
+        description="Backfill or catch up the local BDS index from the node RPC"
     )
     sources = parser.add_mutually_exclusive_group()
     sources.add_argument(

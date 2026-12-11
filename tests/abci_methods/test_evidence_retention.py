@@ -301,6 +301,16 @@ def _evidence_query(app, *, height=0, path="/evidence_policy"):
     return next(read_messages(BytesIO(raw), Response)).query
 
 
+def test_evidence_query_accepts_the_native_committed_marker(app):
+    import json
+
+    first = _paid_policy_block(app, [])
+    asyncio.run(commit(app, consensus_block_id="be" * 32))
+    result = _evidence_query(app)
+    assert result.code == 0, result.log
+    assert json.loads(result.value)["app_hash"] == first.app_hash.hex()
+
+
 def test_evidence_query_binds_full_triple_to_the_actual_commit_point(app):
     import json
 

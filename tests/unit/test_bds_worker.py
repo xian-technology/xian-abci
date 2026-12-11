@@ -47,6 +47,40 @@ class _RecordingBDS(BDS):
 
 
 class BdsWorkerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_native_follower_waits_for_published_block_after_the_application_commits(self):
+        bds = BDS(
+            BdsConfig(
+                rpc_url="http://localhost:26657", catchup_enabled=False, catchup_poll_seconds=0.01
+            )
+        )
+        bds.initialize_storage = AsyncMock()
+        bds.db.fetchrow = AsyncMock(return_value=_indexed_span(4))
+        queried, indexed = asyncio.Event(), asyncio.Event()
+        published = 4
+
+        async def latest_height():
+            queried.set()
+            return published
+
+        async def index_block(height):
+            self.assertEqual(height, 5)
+            indexed.set()
+
+        bds.start(
+            {"chain_id": "local"}, MagicMock(), asyncio.Event(), lambda: {"height": 5}, native=True
+        )
+        try:
+            bds._block_source.latest_height = latest_height
+            bds._reindexer.index_block = index_block
+            await asyncio.wait_for(queried.wait(), 1)
+            self.assertFalse(indexed.is_set())
+            self.assertEqual(bds._indexed_height, 4)
+            published = 5
+            await asyncio.wait_for(indexed.wait(), 1)
+            self.assertEqual(bds._indexed_height, 5)
+        finally:
+            await bds.close()
+
     async def test_monitoring_reads_only_the_tip_and_reports_pruned_history(self):
         with TemporaryDirectory() as spool_dir:
             bds = _RecordingBDS(spool_dir, indexed_height=9)

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Protocol
@@ -133,6 +134,13 @@ class CometBftRpcClient:
     async def block_results(self, height: int) -> dict[str, Any]:
         return await self._get("block_results", {"height": str(height)})
 
+    async def committed_block(self, height: int) -> tuple[dict[str, Any], dict[str, Any]]:
+        page = await self._get("committed_blocks", {"after_height": str(height - 1)})
+        if not page["blocks"]:
+            raise ValueError(f"Committed block {height} is unavailable")
+        (entry,) = page["blocks"]
+        return {"block_id": entry["block_id"], "block": entry["block"]}, entry["block_results"]
+
     async def close(self) -> None:
         if self._session is not None:
             await self._session.close()
@@ -165,7 +173,7 @@ def _check_start_height(start_height: int | None, expected: int) -> None:
 
 
 def finalized_app_hash(block_results: dict[str, Any]) -> str:
-    """CometBFT encodes ResponseFinalizeBlock.app_hash as base64 in block_results."""
+    """The RPC encodes the post-execution application hash as base64."""
     digest = base64.b64decode(block_results["app_hash"], validate=True)
     if len(digest) != 32:
         raise ValueError("invalid finalized app hash")
@@ -228,6 +236,7 @@ class BdsReindexer:
         state_patch_manager: StatePatchManager,
         trusted_block_source: RpcBlockSource | None = None,
         chain_id: str | None = None,
+        read_committed_block: Callable[[int], Awaitable[tuple[dict, dict]]] | None = None,
         archive_checkpoint_height: int | None = None,
         profiler=None,
     ):
@@ -236,6 +245,7 @@ class BdsReindexer:
         self.block_source = block_source
         self.state_patch_manager = state_patch_manager
         self.trusted_block_source = trusted_block_source
+        self._read_committed_block = read_committed_block or self._read_block_and_results
         self.archive_checkpoint_height = archive_checkpoint_height
         self._policy_validated = False
         self.profiler = profiler or NoopPerfTracker()
@@ -312,11 +322,7 @@ class BdsReindexer:
     async def build_payload(self, height: int) -> BdsBlockPayload:
         with self.profiler.scope("bds_rpc_fetch"):
             await self._validate_source_policy()
-            async with asyncio.TaskGroup() as reads:
-                block_read = reads.create_task(self.block_source.block(height))
-                results_read = reads.create_task(self.block_source.block_results(height))
-            block_response = block_read.result()
-            block_results = results_read.result()
+            block_response, block_results = await self._read_committed_block(height)
             await self._verify_block_against_trusted_source(
                 height=height,
                 block_response=block_response,
@@ -369,6 +375,12 @@ class BdsReindexer:
             state_patches=applied_patches,
             state_patch_hash=patch_hash,
         )
+
+    async def _read_block_and_results(self, height: int) -> tuple[dict, dict]:
+        async with asyncio.TaskGroup() as reads:
+            block = reads.create_task(self.block_source.block(height))
+            results = reads.create_task(self.block_source.block_results(height))
+        return block.result(), results.result()
 
     async def _verify_block_against_trusted_source(
         self,

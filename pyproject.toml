@@ -78,6 +78,7 @@ line-length = 100
 target-version = "py313"
 exclude = [
     "build_proto.py",
+    "src/abci/malachite/v1/application_pb2.py",
     "src/tendermint",
     "src/gogoproto",
     "src/xian/tools",

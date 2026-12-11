@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
 from google.protobuf.json_format import MessageToDict
 from nacl.signing import SigningKey
 from xian_accounts import hybrid
@@ -33,6 +34,7 @@ from xian.dashboard.app import (
     handle_address,
     handle_addresses,
     handle_block,
+    handle_block_results,
     handle_contract,
     handle_index,
     handle_recent_events,
@@ -579,6 +581,112 @@ class DashboardTests(unittest.TestCase):
 
 
 class DashboardRouteTests(unittest.IsolatedAsyncioTestCase):
+    async def test_native_peers_do_not_imply_comet_localnet_rpc_ports(self) -> None:
+        status = {"node_info": {"version": "xian-malachite/0.1.0", "moniker": "node-0"}}
+        net_info = {"peers": [{"node_info": {"moniker": "node-1"}}]}
+        with patch("xian.dashboard.app._raw_rpc", side_effect=[status, net_info]):
+            allowed = await _allowed_rpc_urls(object(), "http://127.0.0.1:37000")
+
+        self.assertEqual(allowed, {"http://127.0.0.1:37000"})
+
+    async def test_block_results_offer_a_hex_execution_root(self) -> None:
+        request = SimpleNamespace(app={"session": object()}, match_info={"height": "12"})
+        root = bytes(range(32))
+        result = {"height": "12", "app_hash": base64.b64encode(root).decode()}
+        with (
+            patch("xian.dashboard.app._request_rpc_url", return_value="http://node:26657"),
+            patch("xian.dashboard.app._raw_rpc", return_value=result),
+        ):
+            response = await handle_block_results(request)
+
+        decoded = json.loads(response.text)
+        self.assertEqual(decoded["app_hash"], result["app_hash"])
+        self.assertEqual(decoded["app_hash_hex"], root.hex().upper())
+
+    async def test_block_results_omit_execution_root_when_it_cannot_be_decoded(self) -> None:
+        request = SimpleNamespace(app={"session": object()}, match_info={"height": "12"})
+        for app_hash in (None, "invalid+", base64.b64encode(bytes(31)).decode()):
+            with (
+                self.subTest(app_hash=app_hash),
+                patch("xian.dashboard.app._request_rpc_url", return_value="http://node:26657"),
+                patch(
+                    "xian.dashboard.app._raw_rpc",
+                    return_value={"height": "12", "app_hash": app_hash},
+                ),
+            ):
+                response = await handle_block_results(request)
+                self.assertNotIn("app_hash_hex", json.loads(response.text))
+
+    async def test_browser_joining_live_feed_receives_current_upstream_status(self) -> None:
+        allow_handshake = asyncio.Event()
+        sockets = []
+
+        async def upstream_socket(request):
+            await allow_handshake.wait()
+            socket = web.WebSocketResponse()
+            await socket.prepare(request)
+            sockets.append(socket)
+            async for message in socket:
+                await socket.send_json({"id": message.json()["id"], "result": {}})
+            return socket
+
+        upstream = web.Application()
+        upstream.router.add_get("/websocket", upstream_socket)
+        async with TestServer(upstream) as node:
+            dashboard = create_app(str(node.make_url("/")))
+            async with TestClient(TestServer(dashboard)) as client:
+                async with client.ws_connect("/ws") as first:
+                    allow_handshake.set()
+                    for _ in range(2):
+                        if (await first.receive_json(timeout=1))["status"] == "online":
+                            break
+                    else:
+                        self.fail("dashboard did not report the active node feed")
+
+                async with client.ws_connect("/ws") as joined:
+                    self.assertEqual(
+                        await joined.receive_json(timeout=1),
+                        {
+                            "type": "node_status",
+                            "status": "online",
+                        },
+                    )
+                    await sockets[0].close()
+                    self.assertEqual(
+                        await joined.receive_json(timeout=1),
+                        {
+                            "type": "node_status",
+                            "status": "offline",
+                        },
+                    )
+
+    async def test_browser_reports_live_only_after_both_subscriptions_are_accepted(self) -> None:
+        accept_one = asyncio.Event()
+        rejected = asyncio.Event()
+
+        async def upstream_socket(request):
+            await accept_one.wait()
+            socket = web.WebSocketResponse()
+            await socket.prepare(request)
+            first = (await socket.receive_json())["id"]
+            second = (await socket.receive_json())["id"]
+            await socket.send_json({"id": first, "result": {}})
+            await socket.send_json({"id": second, "error": {"message": "capacity"}})
+            await socket.receive(timeout=1)
+            rejected.set()
+            return socket
+
+        upstream = web.Application()
+        upstream.router.add_get("/websocket", upstream_socket)
+        async with TestServer(upstream) as node:
+            dashboard = create_app(str(node.make_url("/")))
+            async with TestClient(TestServer(dashboard)) as client:
+                async with client.ws_connect("/ws") as browser:
+                    self.assertEqual((await browser.receive_json(timeout=1))["status"], "offline")
+                    accept_one.set()
+                    await asyncio.wait_for(rejected.wait(), timeout=1)
+                    self.assertEqual((await browser.receive_json(timeout=1))["status"], "offline")
+
     async def test_dashboard_state_v2_uses_exact_receipt_keys_and_values(self) -> None:
         key = "con_token.rows:[]?*"
         other_key = "con_token.rows:other_key"

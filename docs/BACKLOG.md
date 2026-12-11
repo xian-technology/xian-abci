@@ -1,6 +1,6 @@
 # Backlog
 
-This file tracks follow-up work that still looks relevant on current `main`.
+This file tracks follow-up work for `xian-malachite`.
 
 ## BDS Follow-Ups
 
@@ -25,6 +25,13 @@ covers the archival-RPC reindex and snapshot restore procedures.
 - parallel block execution (Block-STM-style, in Rust): deferred design in
   `xian-meta/docs/XIAN_VM_PARALLEL_EXECUTION_PLAN.md` (step C)
 - monitoring and operator ergonomics
+
+## Malachite Follow-Ups
+
+- Revisit the Malachite version pin when an upstream release removes
+  `humantime` from its configuration dependency chain. Verify that existing
+  duration settings such as `1s` and `500ms` still parse and that the Rust
+  dependency audit clears the warning. [RustSec advisory](https://rustsec.org/advisories/RUSTSEC-2026-0542.html)
 
 ## Transaction Throughput
 

@@ -1,22 +1,28 @@
 """Tests for the ABCI socket server and protocol dispatch."""
 
 import asyncio
+import errno
 import unittest
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from abci.malachite.v1 import application_pb2 as native
+from abci.malachite_server import MalachiteApplicationServer
 from abci.server import ABCIServer, ProtocolHandler, _stop
 from abci.utils import encode_varint, read_message, read_messages, write_message
 from tendermint.abci.types_pb2 import (
     Request,
+    RequestInfo,
+    RequestQuery,
     Response,
     ResponseApplySnapshotChunk,
     ResponseEcho,
     ResponseListSnapshots,
     ResponseLoadSnapshotChunk,
     ResponseOfferSnapshot,
+    ResponseQuery,
 )
 
 
@@ -24,6 +30,73 @@ def _parse_single_response(payload: bytes) -> Response:
     messages = list(read_messages(BytesIO(payload), Response))
     assert len(messages) == 1
     return messages[0]
+
+
+class MalachiteServerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_deferred_read_does_not_hold_the_consensus_session(self):
+        query_started = asyncio.Event()
+        release_query = asyncio.Event()
+
+        async def hold_query(_request):
+            query_started.set()
+            await release_query.wait()
+            return ResponseQuery(height=1, value=b"committed")
+
+        async def call(reader, writer, request):
+            writer.write(write_message(request))
+            await writer.drain()
+            return await asyncio.wait_for(read_message(reader, native.Response), timeout=1)
+
+        async def open_role(socket, role):
+            reader, writer = await asyncio.open_unix_connection(socket)
+            hello = native.Open(version=1, role=role)
+            response = await call(reader, writer, native.Request(open=hello))
+            self.assertEqual(response.open, hello)
+            return reader, writer
+
+        app = AsyncMock()
+        app.query.side_effect = hold_query
+        app.malachite_info.return_value = native.ApplicationInfo(committed_block_id=b"a" * 32)
+        with TemporaryDirectory(prefix="xian-read-", dir="/tmp") as tmp:
+            socket = Path(tmp) / "abci.sock"
+            server = MalachiteApplicationServer(app, socket)
+            with patch("abci.malachite_server._stop", new_callable=AsyncMock) as stop:
+                async with await asyncio.start_unix_server(server._handler, path=socket):
+                    obsolete_reader, obsolete_writer = await asyncio.open_unix_connection(socket)
+                    obsolete = native.Open(version=2, role=native.ROLE_CONSENSUS)
+                    rejected = await call(
+                        obsolete_reader, obsolete_writer, native.Request(open=obsolete)
+                    )
+                    self.assertIn("v1", rejected.error)
+                    obsolete_writer.close()
+                    await obsolete_writer.wait_closed()
+                    reader, writer = await open_role(socket, native.ROLE_CONSENSUS)
+                    repeat_reader, repeat_writer = await asyncio.open_unix_connection(socket)
+                    repeat_open = native.Open(version=1, role=native.ROLE_CONSENSUS)
+                    reply = await call(
+                        repeat_reader, repeat_writer, native.Request(open=repeat_open)
+                    )
+                    self.assertIn("unavailable", reply.error)
+                    repeat_writer.close()
+                    await repeat_writer.wait_closed()
+                    read_reader, read_writer = await open_role(socket, native.ROLE_READ)
+                    read_call = asyncio.create_task(
+                        call(read_reader, read_writer, native.Request(query=RequestQuery()))
+                    )
+                    try:
+                        await asyncio.wait_for(query_started.wait(), timeout=1)
+                        response = await call(reader, writer, native.Request(info=RequestInfo()))
+                        self.assertEqual(response.info.committed_block_id, b"a" * 32)
+                        self.assertFalse(read_call.done())
+                        release_query.set()
+                        self.assertEqual((await read_call).query.value, b"committed")
+                        self.assertEqual(await asyncio.wait_for(read_reader.read(), timeout=1), b"")
+                        stop.assert_not_awaited()
+                    finally:
+                        release_query.set()
+                        for connection in (read_writer, writer):
+                            connection.close()
+                            await connection.wait_closed()
 
 
 class ProtocolHandlerTests(unittest.IsolatedAsyncioTestCase):
@@ -182,6 +255,17 @@ class AbciServerHandlerTests(unittest.IsolatedAsyncioTestCase):
                 finally:
                     server.close()
                     await server.wait_closed()
+
+    async def test_bind_preserves_an_existing_regular_file(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "abci.sock"
+            path.write_text("existing data", encoding="utf-8")
+            server = ABCIServer(AsyncMock(), socket_path=path)
+
+            with self.assertRaises(OSError) as error:
+                await asyncio.wait_for(server._start(), timeout=0.1)
+            self.assertEqual(error.exception.errno, errno.EADDRINUSE)
+            self.assertEqual(path.read_text(encoding="utf-8"), "existing data")
 
     async def test_host_failure_closes_connection_and_stops_all_abci_work(self):
         app = AsyncMock()
