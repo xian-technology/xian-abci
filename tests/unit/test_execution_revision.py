@@ -24,7 +24,7 @@ def test_policy_requires_exact_current_identifiers():
         "gas_schedule": "xvm-gas-8",
         "bytecode_version": "xvm-2",
         "set_codec": "xian-set-1",
-        "compiler_admission_revision": "xian-admission-8",
+        "compiler_admission_revision": "xian-admission-9",
         "tx_admission_revision": "xian-fastpath-admission-4",
     }
     assert policy.current_execution_policy() == expected
@@ -279,9 +279,9 @@ def test_startup_fences_compiler_and_transaction_admission_revisions():
             compiler_version=lambda: {"admission_revisions": {"xian_vm_v2": revision}}
         )
 
-    current_compiler = compiler("xian-admission-8")
+    current_compiler = compiler("xian-admission-9")
     current_runtime = {
-        "compiler_admission_revision": "xian-admission-8",
+        "compiler_admission_revision": "xian-admission-9",
         "tx_admission_revision": "xian-fastpath-admission-4",
     }
     execution_engine.validate_admission_runtimes(current_runtime, compiler=current_compiler)
@@ -293,6 +293,7 @@ def test_startup_fences_compiler_and_transaction_admission_revisions():
         "xian-admission-5",
         "xian-admission-6",
         "xian-admission-7",
+        "xian-admission-8",
     ):
         with pytest.raises(ValueError, match="compiler admission"):
             execution_engine.validate_admission_runtimes(
@@ -303,7 +304,7 @@ def test_startup_fences_compiler_and_transaction_admission_revisions():
             execution_engine.validate_admission_runtimes(
                 current_runtime | {"tx_admission_revision": revision}, compiler=current_compiler
             )
-    for revision in ("xian-admission-3", "xian-admission-7", None):
+    for revision in ("xian-admission-3", "xian-admission-8", None):
         with pytest.raises(ValueError, match="VM compiler admission"):
             execution_engine.validate_admission_runtimes(
                 current_runtime | {"compiler_admission_revision": revision},
@@ -316,4 +317,4 @@ def test_installed_native_runtimes_match_the_node_policy():
 
     runtime = build_vm_runtime()
     assert runtime.runtime_info["execution_revision"] == "xvm-execution-17"
-    assert runtime.runtime_info["compiler_admission_revision"] == "xian-admission-8"
+    assert runtime.runtime_info["compiler_admission_revision"] == "xian-admission-9"

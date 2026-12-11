@@ -786,6 +786,29 @@ class TestProposalValidation(unittest.IsolatedAsyncioTestCase):
         await self.app.commit()
         self.assertIsNone(self.app.client.raw_driver.get("con_diagnostic.__source__"))
 
+    async def test_failed_deployment_receipt_marks_eof_with_a_point(self):
+        timestamp, _ = await self._fund_deployment_signer()
+        timestamp.seconds += 1
+        tx = make_signed_tx_bytes(
+            nonce=0,
+            contract="submission",
+            function="submit_contract",
+            chi_supplied=200_000,
+            kwargs={"name": "con_incomplete", "code": "x = ("},
+        )
+
+        response = await self.app.finalize_block(
+            RequestFinalizeBlock(txs=[tx], height=1, time=timestamp)
+        )
+        [result] = response.tx_results
+        self.assertEqual(result.code, 1)
+        self.assertIn(
+            '"range":{"start_line":1,"start_column":5,"end_line":1,"end_column":5}',
+            json.loads(result.data)["result"],
+        )
+        await self.app.commit()
+        self.assertIsNone(self.app.client.raw_driver.get("con_incomplete.__source__"))
+
     async def test_paid_rejected_deployments_have_deterministic_error_receipts(self):
         timestamp, sender = await self._fund_deployment_signer()
         driver = self.app.client.raw_driver

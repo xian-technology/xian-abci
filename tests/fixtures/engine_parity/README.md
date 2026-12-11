@@ -46,6 +46,11 @@ adds.
 
 ## Approved changes since the corpora were frozen
 
+`xian-admission-9` reports end-of-file parse errors as a point at the end of
+the authored source. The failed-deployment receipt test checks that point.
+The revision changes nine application roots and their copies in
+`system_blocks.json`. All other frozen bytes match.
+
 `xian-admission-8` commits compiler diagnostics in the authored source's
 coordinates. The failed-deployment ABCI test checks the range in the receipt
 and verifies that the failed contract is absent from state. Comparing the
