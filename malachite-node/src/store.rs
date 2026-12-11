@@ -662,6 +662,40 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_rejects_missing_historical_validator_rosters() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = Store::open(directory.path()).unwrap();
+        let mut state = genesis();
+        store.init(&state).unwrap();
+        for height in 1..=4 {
+            let mut decision = sample_decision();
+            decision.height = height;
+            decision.time_nanos = 10 + height * 10;
+            decision.hash = [height as u8; 32];
+            decision.previous_hash = state.hash;
+            store.stage(&decision, &[]).unwrap();
+            state = store.complete(&state, &decision, &[], &[]).unwrap();
+        }
+        store.prune_before(3, &state, 1, 19).unwrap();
+        store.validate_snapshot().unwrap();
+
+        let write = store.0.begin_write().unwrap();
+        write
+            .open_table(retention::EVIDENCE_HISTORY)
+            .unwrap()
+            .insert(1, (20, &[0; 32]))
+            .unwrap();
+        write.commit().unwrap();
+
+        let error = store.validate_snapshot().unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("missing historical validator roster")
+        );
+    }
+
+    #[test]
     fn pending_record_survives_reopen_without_exposing_a_block() {
         let path = tempfile::tempdir().unwrap();
         let decision = sample_decision();

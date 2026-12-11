@@ -96,6 +96,15 @@ fn validate_history(read: &ReadTransaction, key: &str, floor: u64) -> Result<()>
                 && !rosters.is_empty()?,
             "pruned snapshot is missing compact evidence history"
         );
+        for entry in evidence.iter()? {
+            let (height, context) = entry?;
+            let (_, roster) = context.value();
+            ensure!(
+                rosters.get(roster)?.is_some(),
+                "pruned snapshot is missing historical validator roster at height {}",
+                height.value()
+            );
+        }
     }
     Ok(())
 }

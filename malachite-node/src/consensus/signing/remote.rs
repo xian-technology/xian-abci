@@ -279,6 +279,8 @@ impl Server {
             let mut session = std::pin::pin!(self.session(stream));
             loop {
                 tokio::select! {
+                    // Release an ended owner before considering a queued connection.
+                    biased;
                     result = &mut session => {
                         if let Err(error) = result {
                             tracing::debug!(%error, "validator signer session closed");
@@ -469,6 +471,42 @@ mod tests {
 
     fn vote(author: Address, id: u8) -> Vote {
         vote_at(1, author, id)
+    }
+
+    #[tokio::test]
+    async fn clean_signer_handoff_accepts_the_next_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join(SOCKET);
+        let journal = dir.path().join(JOURNAL);
+        let domain = [1; 32];
+        let peer = b"approved-peer".to_vec();
+        let key = PrivateKey::from_seed(SignatureSuite::Ed25519, [7; 32]);
+        let public = key.public_key();
+        let address = Address::from_public_key(&public);
+        drop(SigningFence::open(&journal, domain, address, &peer, false).unwrap());
+        let server = Server::open(&journal, domain, peer.clone(), key).unwrap();
+        let listener = bind(&socket).await.unwrap();
+        let running = tokio::spawn(async move { server.run(listener).await });
+        let connect = || {
+            Client::connect(
+                &socket,
+                domain,
+                address,
+                peer.clone(),
+                0,
+                SignerStart::First,
+            )
+        };
+
+        let mut active = connect().await.unwrap();
+        for _ in 0..20 {
+            drop(active);
+            active = connect()
+                .await
+                .expect("closed owner must yield its session");
+        }
+        running.abort();
+        let _ = running.await;
     }
 
     #[tokio::test(flavor = "multi_thread")]

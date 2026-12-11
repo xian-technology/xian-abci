@@ -87,7 +87,7 @@ validator key and enroll a fresh key through governance.
 A validator can use `remote_signer` in its node configuration with a private
 Unix socket and the approved public consensus key in hex. The signing host
 keeps the only authoritative validator key and journal. It accepts one node
-session at a time. The operator [recovery runbook](https://github.com/xian-technology/xian-docs-web/blob/xian-malachite/node/recovery-plans.md#malachite-validator-signing-and-recovery)
+session at a time. The operator [recovery runbook](https://docs.xian.technology/node/recovery-plans#malachite-validator-signing-and-recovery)
 covers enrollment, authenticated forwarding, host handoff and certified
 recovery after losing the node store.
 
@@ -119,7 +119,8 @@ the stopped stores and a signed successor obtained with `snapshot-witness`.
 commitments. It recomputes the LMDB root, verifies both the head and successor
 certificates, and installs the public stores into a fresh verifier-only home.
 The successor commits the restored application root. The archive digest also
-authenticates historical validator context and receipts.
+authenticates historical validator context and receipts. Validation checks that
+each compact historical evidence record resolves to a retained validator roster.
 
 Nodes keep full history by default. A stopped replica's `prune-history`
 command verifies its published application checkpoint and rooted evidence
