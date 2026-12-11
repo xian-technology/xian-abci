@@ -5,6 +5,7 @@ import asyncio
 import json
 import shutil
 from collections.abc import Callable, Iterator
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -703,21 +704,16 @@ class BDS:
 
                 block_committed.clear()
                 local_height = committed_block_meta()["height"]
+                indexable_height = local_height
                 if native and self._next_expected_height() <= local_height:
                     # The application commits before the Rust host publishes the
                     # block and receipt atomically. Index only published history.
-                    local_height = min(local_height, await self._block_source.latest_height())
-                await self._catch_up_once(local_height)
+                    indexable_height = min(local_height, await self._block_source.latest_height())
+                await self._catch_up_once(indexable_height)
                 self._indexing_error = None
-                poll = (
-                    self.config.catchup_poll_seconds
-                    if native or self.config.catchup_enabled
-                    else None
+                await self._wait_for_catchup(
+                    block_committed, publication_pending=indexable_height < local_height
                 )
-                try:
-                    await asyncio.wait_for(block_committed.wait(), timeout=poll)
-                except TimeoutError:
-                    pass
             except Exception as exc:
                 self._indexing_error = (
                     str(exc)
@@ -733,6 +729,18 @@ class BDS:
                 if not initialized:
                     await self.db.close_pool()
                 await asyncio.sleep(self.CATCHUP_RETRY_DELAY_SECONDS)
+
+    async def _wait_for_catchup(
+        self, block_committed: asyncio.Event, *, publication_pending: bool
+    ) -> None:
+        # A Rust publication has no corresponding application commit notification.
+        poll = (
+            self.config.catchup_poll_seconds
+            if publication_pending or self.config.catchup_enabled
+            else None
+        )
+        with suppress(TimeoutError):
+            await asyncio.wait_for(block_committed.wait(), timeout=poll)
 
     async def _catch_up_once(self, committed_height: int) -> None:
         for height in range(self._next_expected_height(), committed_height + 1):

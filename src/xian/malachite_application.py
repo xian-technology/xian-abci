@@ -91,8 +91,8 @@ def block_request_error(driver, req) -> str | None:
         req.time.ToJsonString()
     except ValueError:
         return "Malachite block time is outside the protobuf timestamp domain"
-    if req.time.ToNanoseconds() < latest["nanos"]:
-        return "Malachite block time is before the last committed checkpoint"
+    if req.time.ToNanoseconds() <= latest["nanos"]:
+        return "Malachite block time must advance past the committed parent"
     return None
 
 

@@ -5,8 +5,8 @@ It is not a full user-facing API manual.
 
 ## Boundary
 
-- Standard endpoints such as `/broadcast_tx_sync`, `/tx`, and `/status` come
-  from CometBFT RPC, not from repo-local query routing.
+- The native Malachite node serves CometBFT-shaped endpoints such as
+  `/broadcast_tx_sync`, `/tx`, and `/status`.
 - Repo-owned application queries are implemented in
   `src/xian/methods/query.py` and are reached through:
   `/abci_query?path="/..."`
@@ -33,6 +33,8 @@ These paths do not require BDS:
 
 Use `/get` and `/keys` for current raw application state. Use the contract
 queries for deployed contract source, Xian VM IR, and metadata.
+For ordinary `/get` keys, a missing value returns JSON `null`. A stored empty
+string has `info="str"` and an empty base64 `value` string.
 Pass `next_after_hex` back as `after_hex` with the same prefix to continue a
 key scan. This cursor encodes the full UTF-8 storage key as hex, including
 any `/` and `%` characters. The last page returns `null`. Existing callers

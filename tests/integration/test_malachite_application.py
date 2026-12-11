@@ -7,6 +7,7 @@ import pytest
 from abci_node import CHAIN_ID, local_genesis
 from google.protobuf.timestamp_pb2 import Timestamp
 from pqcrypto.sign import ml_dsa_65
+from xian_accounts import Ed25519Account
 
 from abci.malachite.v1 import application_pb2 as native
 from abci.utils import read_message, write_message
@@ -25,7 +26,6 @@ from xian.genesis_builder import build_local_network_genesis, write_genesis_bloc
 from xian.utils.block import stage_latest_block
 from xian.validator_keys import ValidatorSuite
 from xian.xian_abci import Xian
-from xian_accounts import Ed25519Account
 
 
 def make_genesis(home, genesis=None):
@@ -221,7 +221,8 @@ def test_stale_and_future_blocks_cannot_mutate_the_application(tmp_path):
         try:
             req = init_request(genesis)
             initialized = await app.init_chain(req)
-            block = {"height": 2, "time": req.time, "hash": b"\x02" * 32}
+            next_time = Timestamp(seconds=req.time.seconds + 1, nanos=req.time.nanos)
+            block = {"height": 2, "time": next_time, "hash": b"\x02" * 32}
             proposal = await app.process_proposal(RequestProcessProposal(**block))
             assert proposal.status == ResponseProcessProposal.REJECT
             with pytest.raises(ValueError, match="expected Malachite block height 1"):
@@ -236,6 +237,16 @@ def test_stale_and_future_blocks_cannot_mutate_the_application(tmp_path):
             ):
                 proposal = await app.process_proposal(RequestProcessProposal(**bad_block))
                 assert proposal.status == ResponseProcessProposal.REJECT
+            same_time = dict(block, time=req.time)
+            proposal = await app.process_proposal(RequestProcessProposal(**same_time))
+            assert proposal.status == ResponseProcessProposal.REJECT
+            with pytest.raises(ValueError, match="time must advance"):
+                await app.finalize_decided_block(
+                    native.FinalizeBlock(
+                        parent=native.Checkpoint(app_hash=initialized.app_hash),
+                        block=RequestFinalizeBlock(**same_time),
+                    )
+                )
             finalized = await app.finalize_decided_block(
                 native.FinalizeBlock(
                     parent=native.Checkpoint(app_hash=initialized.app_hash),

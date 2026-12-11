@@ -47,6 +47,37 @@ class _RecordingBDS(BDS):
 
 
 class BdsWorkerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_native_follower_disables_idle_polling_without_publication_lag(self):
+        bds = BDS(
+            BdsConfig(
+                rpc_url="http://localhost:26657", catchup_enabled=False, catchup_poll_seconds=0.01
+            )
+        )
+        bds.initialize_storage = AsyncMock()
+        bds.db.fetchrow = AsyncMock(return_value=_indexed_span(4))
+        committed = asyncio.Event()
+        sampled = asyncio.Queue()
+        height = 4
+
+        def committed_block_meta():
+            sampled.put_nowait(height)
+            return {"height": height}
+
+        bds.start({"chain_id": "local"}, MagicMock(), committed, committed_block_meta, native=True)
+        try:
+            bds._block_source.latest_height = AsyncMock(return_value=5)
+            bds._reindexer.index_block = AsyncMock()
+            self.assertEqual(await asyncio.wait_for(sampled.get(), 1), 4)
+            with self.assertRaises(TimeoutError):
+                await asyncio.wait_for(sampled.get(), 0.05)
+
+            height = 5
+            committed.set()
+            self.assertEqual(await asyncio.wait_for(sampled.get(), 1), 5)
+            bds._reindexer.index_block.assert_awaited_once_with(5)
+        finally:
+            await bds.close()
+
     async def test_native_follower_waits_for_published_block_after_the_application_commits(self):
         bds = BDS(
             BdsConfig(

@@ -582,13 +582,15 @@ fn internal(error: impl std::fmt::Display) -> RpcError {
 }
 
 fn query_response(reply: wire::ResponseQuery) -> Value {
+    // The application marks an empty string as `str` even when its bytes are empty.
+    let has_value = !reply.value.is_empty() || reply.info == "str";
     json!({
         "code": reply.code,
         "log": reply.log,
         "info": reply.info,
         "index": reply.index.to_string(),
         "key": STANDARD.encode(reply.key),
-        "value": (!reply.value.is_empty()).then(|| STANDARD.encode(&reply.value)),
+        "value": has_value.then(|| STANDARD.encode(&reply.value)),
         "height": reply.height.to_string(),
         "codespace": reply.codespace,
         "proofOps": reply.proof_ops.map(|proof| json!({"ops": proof.ops.into_iter().map(|op| json!({
@@ -823,10 +825,10 @@ mod tests {
         assert_eq!(absent["value"], Value::Null);
 
         let stored_empty = query_response(wire::ResponseQuery {
-            value: b"\"\"".to_vec(),
+            info: "str".into(),
             ..Default::default()
         });
-        assert_eq!(stored_empty["value"], "IiI=");
+        assert_eq!(stored_empty["value"], "");
     }
 
     #[test]
