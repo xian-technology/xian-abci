@@ -12,22 +12,65 @@ from xian.utils.block import (
 from xian.xian_abci import (
     Xian,
     _require_runtime_feature_support,
-    resolve_abci_socket_path,
+    main,
 )
 
 
-class AbciSocketPathTests(unittest.TestCase):
-    def test_resolve_abci_socket_path_defaults_and_normalizes_unix_proxy(self):
-        self.assertEqual(resolve_abci_socket_path(None), "/tmp/abci.sock")
-        self.assertEqual(
-            resolve_abci_socket_path("unix:///tmp/custom-abci.sock"),
-            "/tmp/custom-abci.sock",
-        )
+@pytest.mark.parametrize(
+    "args",
+    [
+        [],
+        ["--malachite-home", "/tmp/native-home"],
+        ["--socket", "/tmp/native.sock"],
+        ["--malachite-home", "/tmp/native-home", "--socket", ""],
+    ],
+)
+def test_application_entry_point_requires_an_explicit_native_home_and_socket(args, capsys):
+    with (
+        patch("xian.xian_abci.configure_logging"),
+        patch("xian.xian_abci.signal.signal"),
+        patch.object(Xian, "create", side_effect=AssertionError("unexpected startup")) as create,
+        pytest.raises(SystemExit) as error,
+    ):
+        main(args)
 
-    def test_resolve_abci_socket_path_rejects_non_unix_proxy(self):
-        with self.assertRaisesRegex(ValueError, "only supports unix"):
-            resolve_abci_socket_path("tcp://127.0.0.1:26658")
+    assert error.value.code == 2
+    assert "--malachite-home and --socket are required" in capsys.readouterr().err
+    create.assert_not_called()
 
+
+def test_application_entry_point_starts_native_server_on_requested_socket(tmp_path):
+    socket = str(tmp_path / "app.sock")
+    with (
+        patch("xian.xian_abci.configure_logging"),
+        patch("xian.xian_abci.signal.signal"),
+        patch("xian.xian_abci.os.umask"),
+        patch("xian.xian_abci.MalachiteApplicationServer") as server,
+        patch.object(Xian, "create") as create,
+    ):
+        server.return_value.run.return_value = 0
+        result = main(["--malachite-home", str(tmp_path), "--socket", socket])
+
+    assert result == 0
+    assert create.await_args.kwargs["malachite"] is True
+    assert create.await_args.kwargs["constants"].STORAGE_HOME == tmp_path / "xian"
+    server.assert_called_once_with(app=create.return_value, socket_path=socket)
+    server.return_value.run.assert_called_once_with()
+
+
+def test_application_entry_point_can_inspect_a_stopped_store(tmp_path, capsys):
+    with (
+        patch.object(Xian, "create") as create,
+        patch("xian.full_node_store.inspect_malachite_lmdb", return_value={"height": 2}) as inspect,
+    ):
+        assert main(["--inspect-malachite-lmdb", str(tmp_path)]) == 0
+
+    assert capsys.readouterr().out == '{"height": 2}\n'
+    inspect.assert_called_once_with(tmp_path)
+    create.assert_not_called()
+
+
+class RuntimeFeatureGateTests(unittest.TestCase):
     def test_zk_verifier_gate_noops_when_feature_disabled(self):
         _require_runtime_feature_support({"zk": False})
 

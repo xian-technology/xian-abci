@@ -83,12 +83,18 @@ jobs:
       - name: Install system dependencies
         run: sudo apt-get update && sudo apt-get install -y pkg-config build-essential
 
+      - name: Install Rust validation tools
+        run: rustup component add clippy rustfmt
+
       - name: Audit pinned Rust runtime dependencies
         run: |
           cargo install cargo-audit --version 0.23.0 --locked
           for crate in xian-compiler-core xian-vm-core; do
             cargo audit --deny unsound --deny yanked --file "xian-contracting/packages/$crate/Cargo.lock"
           done
+          if [[ -f xian-abci/malachite-node/Cargo.lock ]]; then
+            cargo audit --deny unsound --deny yanked --file xian-abci/malachite-node/Cargo.lock
+          fi
 
       - name: Audit locked Python dependencies
         working-directory: xian-abci

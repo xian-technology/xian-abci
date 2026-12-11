@@ -63,9 +63,10 @@ The node uses `Info` on startup to reconcile any pending journal entry.
 Validator updates from block `h` take effect at height `h + 2`. Each block
 after the first carries a verified certificate for the previous block. A
 quorum certificate can omit votes from healthy validators, so the application
-disables automatic downtime penalties in Malachite mode. Malachite supports
-fresh Ed25519 genesis. Equivocation evidence, the ML-DSA-65 validator suite,
-and migration from a CometBFT chain require separate support.
+disables automatic downtime penalties. Fresh chains select Ed25519 or ML-DSA-65
+validator keys in genesis. The node can propose verified duplicate votes and
+the application applies eligible penalties using the rooted evidence policy.
+Historical CometBFT stores require the consensus runtime pinned by their chain.
 
 ## Account authorization
 

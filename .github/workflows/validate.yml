@@ -164,9 +164,6 @@ jobs:
 
   validate-malachite:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: malachite-node
     steps:
       - name: Check out xian-abci
         uses: actions/checkout@v7
@@ -175,7 +172,4 @@ jobs:
         run: rustup component add clippy rustfmt
 
       - name: Validate the Rust node
-        run: |
-          cargo fmt --check
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo test --locked
+        run: ./scripts/validate-malachite.sh

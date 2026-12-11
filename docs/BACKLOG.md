@@ -1,6 +1,6 @@
 # Backlog
 
-This file tracks follow-up work for `xian-malachite`.
+This file tracks maintenance and open follow-up work for `xian-abci`.
 
 ## BDS Follow-Ups
 

@@ -5,10 +5,10 @@ for fresh local chains. The application owns deterministic chain execution,
 ABCI request handling, state export and offline snapshots, and node services
 such as BDS indexing and metrics.
 
-The published PyPI package is `xian-tech-abci`. Console entrypoints
-(`xian-abci`, `xian-dashboard`, `xian-configure-node`, and the BDS / state
-helpers) are installed by the package and used both directly and from the
-operator-facing `xian-cli`.
+The PyPI package `xian-tech-abci` installs the `xian-abci` application process,
+the dashboard, and backend tools. The Rust `xian-malachite` binary runs
+consensus and serves the Comet-shaped client RPC. The `xian-stack` images
+package both processes from the same revision.
 
 ## Runtime Shape
 
@@ -69,8 +69,7 @@ uv run xian-abci --malachite-home /path/to/node-home --socket /path/to/private/a
 Malachite starts from a fresh genesis. The node can include verified duplicate
 votes in decided blocks and apply the configured evidence penalties. See the
 [Malachite node guide](malachite-node/README.md) for proof collection and clock
-rules. The no-argument `xian-abci` entrypoint serves existing CometBFT
-workflows, including [verified full-node-store backups](docs/SNAPSHOTS_AND_PRUNING.md).
+rules.
 
 ## Principles
 
@@ -129,6 +128,8 @@ runs:
 - `./scripts/validate-repo.sh`, including protobuf regeneration and stale-stub
   checks, lint, formatting, and the full node test suite (with the transaction
   admission parity corpus, `tests/unit/test_admission_parity.py`)
+- `./scripts/validate-malachite.sh`, including Rust formatting, Clippy, and
+  tests for the locked Malachite node crate
 
 Faster local loops:
 

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "xian-tech-abci"
 dynamic = ["version"]
-description = "Python-based ABCI server for CometBFT"
+description = "Xian application runtime for the native Malachite node"
 readme = "README.md"
 license = "MIT AND Apache-2.0 AND BSD-3-Clause"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md", "protos/tendermint/LICENSE", "protos/gogoproto/gogo.proto"]

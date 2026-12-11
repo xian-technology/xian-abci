@@ -1,11 +1,13 @@
 # Snapshots And Pruning
 
-Fresh chains use unmodified upstream CometBFT. A node can replay from genesis
-or restore a verified, coherent full-node-store backup. P2P application state
-sync is unsupported: an application-only checkpoint omits native historical
-headers, commits and validator sets required for still-valid evidence.
+Fresh chains use Malachite. A replica can replay retained certified values or
+install a successor-certified native snapshot. The native `snapshot-export`
+and `snapshot-restore` commands verify and transfer the application checkpoint
+along with the required consensus history. Use `prune-history` on a stopped
+replica to prune eligible block and receipt records while retaining evidence
+context. See the [Malachite node guide](../malachite-node/README.md#certified-snapshots-and-retention).
 
-## Verified Full-Node-Store Restore
+## Historical CometBFT Full-Node-Store Restore
 
 `xian.node_admin.apply_snapshot_archive(...)` is the common bootstrap verifier
 used by operator tools. Stop both ABCI and CometBFT before restoring. The

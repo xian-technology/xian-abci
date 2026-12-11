@@ -1,7 +1,7 @@
 # Repository Guidelines
 
 ## Scope
-- `xian-abci` owns deterministic node behavior, CometBFT-facing ABCI methods, config/genesis primitives, and state handling.
+- `xian-abci` owns the native Malachite node, deterministic application behavior, config/genesis primitives, and state handling.
 - This repo is not the operator UX surface. New node lifecycle commands belong in `xian-cli`.
 - Long term, this repo should be a universal Xian node runtime, not a home for network-specific genesis data.
 
@@ -12,13 +12,14 @@
 - Before push, review whether `xian-docs-web` needs updates and run the local validation path from this file.
 
 ## Project Layout
+- `malachite-node/`: Rust consensus, transaction relay, durable block history, and client RPC.
+- `src/abci/`: private Malachite application transport and protocol types shared with the runtime.
 - `src/xian/methods/`: ABCI request handlers.
 - `src/xian/services/`: background services such as simulator and BDS support.
 - `src/xian/cli/`: backend and developer entrypoints that wrap importable
   helpers without living in script-only `tools/`.
-- `src/xian/node_setup.py`: reusable CometBFT home and config helpers.
-- `src/xian/node_admin.py`: importable helpers for configuring an initialized
-  CometBFT home and applying snapshots.
+- `src/xian/node_setup.py`: reusable home and config helpers.
+- `src/xian/node_admin.py`: home configuration and historical CometBFT restore helpers.
 - `src/xian/genesis_builder.py`: importable genesis-building helpers.
 - `src/xian/state_export.py`: importable state-export helpers.
 - `src/xian/tools/`: state-patch and one-off upgrade data, not the main command
@@ -42,12 +43,13 @@
 
 ## Validation
 - Bootstrap: `UV_CACHE_DIR=/tmp/uv-cache uv sync --group dev`
-- Preferred full validation path: `./scripts/validate-repo.sh`
+- Preferred full validation path: `./scripts/validate-release.sh`
+- Rust node validation: `./scripts/validate-malachite.sh`
 - Lint: `UV_CACHE_DIR=/tmp/uv-cache uv run ruff check .`
 - Format check: `UV_CACHE_DIR=/tmp/uv-cache uv run ruff format --check .`
 - Targeted node-setup tests: `UV_CACHE_DIR=/tmp/uv-cache uv run pytest tests/unit/test_node_setup.py`
 - Full suite: `UV_CACHE_DIR=/tmp/uv-cache uv run pytest`
-- Container/runtime smoke path, when relevant: `make init`, `make up`, `make down`
+- Container/runtime smoke paths live in `xian-stack`.
 
 ## Notes
 - Local `uv` development depends on a sibling checkout of `../xian-contracting`.

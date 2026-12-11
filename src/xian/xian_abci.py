@@ -51,7 +51,6 @@ from xian_accounts import hybrid
 from abci import __version__ as software_version
 from abci.malachite.v1 import application_pb2 as malachite_wire
 from abci.malachite_server import MalachiteApplicationServer
-from abci.server import ABCIServer
 from abci.utils import get_logger
 from tendermint.abci.types_pb2 import (
     ResponseApplySnapshotChunk,
@@ -101,7 +100,6 @@ from xian.methods import (
 from xian.metrics import MetricsService
 from xian.node_config import validate_node_config
 from xian.node_defaults import (
-    DEFAULT_ABCI_PROXY_APP,
     DEFAULT_MAX_TX_BYTES,
     DEFAULT_RPC_LADDR,
     RUNTIME_DEFAULTS,
@@ -136,14 +134,6 @@ from xian.validators import ValidatorHandler
 get_logger("requests").setLevel(30)
 get_logger("urllib3").setLevel(30)
 get_logger("asyncio").setLevel(30)
-
-
-def resolve_abci_socket_path(proxy_app: str | None) -> str:
-    if proxy_app is None or proxy_app == "":
-        return "/tmp/abci.sock"
-    if not proxy_app.startswith("unix://"):
-        raise ValueError(f"xian-abci only supports unix proxy_app values, got {proxy_app!r}")
-    return proxy_app.removeprefix("unix://")
 
 
 def load_module(module_path, original_module_path):
@@ -650,7 +640,7 @@ class Xian:
 
 
 def _arguments(argv: list[str] | None):
-    parser = ArgumentParser(description="Run the Xian application server.")
+    parser = ArgumentParser(description="Run the Xian application server for Malachite.")
     parser.add_argument(
         "--malachite-home", type=Path, help="Home directory for a fresh Malachite node"
     )
@@ -659,10 +649,11 @@ def _arguments(argv: list[str] | None):
         "--inspect-malachite-lmdb", type=Path, help="Verify a stopped native application store"
     )
     args = parser.parse_args(argv)
-    if args.inspect_malachite_lmdb is not None and (args.malachite_home or args.socket):
-        parser.error("--inspect-malachite-lmdb is separate from application server mode")
-    if (args.malachite_home is None) != (args.socket is None) or args.socket == "":
-        parser.error("--malachite-home and --socket must be used together")
+    if args.inspect_malachite_lmdb is not None:
+        if args.malachite_home is not None or args.socket is not None:
+            parser.error("--inspect-malachite-lmdb is separate from application server mode")
+    elif args.malachite_home is None or not args.socket:
+        parser.error("--malachite-home and --socket are required to run the application server")
     return args
 
 
@@ -676,9 +667,7 @@ def main(argv: list[str] | None = None) -> int:
 
         print(json.dumps(inspect_malachite_lmdb(args.inspect_malachite_lmdb)))
         return 0
-    malachite = args.malachite_home is not None
-    if malachite:
-        os.umask(0o077)
+    os.umask(0o077)
     constants = Constants(args.malachite_home)
     configure_logging(constants)
 
@@ -686,19 +675,8 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, signal_handler)
     signal.signal(signal.SIGINT, signal_handler)
 
-    app = asyncio.run(Xian.create(constants=constants, malachite=malachite))
-    socket_path = (
-        args.socket
-        if malachite
-        else resolve_abci_socket_path(
-            str(app.cometbft_config.get("proxy_app", DEFAULT_ABCI_PROXY_APP))
-        )
-    )
-    server = MalachiteApplicationServer if malachite else ABCIServer
-    return server(
-        app=app,
-        socket_path=socket_path,
-    ).run()
+    app = asyncio.run(Xian.create(constants=constants, malachite=True))
+    return MalachiteApplicationServer(app=app, socket_path=args.socket).run()
 
 
 def signal_handler(signum, frame):
