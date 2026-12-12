@@ -27,7 +27,7 @@ class _FakeDb:
 
 
 @unittest.skipUnless(os.environ.get("XIAN_TEST_BDS_DSN"), "requires PostgreSQL")
-class BdsTokenPaginationTests(unittest.IsolatedAsyncioTestCase):
+class BdsPaginationTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.bds = BDS(BdsConfig())
         self.bds.db.pool = await asyncpg.create_pool(
@@ -53,6 +53,25 @@ class BdsTokenPaginationTests(unittest.IsolatedAsyncioTestCase):
                 ('con_token.balances:alice', '0', 0, 'tx5', 3, now());
             """
         )
+
+    async def test_state_prefix_matches_literal_keys_before_pagination(self):
+        await self.bds.db.execute(
+            r"""
+            INSERT INTO state (key) VALUES
+                ('conXtoken.balances:alice'),
+                ('currency.balances:alice%1'),
+                ('currency.balances:alice\1');
+            """
+        )
+        for prefix, expected in (
+            ("con_token.", "con_token.balances:alice"),
+            ("currency.balances:alice%", "currency.balances:alice%1"),
+            ("currency.balances:alice\\", r"currency.balances:alice\1"),
+        ):
+            with self.subTest(prefix=prefix):
+                rows = await self.bds.get_state(prefix, limit=1)
+                self.assertEqual([row["key"] for row in rows], [expected])
+                self.assertEqual(await self.bds.get_state(prefix, limit=1, offset=1), [])
 
     async def test_out_of_range_token_contract_page_preserves_total(self):
         first = await self.bds.get_token_contracts(limit=1)

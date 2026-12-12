@@ -904,7 +904,7 @@ def select_state():
         last_block_height,
         updated_at
     FROM state
-    WHERE key LIKE $1 || '%'
+    WHERE starts_with(key, $1)
     ORDER BY key ASC
     LIMIT $2 OFFSET $3;
     """
