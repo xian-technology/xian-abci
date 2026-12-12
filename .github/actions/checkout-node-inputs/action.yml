@@ -1,0 +1,32 @@
+name: Check out node test inputs
+description: Use the same pinned runtime and fixtures for validation and release builds.
+runs:
+  using: composite
+  steps:
+    - name: Check out xian-contracting
+      uses: actions/checkout@v7
+      with:
+        repository: xian-technology/xian-contracting
+        ref: 242beecc74e63bf9bff50e74d0636d29f1cefcb6
+        path: xian-contracting
+
+    - name: Check out xian-configs
+      uses: actions/checkout@v7
+      with:
+        repository: xian-technology/xian-configs
+        ref: 3c5b8b0e2bab8a7423c7b9373a876ec4a2138c4d
+        path: xian-configs
+
+    - name: Check out xian-contracts
+      uses: actions/checkout@v7
+      with:
+        repository: xian-technology/xian-contracts
+        ref: 0d52a2aedc7bff57fd7b18e3941bd47bda05760c
+        path: xian-contracts
+
+    - name: Check out xian-stack
+      uses: actions/checkout@v7
+      with:
+        repository: xian-technology/xian-stack
+        ref: 44e329927fb8f96d85b225f99d349cc76e82aba2
+        path: xian-stack

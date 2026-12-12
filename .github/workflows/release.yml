@@ -44,33 +44,17 @@ jobs:
           path: xian-abci
           ref: refs/tags/${{ inputs.release_tag || github.ref_name }}
 
-      - name: Check out xian-contracting
+      # A recovery run uses the selected workflow's inputs with the original tagged source.
+      - name: Check out validation action
         uses: actions/checkout@v7
         with:
-          repository: xian-technology/xian-contracting
-          ref: 242beecc74e63bf9bff50e74d0636d29f1cefcb6
-          path: xian-contracting
+          ref: ${{ github.sha }}
+          path: workflow
+          sparse-checkout: .github/actions
+          persist-credentials: false
 
-      - name: Check out xian-configs
-        uses: actions/checkout@v7
-        with:
-          repository: xian-technology/xian-configs
-          ref: 12b364d36c7a200e37a4ab5e07b67b9c75bb5349
-          path: xian-configs
-
-      - name: Check out xian-contracts
-        uses: actions/checkout@v7
-        with:
-          repository: xian-technology/xian-contracts
-          ref: eaecfa359fccd24a6f76d9949ac17d10233cdb57
-          path: xian-contracts
-
-      - name: Check out xian-stack
-        uses: actions/checkout@v7
-        with:
-          repository: xian-technology/xian-stack
-          ref: 44e329927fb8f96d85b225f99d349cc76e82aba2
-          path: xian-stack
+      - name: Check out node test inputs
+        uses: ./workflow/.github/actions/checkout-node-inputs
 
       - name: Set up Python
         uses: actions/setup-python@v6
