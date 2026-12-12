@@ -223,7 +223,7 @@ class _FakeBDS:
     async def get_events(self, contract, event, limit, offset, *, after_id=None):
         return [
             {
-                "id": after_id + 1 if after_id is not None else 1,
+                "id": (after_id if after_id is not None else offset) + 1,
                 "contract": contract,
                 "event": event,
             }
@@ -1417,6 +1417,22 @@ def fallback(value: list[int]):
         )
         self.assertEqual(response.query.code, self.constants.OkCode)
         self.assertEqual(json.loads(response.query.value)[0]["block_height"], 12)
+
+    async def test_event_cursor_takes_precedence_over_offset(self):
+        self.app.bds_enabled = True
+        self.app.bds = _FakeBDS()
+        for cursor, expected_id in (
+            ("", 6),
+            ("/after_id=0", 1),
+            ("/after_id=-1", 1),
+            ("/after_id=bad", 6),
+            ("/after_id=41", 42),
+        ):
+            with self.subTest(cursor=cursor):
+                path = f"/events/currency/Transfer/offset=5{cursor}"
+                response = await self.process_request(Request(query=RequestQuery(path=path)))
+                self.assertEqual(response.query.code, self.constants.OkCode)
+                self.assertEqual(json.loads(response.query.value)[0]["id"], expected_id)
 
     async def test_event_queries_use_bds(self):
         self.app.bds_enabled = True

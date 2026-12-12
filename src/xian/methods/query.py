@@ -55,14 +55,6 @@ class OffsetPagination:
 
 
 @dataclass(frozen=True, slots=True)
-class BdsQueryOptions:
-    limit: int = DEFAULT_LIST_QUERY_LIMIT
-    offset: int = 0
-    after_id: int | None = None
-    after_note_index: int = 0
-
-
-@dataclass(frozen=True, slots=True)
 class QueryContext:
     app: Any
     path_parts: list[str]
@@ -156,27 +148,13 @@ def _offset_pagination(
     )
 
 
-def _bds_query_options(params: dict[str, str]) -> BdsQueryOptions:
-    pagination = _offset_pagination(params)
-    after_id = params.get("after_id")
-    parsed_after_id = None
-    if after_id is not None:
-        try:
-            parsed_after_id = max(int(after_id), 0)
-        except (TypeError, ValueError):
-            parsed_after_id = None
-
-    return BdsQueryOptions(
-        limit=pagination.limit,
-        offset=pagination.offset,
-        after_id=parsed_after_id,
-        after_note_index=_bounded_int_param(
-            params,
-            "after_note_index",
-            default=0,
-            minimum=0,
-        ),
-    )
+def _event_cursor(raw: str | None) -> int | None:
+    if raw is None:
+        return None
+    try:
+        return max(int(raw), 0)
+    except ValueError:
+        return None
 
 
 def _duration_seconds_param(
@@ -835,7 +813,7 @@ def _require_bds(ctx: QueryContext):
 
 
 async def _handle_blocks(ctx: QueryContext) -> QueryResult:
-    options = _bds_query_options(ctx.params)
+    options = _offset_pagination(ctx.params)
     return QueryResult(result=await _require_bds(ctx).get_blocks(options.limit, options.offset))
 
 
@@ -846,7 +824,7 @@ async def _handle_bds_status(ctx: QueryContext) -> QueryResult:
 
 
 async def _handle_bds_spool(ctx: QueryContext) -> QueryResult:
-    options = _bds_query_options(ctx.params)
+    options = _offset_pagination(ctx.params)
     return QueryResult(
         result=await _require_bds(ctx).get_spool_entries(
             options.limit,
@@ -872,7 +850,7 @@ async def _handle_txs_for_block(ctx: QueryContext) -> QueryResult:
 
 
 async def _handle_txs_by_sender(ctx: QueryContext) -> QueryResult:
-    options = _bds_query_options(ctx.params)
+    options = _offset_pagination(ctx.params)
     return QueryResult(
         result=await _require_bds(ctx).get_txs_by_sender(
             ctx.key,
@@ -883,7 +861,7 @@ async def _handle_txs_by_sender(ctx: QueryContext) -> QueryResult:
 
 
 async def _handle_addresses(ctx: QueryContext) -> QueryResult:
-    options = _bds_query_options(ctx.params)
+    options = _offset_pagination(ctx.params)
     return QueryResult(
         result={
             "available": True,
@@ -898,7 +876,7 @@ async def _handle_addresses(ctx: QueryContext) -> QueryResult:
 
 
 async def _handle_txs_by_contract(ctx: QueryContext) -> QueryResult:
-    options = _bds_query_options(ctx.params)
+    options = _offset_pagination(ctx.params)
     return QueryResult(
         result=await _require_bds(ctx).get_txs_by_contract(
             ctx.key,
@@ -913,20 +891,20 @@ async def _handle_events_for_tx(ctx: QueryContext) -> QueryResult:
 
 
 async def _handle_events(ctx: QueryContext) -> QueryResult:
-    options = _bds_query_options(ctx.params)
+    options = _offset_pagination(ctx.params)
     return QueryResult(
         result=await _require_bds(ctx).get_events(
             ctx.path_parts[1],
             ctx.path_parts[2],
             options.limit,
             options.offset,
-            after_id=options.after_id,
+            after_id=_event_cursor(ctx.params.get("after_id")),
         )
     )
 
 
 async def _handle_recent_events(ctx: QueryContext) -> QueryResult:
-    options = _bds_query_options(ctx.params)
+    options = _offset_pagination(ctx.params)
     return QueryResult(
         result={
             "available": True,
@@ -977,7 +955,7 @@ async def _handle_dex_candles(ctx: QueryContext) -> QueryResult:
 
 
 async def _handle_state(ctx: QueryContext) -> QueryResult:
-    options = _bds_query_options(ctx.params)
+    options = _offset_pagination(ctx.params)
     return QueryResult(
         result=await _require_bds(ctx).get_state(
             ctx.key,
@@ -988,7 +966,7 @@ async def _handle_state(ctx: QueryContext) -> QueryResult:
 
 
 async def _handle_token_balances(ctx: QueryContext) -> QueryResult:
-    options = _bds_query_options(ctx.params)
+    options = _offset_pagination(ctx.params)
     include_zero = ctx.params.get("include_zero", "").strip().lower() in {
         "1",
         "true",
@@ -1005,7 +983,7 @@ async def _handle_token_balances(ctx: QueryContext) -> QueryResult:
 
 
 async def _handle_token_contracts(ctx: QueryContext) -> QueryResult:
-    options = _bds_query_options(ctx.params)
+    options = _offset_pagination(ctx.params)
     return QueryResult(
         result=await _require_bds(ctx).get_token_contracts(
             options.limit,
@@ -1015,7 +993,7 @@ async def _handle_token_contracts(ctx: QueryContext) -> QueryResult:
 
 
 async def _handle_state_history(ctx: QueryContext) -> QueryResult:
-    options = _bds_query_options(ctx.params)
+    options = _offset_pagination(ctx.params)
     return QueryResult(
         result=await _require_bds(ctx).get_state_history(
             ctx.key,
@@ -1038,7 +1016,7 @@ async def _handle_state_for_block(ctx: QueryContext) -> QueryResult:
 
 
 async def _handle_state_patches(ctx: QueryContext) -> QueryResult:
-    options = _bds_query_options(ctx.params)
+    options = _offset_pagination(ctx.params)
     return QueryResult(
         result=await _require_bds(ctx).get_state_patches(
             options.limit,
