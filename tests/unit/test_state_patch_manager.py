@@ -200,6 +200,36 @@ class StatePatchManagerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "__source__"):
             self.manager.load_patches(path)
 
+    def test_inventory_rejects_source_that_would_fail_at_activation(self):
+        path = self.write_bundle(
+            "patch-source.json",
+            {
+                "version": 1,
+                "patch_id": "patch-source",
+                "activation_height": 12,
+                "changes": [{"key": "con_test.__source__", "value": "@export\ndef broken(:"}],
+            },
+        )
+        with self.assertRaisesRegex(ValueError, "con_test.__source__"):
+            self.manager.load_patches(path)
+        self.assertFalse(self.manager.loaded)
+
+    def test_bundle_requires_integers_for_version_and_height(self):
+        for field in ("version", "activation_height"):
+            with self.subTest(field=field):
+                path = self.write_bundle(
+                    "patch-type.json",
+                    {
+                        "version": 1,
+                        "patch_id": "patch-type",
+                        "activation_height": 12,
+                        "changes": [{"key": "con_test.value", "value": 1}],
+                        field: True,
+                    },
+                )
+                with self.assertRaisesRegex(ValueError, field):
+                    self.manager.load_patches(path)
+
     def test_build_applied_patches_for_source_patch_includes_vm_ir(self):
         self.write_bundle(
             "patch-source.json",

@@ -79,13 +79,17 @@ Each change includes:
 - `value`: JSON-serializable value to persist
 - `comment`: audit-oriented reason for the change
 
+The node sorts object keys recursively in patch values, matching the order
+used to calculate the bundle hash. Array order is preserved.
+
 ## Contract Source Patches
 
 Bundle changes may target `contract.__source__`, but they may not patch
 derived VM artifacts directly.
 
-When a patch updates `contract.__source__`, the node derives and persists the
-additional artifacts automatically:
+The node compiles replacement source when it loads the inventory. Compilation
+errors and extra path segments after `.__source__` invalidate the bundle.
+At activation, the node persists the compiled artifacts:
 
 - normalized `__source__`
 - `__xian_ir_v1__` for the native VM path

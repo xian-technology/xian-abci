@@ -57,11 +57,14 @@ def build_contract_artifacts_from_source(
     change: dict[str, Any],
 ) -> tuple[str, str]:
     contract_name = change["key"].split(".", 1)[0]
-    artifacts = build_contract_artifacts(
-        module_name=contract_name,
-        source=change["value"],
-        vm_profile=VM_EXECUTION_MODE,
-    )
+    try:
+        artifacts = build_contract_artifacts(
+            module_name=contract_name,
+            source=change["value"],
+            vm_profile=VM_EXECUTION_MODE,
+        )
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"invalid source patch for {change['key']}: {exc}") from exc
     return (
         artifacts["source"],
         artifacts["vm_ir_json"],
@@ -217,13 +220,14 @@ def _normalize_changes(bundle_file: Path, changes: object) -> list[dict[str, Any
 
 
 def _bundle_identity(bundle_file: Path, payload: dict[str, Any]) -> tuple[str, int]:
-    if payload.get("version") != STATE_PATCH_BUNDLE_VERSION:
+    version = payload.get("version")
+    if type(version) is not int or version != STATE_PATCH_BUNDLE_VERSION:
         raise ValueError(f"{bundle_file} has unsupported state patch bundle version")
     patch_id = payload.get("patch_id")
     if not isinstance(patch_id, str) or not PATCH_ID_PATTERN.fullmatch(patch_id):
         raise ValueError(f"{bundle_file} has invalid patch_id")
     activation_height = payload.get("activation_height")
-    if not isinstance(activation_height, int) or activation_height <= 0:
+    if type(activation_height) is not int or activation_height <= 0:
         raise ValueError(f"{bundle_file} must set a positive activation_height")
     return patch_id, activation_height
 
@@ -299,6 +303,7 @@ class StatePatchBundle:
     uri: str
     chain_id: str | None
     changes: tuple[dict[str, Any], ...]
+    applied_changes: tuple[dict[str, Any], ...]
     file_path: str
 
     def to_inventory_record(self) -> dict[str, Any]:
@@ -443,6 +448,7 @@ class StatePatchManager:
             uri=payload.get("uri", ""),
             chain_id=chain_id,
             changes=tuple(normalized_changes),
+            applied_changes=self._build_applied_changes(normalized_changes),
             file_path=str(bundle_file.resolve()),
         )
 
@@ -553,9 +559,11 @@ class StatePatchManager:
         if bundle.chain_id is not None and self.chain_id != bundle.chain_id:
             raise ValueError(f"state patch {record.patch_id} targets chain_id {bundle.chain_id!r}")
 
-    def _build_applied_changes(self, bundle: StatePatchBundle) -> tuple[dict[str, Any], ...]:
+    @staticmethod
+    def _build_applied_changes(changes: list[dict[str, Any]]) -> tuple[dict[str, Any], ...]:
+        """Compile at inventory load so an invalid program fails before activation."""
         applied_changes: list[dict[str, Any]] = []
-        for change in bundle.changes:
+        for change in changes:
             applied_changes.append(dict(change))
             contract_name, _, variable = change["key"].partition(".")
             if variable == "__source__":
@@ -592,7 +600,7 @@ class StatePatchManager:
                     f"missing local state patch bundle for approved patch {record.patch_id}"
                 )
             self._validate_bundle_against_record(bundle, record)
-            applied_changes = self._build_applied_changes(bundle)
+            applied_changes = bundle.applied_changes
             execution_hash = _hash_from_execution_payload(
                 {
                     "patch_id": record.patch_id,
