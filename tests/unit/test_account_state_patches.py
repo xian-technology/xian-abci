@@ -27,10 +27,12 @@ def test_genesis_records_require_policy_and_strict_genesis_disables_zk():
 
 
 def test_local_genesis_refuses_unprotected_founder_before_deploying_contracts():
-    from nacl.signing import SigningKey
-    from xian.genesis_builder import build_local_network_genesis
-    from xian_accounts import hybrid
     import base64
+
+    from nacl.signing import SigningKey
+    from xian_accounts import hybrid
+
+    from xian.genesis_builder import build_local_network_genesis
 
     public, _ = hybrid.backend().generate_keypair()
     with pytest.raises(ValueError, match="custody"):
@@ -56,6 +58,7 @@ def test_local_genesis_refuses_unprotected_founder_before_deploying_contracts():
 
 def test_strict_cutover_and_validator_authority_require_a_network_upgrade():
     from unittest.mock import Mock
+
     from xian.utils.state_patches import _validate_authority_changes
 
     strict = {"version": 2, "transition_chi": 1000}
@@ -83,6 +86,7 @@ def test_strict_cutover_and_validator_authority_require_a_network_upgrade():
 
 def test_strict_account_restart_requires_its_committed_policy(node_constants):
     from contracting.storage.driver import Driver
+
     from xian.account_registry import RegistryPolicy, validate_persisted_account_policy
 
     policy = RegistryPolicy.parse({"version": 2, "transition_chi": 1000})
@@ -173,3 +177,20 @@ def test_imported_strict_genesis_requires_custody_for_funded_accounts(section, c
     )
     state["genesis"].append({"key": "_accounts.records:" + account, "value": custody_record})
     validate_genesis_execution_policy(state)
+
+
+@pytest.mark.parametrize("section", ["genesis", "rewards"])
+@pytest.mark.parametrize("address", ["AB" * 32, " " + "ab" * 32, "ab" * 32 + "\t"])
+def test_strict_genesis_rejects_noncanonical_funded_keys(section, address, custody_record):
+    from xian.account_registry import validate_account_genesis
+
+    state = {
+        "genesis": [
+            {"key": "_accounts.policy", "value": {"version": 2, "transition_chi": 1000}},
+            {"key": "_accounts.records:" + "ab" * 32, "value": custody_record},
+        ],
+        "rewards": [],
+    }
+    state[section].append({"key": "currency.balances:" + address, "value": 1})
+    with pytest.raises(ValueError, match="canonical lowercase"):
+        validate_account_genesis(state)

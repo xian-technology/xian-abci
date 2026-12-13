@@ -78,7 +78,10 @@ def _funded_accounts(items):
             continue
         account = key[len(BALANCE_PREFIX) :]
         amount = decode_wire_numbers(balance) if isinstance(balance, dict) else balance
-        if amount and fullmatch(r"[0-9a-f]{64}", account):
+        canonical = account.strip().lower()
+        if amount and fullmatch(r"[0-9a-f]{64}", canonical):
+            if account != canonical:
+                raise ValueError("funded genesis key must be canonical lowercase hex")
             yield account
 
 
