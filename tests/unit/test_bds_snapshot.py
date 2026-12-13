@@ -8,13 +8,15 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import asyncpg
 
 from xian.execution_policy import current_execution_policy
+from xian.node_setup import genesis_sha256
 from xian.services.bds import sql
-from xian.services.bds.bds import BDS
+from xian.services.bds.bds import BDS, BdsHistoryError
 from xian.services.bds.config import BdsConfig
 from xian.services.bds.snapshot import (
     SNAPSHOT_FORMAT_VERSION,
@@ -153,24 +155,70 @@ class _FakeBlockSource:
 
 @unittest.skipUnless(os.environ.get("XIAN_TEST_BDS_DSN"), "requires PostgreSQL")
 class BdsSnapshotRecoveryTests(unittest.IsolatedAsyncioTestCase):
-    async def test_failed_import_preserves_committed_database_and_spool(self):
+    async def asyncSetUp(self):
         dsn = os.environ["XIAN_TEST_BDS_DSN"]
         schema = f"bds_restore_{uuid4().hex}"
         admin = await asyncpg.connect(dsn)
         self.addAsyncCleanup(admin.close)
         await admin.execute(f"CREATE SCHEMA {schema}")
         self.addAsyncCleanup(admin.execute, f"DROP SCHEMA {schema} CASCADE")
+        self.directory = Path(self.enterContext(TemporaryDirectory()))
+        self.bds = BDS(BdsConfig(spool_dir=str(self.directory / "spool")))
+        self.bds.db.pool = await asyncpg.create_pool(
+            dsn, min_size=1, max_size=1, server_settings={"search_path": schema}
+        )
+        self.addAsyncCleanup(self.bds.close)
+        self.bds.open_storage = AsyncMock()  # Keep the isolated pool across restarts.
 
-        directory = Path(self.enterContext(TemporaryDirectory()))
+    async def test_restart_rejects_replaced_allocations_even_with_the_same_chain_id(self):
+        genesis = _chain_genesis()
+        key = "currency.balances:alice"
+        genesis["abci_genesis"]["genesis"].append({"key": key, "value": 500})
+        await self.bds.initialize_storage(genesis, reset=True)
+        await self.bds.initialize_storage(json.loads(json.dumps(genesis, indent=4)))
+        await self.bds._refresh_indexed_height()
+        self.assertTrue(self.bds.index_ready)
+        other = _chain_genesis()
+        other["abci_genesis"]["genesis"].append({"key": key, "value": 750})
+        with self.assertRaisesRegex(BdsHistoryError, "genesis"):
+            await self.bds.initialize_storage(other)
+        self.assertFalse(self.bds.index_ready)
+        balance = "SELECT value_numeric FROM state WHERE key = $1"
+        self.assertEqual(await self.bds.db.fetchval(balance, [key]), 500)
+        await self.bds.initialize_storage(other, reset=True)
+        self.assertEqual(await self.bds.db.fetchval(balance, [key]), 750)
+
+    async def test_export_cannot_relabel_the_index_with_another_genesis(self):
+        genesis = _chain_genesis()
+        await self.bds.initialize_storage(genesis, reset=True)
+        archive = self.directory / "other.tar.gz"
+        with self.assertRaisesRegex(ValueError, "genesis"):
+            await export_bds_snapshot(
+                bds=self.bds, output_path=archive, genesis=genesis | {"chain_id": "other"}
+            )
+        self.assertFalse(archive.exists())
+
+    async def test_genesis_insert_conflict_verifies_the_backend_that_won(self):
+        genesis = _chain_genesis()
+        await self.bds.initialize_storage(genesis, reset=True)
+        await self.bds.process_genesis_block(genesis)
+        with self.assertRaisesRegex(BdsHistoryError, "genesis"):
+            await self.bds.process_genesis_block(genesis | {"chain_id": "other"})
+
+    async def test_missing_genesis_cannot_be_repaired_by_stamping_the_current_home(self):
+        genesis = _chain_genesis()
+        await self.bds.initialize_storage(genesis, reset=True)
+        await self.bds.db.execute("DELETE FROM bds_meta WHERE key = 'genesis_sha256'")
+        with self.assertRaisesRegex(BdsHistoryError, "genesis"):
+            await self.bds.initialize_storage(genesis)
+
+    async def test_failed_import_preserves_committed_database_and_spool(self):
+        directory = self.directory
         spool = directory / "spool"
         spool.mkdir()
         original_spool_file = spool / "pending.json"
         genesis = _chain_genesis()
-        bds = BDS(BdsConfig(spool_dir=str(spool)))
-        bds.db.pool = await asyncpg.create_pool(
-            dsn, min_size=1, max_size=1, server_settings={"search_path": schema}
-        )
-        self.addAsyncCleanup(bds.close)
+        bds = self.bds
         await bds.reset_schema()
         await bds.process_genesis_block(genesis)
         verified_archive = directory / "verified.tar.gz"
@@ -189,6 +237,7 @@ class BdsSnapshotRecoveryTests(unittest.IsolatedAsyncioTestCase):
         app_hash = bytes(range(32)).hex().upper()
         rows = {
             "bds_meta": [
+                {"key": "genesis_sha256", "value": genesis_sha256(genesis), "updated_at": now},
                 {"key": "schema_version", "value": str(sql.SCHEMA_VERSION), "updated_at": now},
                 {
                     "key": "execution_policy",
@@ -237,6 +286,7 @@ class BdsSnapshotRecoveryTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(result["indexed_height"], 0)
         self.assertFalse(original_spool_file.exists())
+        await bds.initialize_storage(genesis)
         next_change_id = await bds.db.fetchval(
             "SELECT nextval(pg_get_serial_sequence('state_changes', 'change_id'))"
         )
@@ -346,6 +396,7 @@ class BdsSnapshotTests(unittest.IsolatedAsyncioTestCase):
         genesis = _chain_genesis(12)
         rows_by_table = {
             "bds_meta": [
+                {"key": "genesis_sha256", "value": genesis_sha256(genesis), "updated_at": now},
                 {
                     "key": "execution_policy",
                     "value": json.dumps(current_execution_policy()),

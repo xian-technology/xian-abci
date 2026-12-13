@@ -1,4 +1,4 @@
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 
 def _numeric_projection(column: str) -> str:
@@ -49,6 +49,17 @@ def select_schema_version():
     SELECT value
     FROM bds_meta
     WHERE key = 'schema_version';
+    """
+
+
+def select_genesis_sha256():
+    return "SELECT value FROM bds_meta WHERE key = 'genesis_sha256';"
+
+
+def insert_genesis_sha256():
+    return """
+    INSERT INTO bds_meta(key, value, updated_at)
+    VALUES ('genesis_sha256', $1, CURRENT_TIMESTAMP);
     """
 
 

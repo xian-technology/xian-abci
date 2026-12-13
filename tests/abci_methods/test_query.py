@@ -135,6 +135,8 @@ ACCOUNT = "c93dee52d7dc6cc43af44007c3b1dae5b730ccf18a9e6fb43521f8e4064561e6"
 
 
 class _FakeBDS:
+    index_ready = True
+
     async def close(self):
         pass
 
@@ -1381,6 +1383,19 @@ def fallback(value: list[int]):
         self.assertTrue(payload["available"])
         self.assertEqual(payload["items"][0]["contract"], "currency")
         self.assertEqual(payload["items"][0]["symbol"], "XIAN")
+
+    async def test_indexed_balances_wait_for_bds_startup_checks(self):
+        self.app.bds_enabled = True
+        self.app.bds = _FakeBDS()
+        self.app.bds.index_ready = False
+        response = await self.process_request(
+            Request(query=RequestQuery(path="/token_balances/alice"))
+        )
+        self.assertEqual(response.query.code, self.constants.ErrorCode)
+        self.assertIn("BDS", response.query.log)
+        self.assertFalse(response.query.value)
+        status = await self.process_request(Request(query=RequestQuery(path="/bds_status")))
+        self.assertEqual(status.query.code, self.constants.OkCode)
 
     async def test_state_queries_use_bds(self):
         self.app.bds_enabled = True

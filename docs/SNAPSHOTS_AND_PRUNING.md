@@ -204,12 +204,18 @@ uv run xian-bds-snapshot --home /path/to/node/app export --output-path ./xian-bd
 uv run xian-bds-snapshot --home /path/to/node/app import --input-path ./xian-bds-snapshot.tar.gz
 ```
 
+Use a separate index for each genesis. BDS stores the genesis SHA-256 in
+`bds_meta` in the same transaction as the initial balances. Startup, backfill
+and snapshot export require that digest to match the selected home, including
+the allocation file's effect on initial balances. A database without a matching
+digest requires a verified restore or a rebuild from retained history.
+
 Stop the live BDS writer during import. The default import checks the snapshot
 checkpoint against the local node's finalized block and application hash. When
 the node has pruned that checkpoint, use `--expected-sha256` with the archive
-digest from an independently trusted publisher. This mode checks the recorded
-chain ID and genesis digest against the local genesis. Both modes check the
-execution policy, contiguous block table, and agreement between the block table
+digest from an independently trusted publisher. Both modes check the recorded
+chain ID and genesis digest against the local genesis, the execution policy,
+the contiguous block table, and agreement between the block table
 and the advertised checkpoint. The database replacement commits atomically.
 `--clear-spool` removes local spool files after a successful import. Snapshots
 with an earlier header root for the indexed block need a fresh export with the

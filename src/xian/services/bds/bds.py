@@ -22,6 +22,7 @@ from xian.execution_policy import (
     validate_execution_policy,
     validate_genesis_execution_policy,
 )
+from xian.node_setup import genesis_sha256
 from xian.perf import NoopPerfTracker
 from xian.services.bds import market_sql, sql
 from xian.services.bds.candles import CandleSourceSpec, get_candle_source_spec
@@ -219,6 +220,14 @@ def initial_block_height(genesis: dict) -> int:
     return max(int(genesis.get("initial_height") or 1), 1)
 
 
+async def _verify_indexed_genesis(reader, genesis: dict) -> None:
+    if await reader.fetchval(sql.select_genesis_sha256()) != genesis_sha256(genesis):
+        raise BdsHistoryError(
+            "BDS genesis is missing or differs from this home. Use a matching database, "
+            "restore a verified BDS snapshot or reset and rebuild from retained history."
+        )
+
+
 class BDS:
     CATCHUP_RETRY_DELAY_SECONDS = 2.0
     SPOOL_COMPACTION_BATCH_SIZE = 1_000
@@ -238,6 +247,10 @@ class BDS:
         self._indexing_error: str | None = None
         self._block_source = None
         self._reindexer = None
+
+    @property
+    def index_ready(self) -> bool:
+        return self._history_checked
 
     async def open_storage(self) -> None:
         await self.db.init_pool()
@@ -263,6 +276,7 @@ class BDS:
         *,
         reset: bool = False,
     ) -> None:
+        self._history_checked = False
         validate_genesis_execution_policy(cometbft_genesis)
         self.follow_chain_start(cometbft_genesis)
         await self.open_storage()
@@ -271,7 +285,9 @@ class BDS:
         else:
             await self.ensure_schema()
 
-        if not await self.db.has_entries("blocks"):
+        if await self.db.has_entries("blocks"):
+            await _verify_indexed_genesis(self.db, cometbft_genesis)
+        else:
             await self.process_genesis_block(cometbft_genesis)
 
     def follow_chain_start(self, cometbft_genesis: dict) -> None:
@@ -853,7 +869,11 @@ class BDS:
                     block_time,
                 )
                 if inserted_height is None:
+                    await _verify_indexed_genesis(connection, cometbft_genesis)
                     return
+                await connection.execute(
+                    sql.insert_genesis_sha256(), genesis_sha256(cometbft_genesis)
+                )
                 await connection.execute(
                     sql.insert_transaction(),
                     GENESIS_TX_HASH,

@@ -809,6 +809,8 @@ async def _handle_keys(ctx: QueryContext) -> QueryResult:
 def _require_bds(ctx: QueryContext):
     if not hasattr(ctx.app, "bds"):
         raise RuntimeError("BDS service is not initialized")
+    if ctx.route not in {"bds_status", "bds_spool"} and not ctx.app.bds.index_ready:
+        raise QueryContractFailure("BDS has not verified its genesis and indexed history")
     return ctx.app.bds
 
 

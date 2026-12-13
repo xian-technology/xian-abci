@@ -370,6 +370,11 @@ def _preflight_snapshot(root: Path, metadata: dict[str, Any], first_height: int)
     meta_rows = _snapshot_meta_values(root / "bds_meta.jsonl")
     if meta_rows.get("schema_version") != str(sql.SCHEMA_VERSION):
         raise ValueError("BDS snapshot schema metadata mismatch")
+    if (
+        "chain" in metadata
+        and meta_rows.get("genesis_sha256") != metadata["chain"]["genesis_sha256"]
+    ):
+        raise ValueError("BDS snapshot genesis does not match the indexed database")
     raw = meta_rows.get("execution_policy")
     validate_execution_policy(json.loads(raw) if raw is not None else None)
     _validate_snapshot_history(root / "blocks.jsonl", metadata, first_height)
@@ -524,7 +529,7 @@ def _verify_snapshot_identity(
     chain = _snapshot_chain_identity(genesis) if genesis is not None else None
     if checksum_verified and (chain is None or metadata.get("chain") != chain):
         raise ValueError("Pinned BDS snapshot must identify the local chain and genesis")
-    if chain is not None and "chain" in metadata and metadata["chain"] != chain:
+    if chain is not None and metadata.get("chain") != chain:
         raise ValueError("BDS snapshot identifies a different chain or genesis")
     return chain
 

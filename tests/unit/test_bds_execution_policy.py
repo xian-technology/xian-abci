@@ -11,6 +11,7 @@ import pytest
 from xian_runtime_types.collections import ContractingSet
 
 from xian.execution_policy import current_execution_policy
+from xian.node_setup import genesis_sha256
 from xian.services.bds import sql
 from xian.services.bds.bds import BDS
 from xian.services.bds.config import BdsConfig
@@ -294,8 +295,10 @@ def test_snapshot_export_policy_and_typed_jsonb_roundtrip(policy):
 
     now = datetime(2026, 1, 1, tzinfo=UTC)
     wire = encode(ContractingSet([1, "1", True, None]))
+    genesis = _chain_genesis()
     rows = {
         "bds_meta": [
+            {"key": "genesis_sha256", "value": genesis_sha256(genesis), "updated_at": now},
             {"key": "schema_version", "value": str(sql.SCHEMA_VERSION), "updated_at": now},
             {"key": "execution_policy", "value": json.dumps(policy), "updated_at": now},
         ],
@@ -327,7 +330,6 @@ def test_snapshot_export_policy_and_typed_jsonb_roundtrip(policy):
                 asyncio.run(export_bds_snapshot(bds=bds, output_path=path))
             assert not path.exists()
             return
-        genesis = _chain_genesis()
         asyncio.run(export_bds_snapshot(bds=bds, output_path=path, genesis=genesis))
         connection = _FakeConnection({})
         destination = _FakeBds(connection, status)
