@@ -117,6 +117,13 @@ def test_transition_must_fit_the_genesis_transaction_budget():
 def test_imported_strict_genesis_requires_custody_for_funded_accounts(section):
     from xian.execution_policy import current_execution_policy, validate_genesis_execution_policy
 
+    from nacl.signing import SigningKey
+    from xian_accounts import hybrid
+
+    def public_keys():
+        public, _ = hybrid.backend().generate_keypair()
+        return hybrid.PublicKeys(bytes(SigningKey.generate().verify_key), public)
+
     account = "ab" * 32
     state = {
         "genesis": [
@@ -133,3 +140,7 @@ def test_imported_strict_genesis_requires_custody_for_funded_accounts(section):
         validate_genesis_execution_policy(state)
     # A running chain may have funded self-certifying accounts awaiting creation.
     validate_genesis_execution_policy(state, checkpoint=True)
+    validate_genesis_execution_policy(state | {"number": "10"})
+    record = hybrid.AccountRecord(0, public_keys(), public_keys())
+    state["genesis"].append({"key": "_accounts.records:" + account, "value": record.to_dict()})
+    validate_genesis_execution_policy(state)

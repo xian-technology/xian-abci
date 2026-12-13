@@ -11,6 +11,7 @@ from xian_accounts import hybrid
 from xian_runtime_types.encoding import decode, decode_wire_numbers
 from xian_vm_core import verify_account_components
 
+from xian.evidence_policy import evidence_checkpoint_height
 from xian.exceptions import TransactionException
 from xian.utils.encoding import canonical_json_text
 
@@ -99,14 +100,21 @@ def validate_account_genesis(state, *, checkpoint=False):
             raise ValueError("invalid genesis account registry entry")
         hybrid.AccountRecord.from_dict(value)
         records.add(address)
-    if not checkpoint and policy is not None and policy.version == 2:
-        items = (
-            (entry["key"], entry["value"])
-            for section in ("genesis", "rewards")
-            for entry in state.get(section, [])
-        )
-        require_custody(_funded_accounts(items), records)
+    if policy is not None and policy.version == 2 and not checkpoint:
+        _require_initial_custody(state, records)
     return policy
+
+
+def _require_initial_custody(state, records):
+    # Positive-height recovery may include accounts funded before registration.
+    if evidence_checkpoint_height(state) > 0:
+        return
+    items = (
+        (entry["key"], entry["value"])
+        for section in ("genesis", "rewards")
+        for entry in state.get(section, [])
+    )
+    require_custody(_funded_accounts(items), records)
 
 
 def validate_persisted_account_policy(driver, genesis_policy, marker_key):
