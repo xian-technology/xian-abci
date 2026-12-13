@@ -159,7 +159,7 @@ class ProtocolGovernanceContractTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             self.governance.propose_state_patch(
                 patch_id="patch-delay",
-                bundle_hash="abc123",
+                bundle_hash="a" * 64,
                 activation_height=11,
                 signer="node1",
                 environment=environment,
@@ -167,7 +167,7 @@ class ProtocolGovernanceContractTests(unittest.TestCase):
 
         proposal = self.governance.propose_state_patch(
             patch_id="patch-delay",
-            bundle_hash="abc123",
+            bundle_hash="a" * 64,
             activation_height=11,
             emergency=True,
             signer="node1",
