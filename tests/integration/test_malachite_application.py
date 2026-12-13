@@ -156,6 +156,42 @@ def test_wrong_consensus_request_leaves_genesis_uninitialized(tmp_path):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    ("key", "value", "reason"),
+    [
+        ("chi_cost.S:value", 0, "chi rate"),
+        ("chi_cost.S:value", None, "chi rate"),
+        ("__execution_policy", {}, "execution policy"),
+        ("__evidence_policy", {}, "evidence policy"),
+        ("__evidence_policy", "changed", "evidence policy"),
+    ],
+)
+def test_genesis_refuses_invalid_final_settings_before_commit(tmp_path, key, value, reason):
+    from xian.state_root import merkle_root_from_items
+
+    genesis = local_genesis()
+    state = genesis["abci_genesis"]
+    final = {item["key"]: item["value"] for item in state["genesis"]}
+    if value == "changed":
+        value = final[key] | {"max_bytes": 1}
+    state["rewards"] = [{"key": key, "value": value}]
+    # Match the actual staged state so a hash mismatch cannot mask an invalid setting.
+    final[key] = value
+    genesis["app_hash"] = state["hash"] = merkle_root_from_items(final.items()).hex()
+    make_genesis(tmp_path, genesis)
+
+    async def run():
+        app = await Xian.create(Constants(tmp_path), malachite=True)
+        try:
+            with pytest.raises(ValueError, match=reason):
+                await app.init_chain(init_request(genesis))
+            assert (await app.info(RequestInfo())).last_block_app_hash == b""
+        finally:
+            await app.close()
+
+    asyncio.run(run())
+
+
 def test_genesis_commit_failure_can_be_retried(tmp_path, monkeypatch):
     genesis = make_genesis(tmp_path)
 
