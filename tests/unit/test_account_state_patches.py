@@ -113,17 +113,40 @@ def test_transition_must_fit_the_genesis_transaction_budget():
         validate_genesis_execution_policy(state)
 
 
-@pytest.mark.parametrize("section", ["genesis", "rewards"])
-def test_imported_strict_genesis_requires_custody_for_funded_accounts(section):
+@pytest.fixture
+def custody_record():
     from nacl.signing import SigningKey
     from xian_accounts import hybrid
-
-    from xian.account_registry import validate_account_genesis
-    from xian.execution_policy import current_execution_policy, validate_genesis_execution_policy
 
     def public_keys():
         public, _ = hybrid.backend().generate_keypair()
         return hybrid.PublicKeys(bytes(SigningKey.generate().verify_key), public)
+
+    return hybrid.AccountRecord(0, public_keys(), public_keys()).to_dict()
+
+
+def test_strict_builder_requires_custody_before_staging_records(node_constants, custody_record):
+    from contracting.storage.driver import Driver
+
+    from xian.account_registry import POLICY_KEY, RECORD_PREFIX, stage_account_genesis
+
+    account = "ab" * 32
+    policy = {"version": 2, "transition_chi": 1000}
+    with Driver(vm_profile="xian_vm_v2", storage_home=node_constants.STORAGE_HOME) as driver:
+        driver.set("currency.balances:" + account, 1)
+        with pytest.raises(ValueError, match="custody records for " + account):
+            stage_account_genesis(driver, policy, {})
+        assert driver.get(POLICY_KEY) is None
+        stage_account_genesis(driver, policy, {account: custody_record})
+        driver.commit()
+        assert driver.value_from_disk(POLICY_KEY) == policy
+        assert driver.value_from_disk(RECORD_PREFIX + account) == custody_record
+
+
+@pytest.mark.parametrize("section", ["genesis", "rewards"])
+def test_imported_strict_genesis_requires_custody_for_funded_accounts(section, custody_record):
+    from xian.account_registry import validate_account_genesis
+    from xian.execution_policy import current_execution_policy, validate_genesis_execution_policy
 
     account = "ab" * 32
     state = {
@@ -148,6 +171,5 @@ def test_imported_strict_genesis_requires_custody_for_funded_accounts(section):
     validate_genesis_execution_policy(
         state | {"genesis": [state["genesis"][0], old_policy, *state["genesis"][2:]]}
     )
-    record = hybrid.AccountRecord(0, public_keys(), public_keys())
-    state["genesis"].append({"key": "_accounts.records:" + account, "value": record.to_dict()})
+    state["genesis"].append({"key": "_accounts.records:" + account, "value": custody_record})
     validate_genesis_execution_policy(state)
