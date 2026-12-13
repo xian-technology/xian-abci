@@ -87,6 +87,13 @@ def validate_account_genesis(state, *, checkpoint=False):
     policy = RegistryPolicy.parse(entries[POLICY_KEY]) if POLICY_KEY in entries else None
     validate_policy_change(None, policy, entries.get("__runtime_features.zk", False))
     validate_transition_budget(policy, entries.get("__fee_policy"))
+    records = _validated_records(entries, policy)
+    if policy is not None and policy.version == 2 and not checkpoint:
+        _require_initial_custody(state, records)
+    return policy
+
+
+def _validated_records(entries, policy):
     records = set()
     for key, value in entries.items():
         if key in {POLICY_KEY, "__runtime_features.zk", "__fee_policy"}:
@@ -100,9 +107,7 @@ def validate_account_genesis(state, *, checkpoint=False):
             raise ValueError("invalid genesis account registry entry")
         hybrid.AccountRecord.from_dict(value)
         records.add(address)
-    if policy is not None and policy.version == 2 and not checkpoint:
-        _require_initial_custody(state, records)
-    return policy
+    return records
 
 
 def _require_initial_custody(state, records):

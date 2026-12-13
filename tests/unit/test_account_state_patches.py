@@ -140,7 +140,7 @@ def test_imported_strict_genesis_requires_custody_for_funded_accounts(section):
         validate_genesis_execution_policy(state)
     # A running chain may have funded self-certifying accounts awaiting creation.
     validate_genesis_execution_policy(state, checkpoint=True)
-    validate_genesis_execution_policy(state | {"number": "10"})
+    validate_genesis_execution_policy(state | {"number": "1"})
     record = hybrid.AccountRecord(0, public_keys(), public_keys())
     state["genesis"].append({"key": "_accounts.records:" + account, "value": record.to_dict()})
     validate_genesis_execution_policy(state)
