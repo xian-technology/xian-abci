@@ -157,6 +157,49 @@ class StatePatchManagerTests(unittest.TestCase):
         )
         self.assertEqual(self.driver.commits, 0)
 
+    def test_equivalent_patch_files_commit_identical_state_roots(self):
+        from contracting.storage.driver import Driver
+        from xian.state_root import compute_driver_state_root
+
+        def apply(name, nested):
+            with Driver(vm_profile="xian_vm_v2", storage_home=self.test_dir / name) as driver:
+                self.driver = driver
+                manager = StatePatchManager(driver)
+                bundle = self.write_bundle(
+                    "patch-order.json",
+                    {
+                        "version": 1,
+                        "patch_id": "patch-order",
+                        "activation_height": 12,
+                        "changes": [{"key": "con_test.data", "value": [nested, 3]}],
+                    },
+                )
+                manager.load_patches(bundle)
+                digest = manager.local_bundles["patch-order"].bundle_hash
+                self.schedule_bundle(patch_id="patch-order", bundle_hash=digest, height=12)
+                execution, _ = manager.apply_patches_for_block(12, 123456)
+                driver.commit()
+                self.assertEqual(driver.get("con_test.data"), [nested, 3])
+                return digest, execution, compute_driver_state_root(driver)
+
+        first = apply("validator-a", {"z": 1, "a": 2})
+        second = apply("validator-b", {"a": 2, "z": 1})
+        self.assertEqual(first[:2], second[:2])
+        self.assertEqual(first[2], second[2])
+
+    def test_malformed_source_key_cannot_generate_another_contract_ir_write(self):
+        path = self.write_bundle(
+            "patch-source.json",
+            {
+                "version": 1,
+                "patch_id": "patch-source",
+                "activation_height": 12,
+                "changes": [{"key": "con_test.__source__.extra", "value": "a = 1"}],
+            },
+        )
+        with self.assertRaisesRegex(ValueError, "__source__"):
+            self.manager.load_patches(path)
+
     def test_build_applied_patches_for_source_patch_includes_vm_ir(self):
         self.write_bundle(
             "patch-source.json",

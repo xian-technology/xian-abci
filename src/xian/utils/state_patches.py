@@ -72,7 +72,9 @@ def _validate_patched_keys(bundle_file: Path, key: str) -> None:
     """Refuse a change whose writes LMDB cannot store: it would fail at Commit."""
     contract_name, _, variable = key.partition(".")
     written = [key]
-    if variable.split(".", 1)[0] == "__source__":
+    if variable.startswith("__source__."):
+        raise ValueError(f"{bundle_file} must patch source at contract_name.__source__")
+    if variable == "__source__":
         written.append(f"{contract_name}.{XIAN_VM_V1_IR_KEY}")
     for written_key in written:
         try:
@@ -189,10 +191,13 @@ def _normalize_change(bundle_file: Path, raw_change: object) -> dict[str, Any]:
     if not isinstance(key, str) or key == "":
         raise ValueError(f"{bundle_file} contains a patch change with no key")
     _validate_patch_key(bundle_file, key)
-    _validate_patch_value(bundle_file, key, decode_wire_numbers(raw_change.get("value")))
+    # The bundle hash sorts object keys recursively. LMDB preserves their
+    # order, so apply that same canonical representation on every validator.
+    value = loads_wire_json(_canonical_json(raw_change.get("value")))
+    _validate_patch_value(bundle_file, key, decode_wire_numbers(value))
     return {
         "key": key,
-        "value": raw_change.get("value"),
+        "value": value,
         "comment": raw_change.get("comment", ""),
     }
 
@@ -552,9 +557,8 @@ class StatePatchManager:
         applied_changes: list[dict[str, Any]] = []
         for change in bundle.changes:
             applied_changes.append(dict(change))
-            parts = change["key"].split(".")
-            if len(parts) > 1 and parts[1] == "__source__":
-                contract_name = parts[0]
+            contract_name, _, variable = change["key"].partition(".")
+            if variable == "__source__":
                 normalized_source, vm_ir_json = build_contract_artifacts_from_source(change)
                 applied_changes[-1]["value"] = normalized_source
                 applied_changes.append(
@@ -629,22 +633,8 @@ class StatePatchManager:
         )
         changes = {entry["key"]: entry["value"] for entry in execution.bundle.changes}
         _validate_authority_changes(self.raw_driver.get_var, changes, self.raw_driver.get)
-        for change in execution.bundle.changes:
-            key = change["key"]
-            value = change["value"]
-
-            parts = key.split(".")
-            if len(parts) > 1 and parts[1] == "__source__":
-                contract_name = parts[0]
-                normalized_source, vm_ir_json = build_contract_artifacts_from_source(change)
-                self.raw_driver.set(key, normalized_source)
-                self.raw_driver.set(
-                    f"{contract_name}.{XIAN_VM_V1_IR_KEY}",
-                    vm_ir_json,
-                )
-                continue
-
-            self.raw_driver.set(key, decode_wire_numbers(value))
+        for change in execution.applied_changes:
+            self.raw_driver.set(change["key"], decode_wire_numbers(change["value"]))
 
     def _mark_patch_applied(
         self,
