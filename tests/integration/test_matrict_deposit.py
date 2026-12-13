@@ -118,3 +118,16 @@ def test_real_two_note_deposit_checks_openings_and_rolls_back_invalid_note(tmp_p
             validate_genesis_execution_policy(state, checkpoint=True)
     finally:
         client.close()
+
+
+def test_private_genesis_pins_the_shipped_canonical_contracts():
+    import hashlib
+
+    from xian_compiler_core import compile_contract_artifact
+
+    from xian.matrict import CURRENCY_HASH, SOURCE_HASH
+
+    sources = Path(__file__).resolve().parents[3] / "xian-configs/contracts"
+    for name, expected in ((POOL, SOURCE_HASH), ("currency", CURRENCY_HASH)):
+        artifact = compile_contract_artifact(name, (sources / f"{name}.s.py").read_text())
+        assert hashlib.sha256(artifact["source"].encode()).hexdigest() == expected, name
