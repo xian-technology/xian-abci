@@ -27,6 +27,7 @@ const CHAIN: &str = "chain";
 // start against its existing application checkpoint.
 const PRUNED_CHAIN: &str = "pruned_chain/1";
 const PENDING: &str = "pending";
+const LOCAL_DRAFT: &str = "local_proposal_draft";
 // Legacy records in this slot start with a nonzero Postcard block height.
 const PENDING_BLOCK_PREFIX: &[u8] = b"\0xian-block/1";
 
@@ -320,6 +321,7 @@ impl Store {
             }
             let key = chain_key(&meta)?;
             meta.insert(key, postcard::to_allocvec(&state)?.as_slice())?;
+            meta.remove(LOCAL_DRAFT)?;
             remove_proposal_inputs(&write, decision.height)?;
             evidence::remove_included(&write, included_evidence)?;
         }
@@ -372,6 +374,25 @@ impl Store {
         Ok(Some((postcard::from_bytes(data.value())?, offset as usize)))
     }
 
+    pub fn stage_local_draft(&self, height: u64, round: u32, block: &Bytes) -> Result<()> {
+        self.insert_record(LOCAL_DRAFT, &(height, round, block))
+    }
+
+    pub fn local_draft(&self, height: u64, round: u32) -> Result<Option<Bytes>> {
+        let read = self.0.begin_read()?;
+        let meta = read.open_table(STATE)?;
+        let Some(record) = meta.get(LOCAL_DRAFT)? else {
+            return Ok(None);
+        };
+        let (stored_height, stored_round, block): (u64, u32, Bytes) =
+            postcard::from_bytes(record.value())?;
+        ensure!(
+            (height, round) == (stored_height, stored_round),
+            "unfinished local proposal is for a different height or round"
+        );
+        Ok(Some(block))
+    }
+
     pub fn save_part(
         &self,
         part: &ProposalPart,
@@ -388,6 +409,7 @@ impl Store {
             }
             if let Some(round) = local_round {
                 local.insert((part.height.0, round), &id.0)?;
+                write.open_table(STATE)?.remove(LOCAL_DRAFT)?;
             }
         }
         write.commit()?;
