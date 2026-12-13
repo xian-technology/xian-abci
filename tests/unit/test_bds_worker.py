@@ -55,6 +55,7 @@ class BdsWorkerTests(unittest.IsolatedAsyncioTestCase):
         )
         bds.initialize_storage = AsyncMock()
         bds.db.fetchrow = AsyncMock(return_value=_indexed_span(4))
+        bds._verify_native_tip = AsyncMock()
         committed = asyncio.Event()
         sampled = asyncio.Queue()
         height = 4
@@ -75,6 +76,7 @@ class BdsWorkerTests(unittest.IsolatedAsyncioTestCase):
             committed.set()
             self.assertEqual(await asyncio.wait_for(sampled.get(), 1), 5)
             bds._reindexer.index_block.assert_awaited_once_with(5)
+            bds._verify_native_tip.assert_awaited_once_with(4)
         finally:
             await bds.close()
 
@@ -86,6 +88,7 @@ class BdsWorkerTests(unittest.IsolatedAsyncioTestCase):
         )
         bds.initialize_storage = AsyncMock()
         bds.db.fetchrow = AsyncMock(return_value=_indexed_span(4))
+        bds._verify_native_tip = AsyncMock()
         queried, indexed = asyncio.Event(), asyncio.Event()
         published = 4
 

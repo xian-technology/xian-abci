@@ -618,6 +618,7 @@ def balance_of(address: str):
                 bds.db.pool = _FakePool(connection)
 
                 self.assertFalse(await bds.persist_block(payload))
+                self.assertFalse(bds.index_ready)
                 self.assertEqual(connection.fetchrow_calls, [(sql.select_block_identity(), (12,))])
                 self.assertEqual(
                     [query for query, _ in connection.execute_calls], [sql.lock_block_projection()]

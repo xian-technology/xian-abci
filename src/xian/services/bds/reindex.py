@@ -43,6 +43,8 @@ class RpcBlockSource(Protocol):
 
     async def latest_height(self) -> int: ...
 
+    async def earliest_height(self) -> int: ...
+
     async def block(self, height: int) -> dict[str, Any]: ...
 
     async def block_results(self, height: int) -> dict[str, Any]: ...
@@ -202,6 +204,13 @@ async def read_finalized_checkpoint(
     return block_hash.upper(), finalized_app_hash(results)
 
 
+def _parent_identity(header: dict) -> dict[str, str]:
+    return {
+        "hash": header.get("last_block_id", {}).get("hash", "").upper(),
+        "app_hash": header.get("app_hash", "").upper(),
+    }
+
+
 def _validate_block_coordinates(
     header: dict, results: dict, height: int, chain_id: str | None
 ) -> None:
@@ -257,6 +266,16 @@ class BdsReindexer:
         if not self._policy_validated:
             await _validate_source_policies(self.block_source, self.trusted_block_source)
             self._policy_validated = True
+
+    async def index_checkpoint(self, height: int) -> tuple[str, str]:
+        # At the retention boundary the next block still commits to both hashes.
+        if await self.block_source.earliest_height() == height + 1:
+            block, results = await self._read_committed_block(height + 1)
+            header = block["block"]["header"]
+            _validate_block_coordinates(header, results, height + 1, self.chain_id)
+            parent = _parent_identity(header)
+            return parent["hash"], parent["app_hash"]
+        return await read_finalized_checkpoint(self.block_source, height, self.chain_id)
 
     async def build_plan(
         self,
@@ -371,10 +390,7 @@ class BdsReindexer:
                 "height": int(header["height"]),
                 "hash": str(block_response["block_id"]["hash"]).upper(),
                 "nanos": timestamp.ToNanoseconds(),
-                "parent": {
-                    "hash": header.get("last_block_id", {}).get("hash", "").upper(),
-                    "app_hash": header.get("app_hash", "").upper(),
-                },
+                "parent": _parent_identity(header),
             },
             block_time=block_time,
             app_hash=finalized_app_hash(block_results),

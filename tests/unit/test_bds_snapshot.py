@@ -243,10 +243,50 @@ class BdsSnapshotRecoveryTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(RuntimeError, "block 13"):
                 await reindexer.index_block(13)
             self.assertIsNone(await self.bds.get_block(13))
+            self.assertFalse(self.bds.index_ready)
         header.update(last_block_id={"hash": "block-12"}, app_hash=parent_root)
         await reindexer.index_block(13)
         await reindexer.index_block(13)
         self.assertEqual((await self.bds.get_block(13))["block_hash"], "BLOCK-13")
+        self.assertTrue(self.bds.index_ready)
+
+    async def test_native_follower_checks_existing_tip_even_without_a_new_block(self):
+        genesis = _chain_genesis()
+        await self.bds.initialize_storage(genesis, reset=True)
+        source = _FakeBlockSource()
+        source.earliest_height = AsyncMock(return_value=1)
+        patches = Mock()
+        patches.build_applied_patches_for_block.return_value = (None, [])
+        self.bds._reindexer = BdsReindexer(
+            bds=self.bds, block_source=source, state_patch_manager=patches, chain_id="test-chain"
+        )
+        header = {"chain_id": "test-chain", "height": "1", "time": "2026-01-01T00:00:01Z"}
+        source.blocks[1] = {"block_id": {"hash": "BLOCK-1"}, "block": {"header": header}}
+        await self.bds._refresh_indexed_height(native=True)
+        source.earliest_height.assert_not_awaited()
+        self.assertTrue((await self.bds.get_status())["index_ready"])
+        await self.bds._reindexer.index_block(1)
+        await self.bds.initialize_storage(genesis)
+        source.blocks[1]["block_id"]["hash"] = "ANOTHER-RUN"
+        with self.assertRaisesRegex(BdsHistoryError, "block 1"):
+            await self.bds._refresh_indexed_height(native=True)
+        self.assertFalse(self.bds.index_ready)
+        self.assertFalse((await self.bds.get_status())["index_ready"])
+
+        source.blocks[1]["block_id"]["hash"] = "BLOCK-1"
+        await self.bds._refresh_indexed_height(native=True)
+        self.assertTrue(self.bds.index_ready)
+        await self.bds.initialize_storage(genesis)
+        source.earliest_height.return_value = 2
+        del source.blocks[1]
+        successor = dict(header, height="2", last_block_id={"hash": "BLOCK-1"}, app_hash="00" * 32)
+        source.blocks[2] = {"block_id": {"hash": "BLOCK-2"}, "block": {"header": successor}}
+        with self.assertRaisesRegex(BdsHistoryError, "block 1"):
+            await self.bds._refresh_indexed_height(native=True)
+        self.assertFalse(self.bds.index_ready)
+        successor["app_hash"] = bytes(range(32)).hex()
+        await self.bds._refresh_indexed_height(native=True)
+        self.assertTrue(self.bds.index_ready)
 
     async def test_failed_import_preserves_committed_database_and_spool(self):
         directory = self.directory

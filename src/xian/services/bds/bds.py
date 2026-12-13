@@ -639,6 +639,7 @@ class BDS:
         running = self._catchup_task is not None and not self._catchup_task.done()
         return {
             "worker_running": running,
+            "index_ready": self.index_ready,
             "catchup_running": running,
             "queue_depth": 0,
             "queue_capacity": 0,
@@ -665,16 +666,28 @@ class BDS:
             "alerts": alerts,
         }
 
-    async def _refresh_indexed_height(self) -> int | None:
+    async def _refresh_indexed_height(self, *, native: bool = False) -> int | None:
+        self._history_checked = False
         span = await self.db.fetchrow(sql.select_indexed_block_span())
         try:
             self._indexed_height = self._validated_indexed_height(span)
+            if native and self._indexed_height:
+                await self._verify_native_tip(self._indexed_height)
         except BdsHistoryError as exc:
             self._record_history_gap(exc)
             raise
         self._history_checked = True
         self._history_error = None
         return self._indexed_height
+
+    async def _verify_native_tip(self, height: int) -> None:
+        tip = await self.db.fetchrow(sql.select_indexed_tip())
+        checkpoint = await self._reindexer.index_checkpoint(height)
+        if tip["indexed_height"] != height or checkpoint != (
+            tip["indexed_block_hash"],
+            tip["indexed_app_hash"],
+        ):
+            raise BdsHistoryError(f"BDS tip disagrees with native block {height}")
 
     def _record_history_gap(self, error: BdsHistoryError) -> None:
         self._history_error = str(error)
@@ -716,7 +729,7 @@ class BDS:
                     await self.initialize_storage(genesis)
                     initialized = True
                 if not self._history_checked:
-                    await self._refresh_indexed_height()
+                    await self._refresh_indexed_height(native=native)
 
                 block_committed.clear()
                 local_height = committed_block_meta()["height"]
@@ -988,6 +1001,10 @@ class BDS:
                         )
 
                     await self._write_block_projection(connection, payload, created_at)
+        except BdsHistoryError as exc:
+            self._record_history_gap(exc)
+            logger.bind(block_height=height).error("BDS history check failed: {}", exc)
+            return False
         except Exception:
             logger.bind(block_height=height).exception("Failed to persist block to BDS")
             return False
@@ -1069,16 +1086,7 @@ class BDS:
             raise RuntimeError(f"BDS block insert conflicted but height {height} is absent")
         if existing["block_hash"] == block_hash and existing["app_hash"] == app_hash:
             return True
-        logger.error(
-            "BDS block identity mismatch at height {}: indexed "
-            "block_hash={} app_hash={}, incoming block_hash={} app_hash={}",
-            height,
-            existing["block_hash"],
-            existing["app_hash"],
-            block_hash,
-            app_hash,
-        )
-        return False
+        raise BdsHistoryError(f"BDS block identity mismatch at height {height}")
 
     @staticmethod
     def _transaction_values(
