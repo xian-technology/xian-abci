@@ -224,7 +224,9 @@ finalized root before recovery.
 BDS wakes after commit and pulls each missing block and its execution receipts
 from local node RPC by default. The Postgres block row and all its projections
 commit in one transaction at the next height, respecting the genesis initial
-height. A database with missing historical blocks reports `index_history_gap`
+height. For each subsequent RPC block, the indexer checks its parent block
+hash and prior application hash against the locked index tip. A database
+with missing historical blocks reports `index_history_gap`
 and withholds its indexed height. Recover by restoring a verified BDS snapshot
 or stopping the writer and running `xian-bds-reindex --home /path/to/node/app --reset`
 from the chain's initial height. Reset preserves legacy spool files. An explicit

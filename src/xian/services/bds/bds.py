@@ -958,18 +958,20 @@ class BDS:
             async with self.db.acquire() as connection:
                 async with connection.transaction(isolation="read_committed"):
                     await connection.execute(sql.lock_block_projection())
-                    indexed_height = await self._projection_tip(connection)
-                    if indexed_height is not None and height <= indexed_height:
+                    tip = await self._projection_tip(connection)
+                    if tip is None:
+                        raise BdsHistoryError("Initialize BDS genesis before indexing blocks")
+                    indexed_height = tip["indexed_height"]
+                    if height <= indexed_height:
                         return await self._matches_indexed_block(
                             connection, height, block_hash, payload.app_hash
                         )
-                    if indexed_height is None:
-                        raise BdsHistoryError("Initialize BDS genesis before indexing blocks")
                     next_height = max(indexed_height + 1, self.first_height)
                     if height != next_height:
                         raise BdsHistoryError(
                             f"Expected BDS block {next_height}, received {height}"
                         )
+                    self._verify_parent(tip, payload.block_meta)
                     inserted_height = await connection.fetchval(
                         sql.insert_block(),
                         height,
@@ -1038,13 +1040,25 @@ class BDS:
         await batches.flush(connection)
         await _write_state_changes(connection, payload.block_meta, created_at, batches.state_writes)
 
-    async def _projection_tip(self, connection) -> int | None:
-        if self._history_checked:
-            return await connection.fetchval("SELECT MAX(height) FROM blocks")
-        span = await connection.fetchrow(sql.select_indexed_block_span())
-        height = self._validated_indexed_height(span)
-        self._history_checked = True
-        return height
+    async def _projection_tip(self, connection):
+        if not self._history_checked:
+            span = await connection.fetchrow(sql.select_indexed_block_span())
+            self._validated_indexed_height(span)
+            self._history_checked = True
+        return await connection.fetchrow(sql.select_indexed_tip())
+
+    @staticmethod
+    def _verify_parent(tip, block_meta: dict) -> None:
+        # Height zero is synthetic. Only legacy spool entries omit the RPC parent.
+        if tip["indexed_height"] == 0 or "parent" not in block_meta:
+            return
+        if block_meta["parent"] != {
+            "hash": tip["indexed_block_hash"],
+            "app_hash": tip["indexed_app_hash"],
+        }:
+            raise BdsHistoryError(
+                f"BDS block {block_meta['height']} does not extend indexed history"
+            )
 
     @staticmethod
     async def _matches_indexed_block(

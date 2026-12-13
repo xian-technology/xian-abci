@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import asyncpg
@@ -18,6 +18,7 @@ from xian.node_setup import genesis_sha256
 from xian.services.bds import sql
 from xian.services.bds.bds import BDS, BdsHistoryError
 from xian.services.bds.config import BdsConfig
+from xian.services.bds.reindex import BdsReindexer
 from xian.services.bds.snapshot import (
     SNAPSHOT_FORMAT_VERSION,
     TABLE_SPECS,
@@ -211,6 +212,41 @@ class BdsSnapshotRecoveryTests(unittest.IsolatedAsyncioTestCase):
         await self.bds.db.execute("DELETE FROM bds_meta WHERE key = 'genesis_sha256'")
         with self.assertRaisesRegex(BdsHistoryError, "genesis"):
             await self.bds.initialize_storage(genesis)
+
+    async def test_reindex_refuses_to_join_distinct_histories_of_the_same_genesis(self):
+        genesis = _chain_genesis(first_height=12)
+        await self.bds.initialize_storage(genesis, reset=True)
+        source = _FakeBlockSource()
+        patches = Mock()
+        patches.build_applied_patches_for_block.return_value = (None, [])
+        reindexer = BdsReindexer(
+            bds=self.bds, block_source=source, state_patch_manager=patches, chain_id="test-chain"
+        )
+        for height in (12, 13):
+            source.blocks[height] = {
+                "block_id": {"hash": f"BLOCK-{height}"},
+                "block": {
+                    "header": {
+                        "chain_id": "test-chain",
+                        "height": str(height),
+                        "time": f"2026-01-01T00:00:{height}Z",
+                        "last_block_id": {"hash": ""},
+                        "app_hash": "",
+                    }
+                },
+            }
+        await reindexer.index_block(12)
+        header = source.blocks[13]["block"]["header"]
+        parent_root = bytes(range(32)).hex()
+        for block_hash, app_hash in (("OTHER", parent_root), ("BLOCK-12", "00" * 32)):
+            header.update(last_block_id={"hash": block_hash}, app_hash=app_hash)
+            with self.assertRaisesRegex(RuntimeError, "block 13"):
+                await reindexer.index_block(13)
+            self.assertIsNone(await self.bds.get_block(13))
+        header.update(last_block_id={"hash": "block-12"}, app_hash=parent_root)
+        await reindexer.index_block(13)
+        await reindexer.index_block(13)
+        self.assertEqual((await self.bds.get_block(13))["block_hash"], "BLOCK-13")
 
     async def test_failed_import_preserves_committed_database_and_spool(self):
         directory = self.directory

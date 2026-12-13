@@ -371,6 +371,10 @@ class BdsReindexer:
                 "height": int(header["height"]),
                 "hash": str(block_response["block_id"]["hash"]).upper(),
                 "nanos": timestamp.ToNanoseconds(),
+                "parent": {
+                    "hash": header.get("last_block_id", {}).get("hash", "").upper(),
+                    "app_hash": header.get("app_hash", "").upper(),
+                },
             },
             block_time=block_time,
             app_hash=finalized_app_hash(block_results),

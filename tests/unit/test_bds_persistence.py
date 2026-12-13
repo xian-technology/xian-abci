@@ -53,6 +53,8 @@ class _FakeConnection:
         raise AssertionError(f"Unexpected fetchval query: {query}")
 
     async def fetchrow(self, query: str, *args):
+        if query == sql.select_indexed_tip():
+            return {"indexed_height": 11 if self.block_identity is None else 12}
         if query == sql.select_indexed_block_span():
             last = 11 if self.block_identity is None else 12
             return {
