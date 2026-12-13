@@ -357,3 +357,13 @@ Current-bundle genesis, integration and system tests run alongside this corpus.
 ### Execution revision 17
 
 The replay corpus excludes the retired BN254 verifier and its registry fixtures. The prior revision and its complete pairing corpus remain in xian-abci commit `e95ee640ca95575464f6ebbf614710f09f747c3c`. Removing those initial contracts and registry values changes the base application hash for each current corpus. The execution fence and gas schedule also change the rooted genesis policy. The ordinary transfer, rewards, value and owner receipts were compared before updating the rooted checkpoint fixtures. The deployment corpus includes a submission referring to the retired implicit host and captures its deterministic refusal and downstream balance effects.
+
+### Execution revision 18
+
+Nested calls receive credit only for their own work. Factories and their
+constructors see pending writes in transaction order, and a constructor
+cannot reuse a name under construction. Two captures with these rules
+matched. All ten ordinary block, view and simulation files matched the
+previous bytes. For all nine system blocks the rooted policy changed the
+application hash. Clearing that field from each decoded FinalizeBlock
+response left byte-identical responses and the receipts matched.

@@ -20,7 +20,7 @@ def policy_state(value=None):
 def test_policy_requires_exact_current_identifiers():
     expected = {
         "account_authorization_revision": "xian-account-authorization-2",
-        "execution_revision": "xvm-execution-17",
+        "execution_revision": "xvm-execution-18",
         "gas_schedule": "xvm-gas-8",
         "bytecode_version": "xvm-2",
         "set_codec": "xian-set-1",
@@ -187,23 +187,7 @@ def test_fresh_bootstrap_accepts_existing_empty_database(tmp_path):
     assert policy.validate_persisted_execution_policy(tmp_path)
 
 
-@pytest.fixture(
-    params=[
-        "xvm-execution-2",
-        "xvm-execution-3",
-        "xvm-execution-4",
-        "xvm-execution-5",
-        "xvm-execution-6",
-        "xvm-execution-7",
-        "xvm-execution-8",
-        "xvm-execution-9",
-        "xvm-execution-10",
-        "xvm-execution-11",
-        "xvm-execution-12",
-        "xvm-execution-13",
-        "xvm-execution-14",
-    ]
-)
+@pytest.fixture(params=[f"xvm-execution-{version}" for version in range(2, 18)])
 def previous_policy(request):
     return policy.current_execution_policy() | {"execution_revision": request.param}
 
@@ -316,5 +300,5 @@ def test_installed_native_runtimes_match_the_node_policy():
     from xian.execution_engine import build_vm_runtime
 
     runtime = build_vm_runtime()
-    assert runtime.runtime_info["execution_revision"] == "xvm-execution-17"
+    assert runtime.runtime_info["execution_revision"] == "xvm-execution-18"
     assert runtime.runtime_info["compiler_admission_revision"] == "xian-admission-9"
