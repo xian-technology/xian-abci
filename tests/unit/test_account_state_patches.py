@@ -115,10 +115,11 @@ def test_transition_must_fit_the_genesis_transaction_budget():
 
 @pytest.mark.parametrize("section", ["genesis", "rewards"])
 def test_imported_strict_genesis_requires_custody_for_funded_accounts(section):
-    from xian.execution_policy import current_execution_policy, validate_genesis_execution_policy
-
     from nacl.signing import SigningKey
     from xian_accounts import hybrid
+
+    from xian.account_registry import validate_account_genesis
+    from xian.execution_policy import current_execution_policy, validate_genesis_execution_policy
 
     def public_keys():
         public, _ = hybrid.backend().generate_keypair()
@@ -136,11 +137,17 @@ def test_imported_strict_genesis_requires_custody_for_funded_accounts(section):
     }
     validate_genesis_execution_policy(state)
     state[section].append({"key": "currency.balances:" + account, "value": {"__fixed__": "0.01"}})
-    with pytest.raises(ValueError, match="custody records for " + account):
-        validate_genesis_execution_policy(state)
+    for validate in (validate_account_genesis, validate_genesis_execution_policy):
+        with pytest.raises(ValueError, match="custody records for " + account):
+            validate(state)
     # A running chain may have funded self-certifying accounts awaiting creation.
     validate_genesis_execution_policy(state, checkpoint=True)
     validate_genesis_execution_policy(state | {"number": "1"})
+    legacy = {"version": 1, "transition_chi": 1000, "enrollment_open": True}
+    old_policy = {"key": "_accounts.policy", "value": legacy}
+    validate_genesis_execution_policy(
+        state | {"genesis": [state["genesis"][0], old_policy, *state["genesis"][2:]]}
+    )
     record = hybrid.AccountRecord(0, public_keys(), public_keys())
     state["genesis"].append({"key": "_accounts.records:" + account, "value": record.to_dict()})
     validate_genesis_execution_policy(state)
