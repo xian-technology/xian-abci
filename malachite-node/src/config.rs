@@ -198,7 +198,7 @@ pub struct Genesis {
     pub chain_id: String,
     pub time_nanos: u64,
     pub domain: [u8; 32],
-    pub expected_app_hash: Option<[u8; 32]>,
+    pub expected_app_hash: [u8; 32],
     pub validators: ValidatorSet,
     pub block_bytes: usize,
     pub evidence_bytes: usize,
@@ -231,16 +231,7 @@ impl Genesis {
             document["abci_genesis"]["genesis"].is_array(),
             "missing Xian genesis state"
         );
-        let expected_app_hash = document
-            .pointer("/abci_genesis/hash")
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-            .map(|value| {
-                let mut hash = [0; 32];
-                hex::decode_to_slice(value, &mut hash)?;
-                Ok::<_, hex::FromHexError>(hash)
-            })
-            .transpose()?;
+        let expected_app_hash = genesis_app_hash(&document["abci_genesis"])?;
         let validators = genesis_validators(&document)?;
         let block_bytes = genesis_block_limit(&document)?;
         let evidence_bytes = usize::try_from(integer(
@@ -284,6 +275,21 @@ impl Genesis {
             ..Default::default()
         })
     }
+}
+
+fn genesis_app_hash(state: &Value) -> Result<[u8; 32]> {
+    ensure!(
+        state
+            .get("number")
+            .is_none_or(|value| value == 0 || value == "0"),
+        "Malachite requires a fresh genesis at application height zero"
+    );
+    let mut hash = [0; 32];
+    let encoded = state["hash"]
+        .as_str()
+        .context("missing genesis application root")?;
+    hex::decode_to_slice(encoded, &mut hash).context("invalid genesis application root")?;
+    Ok(hash)
 }
 
 fn genesis_validators(document: &Value) -> Result<ValidatorSet> {
@@ -403,9 +409,64 @@ pub fn read_validator_updates(updates: &[wire::ValidatorUpdate]) -> Result<Vec<V
 }
 
 #[cfg(test)]
+pub(crate) fn test_genesis_document() -> Value {
+    let key = PrivateKey::from([5; 32]).public_key();
+    let suite = key.suite();
+    serde_json::json!({
+        "chain_id": "local-check",
+        "genesis_time": "2026-01-01T00:00:00Z",
+        "consensus_params": {
+            "validator": {"pub_key_types": [suite.genesis_name()]},
+            "evidence": {"max_bytes": 1024},
+        },
+        "validators": [{
+            "power": "1",
+            "pub_key": {"type": suite.genesis_key_type(), "value": STANDARD.encode(key.as_bytes())},
+        }],
+        "abci_genesis": {"genesis": [], "number": "0", "hash": hex::encode([2; 32])},
+    })
+}
+
+#[cfg(test)]
 mod identity_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn native_genesis_requires_the_fresh_application_commitment() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("genesis.json");
+        let mut document = test_genesis_document();
+        let read = |doc: &Value| {
+            std::fs::write(&path, doc.to_string()).unwrap();
+            Genesis::read(&path)
+        };
+        read(&document).unwrap();
+        for height in [json!("1"), json!(1), json!(false), json!("00")] {
+            document["abci_genesis"]["number"] = height;
+            assert!(read(&document).is_err(), "accepted non-genesis height");
+        }
+        document["abci_genesis"]["number"] = json!(0);
+        read(&document).unwrap();
+        let state = document["abci_genesis"].as_object_mut().unwrap();
+        state.remove("number");
+        read(&document).unwrap();
+        document["abci_genesis"]
+            .as_object_mut()
+            .unwrap()
+            .remove("hash");
+        assert!(
+            read(&document).is_err(),
+            "accepted missing application hash"
+        );
+        for hash in [json!(false), json!(""), json!("ff"), json!("x".repeat(64))] {
+            document["abci_genesis"]["hash"] = hash;
+            assert!(
+                read(&document).is_err(),
+                "accepted invalid application hash"
+            );
+        }
+    }
 
     #[test]
     fn keygen_reports_the_public_validator_identity_for_each_suite() {

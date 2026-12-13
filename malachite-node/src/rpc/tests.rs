@@ -714,7 +714,7 @@ async fn sync_submissions_wait_in_the_bounded_rpc_queue_during_a_block() {
         chain_id: "test".into(),
         time_nanos: 1,
         domain: [0; 32],
-        expected_app_hash: None,
+        expected_app_hash: [0; 32],
         validators: ValidatorSet::new(vec![Validator::new(public, 1)]).unwrap(),
         block_bytes: 4096,
         evidence_bytes: 4096,

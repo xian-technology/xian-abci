@@ -332,11 +332,11 @@ async fn verify_chain(
     verify_proof(state, decision, &header.successor).await
 }
 
-async fn verify_proof(
+async fn verify_head(
     state: &ChainState,
-    head: Decision,
-    successor: &CertifiedValue,
-) -> Result<()> {
+    head: &Decision,
+    verifier: &XianVerifier,
+) -> Result<BlockId> {
     let last = state
         .last_validators
         .as_ref()
@@ -352,12 +352,42 @@ async fn verify_proof(
             && head_value.time_nanos == state.time_nanos
             && head.app_hash == state.app_hash
             && &head.validators == last
-            && head.upcoming_validators == state.next_validators
-            && head.certificate == state.certificate,
+            && head.upcoming_validators == state.next_validators,
         "inconsistent snapshot head or validator context"
     );
+    // Decided persists the first quorum with the block. Finalized can add
+    // late precommits to the chain state without rewriting the block.
+    let decided: ExtendedCertificate = XianCodec.decode(head.certificate.clone())?;
+    ensure!(
+        decided.height.0 == state.height && decided.value_id == head_id,
+        "decision certificate does not bind the snapshot head"
+    );
+    verifier
+        .verify_certificate(&decided.trim_vote_extensions(), last)
+        .await?;
+    if head.certificate != state.certificate {
+        let finalized: ExtendedCertificate = XianCodec.decode(state.certificate.clone())?;
+        ensure!(
+            finalized.height == decided.height
+                && finalized.value_id == head_id
+                && finalized.round == decided.round,
+            "finalized certificate does not bind the snapshot decision"
+        );
+        verifier
+            .verify_certificate(&finalized.trim_vote_extensions(), last)
+            .await?;
+    }
+    Ok(head_id)
+}
+
+async fn verify_proof(
+    state: &ChainState,
+    head: Decision,
+    successor: &CertifiedValue,
+) -> Result<()> {
     let verifier = XianVerifier::new(state.domain);
-    let head_certificate: ExtendedCertificate = XianCodec.decode(head.certificate)?;
+    let head_id = verify_head(state, &head, &verifier).await?;
+    let last = &head.validators;
     let next_value = BlockValue::decode(&successor.value)?;
     let next_certificate: ExtendedCertificate = XianCodec.decode(successor.certificate.clone())?;
     let previous: CommitCertificate<XianContext> = XianCodec.decode(
@@ -371,9 +401,7 @@ async fn verify_proof(
         .checked_add(1)
         .context("invalid snapshot height")?;
     ensure!(
-        head_certificate.height.0 == state.height
-            && head_certificate.value_id == head_id
-            && previous.height.0 == state.height
+        previous.height.0 == state.height
             && previous.value_id == head_id
             && next_value.height == next_height
             && next_certificate.height.0 == next_height
@@ -382,9 +410,6 @@ async fn verify_proof(
             && next_value.previous_app_hash == state.app_hash,
         "successor certificate does not bind the snapshot application root and block"
     );
-    verifier
-        .verify_certificate(&head_certificate.trim_vote_extensions(), last)
-        .await?;
     verifier.verify_certificate(&previous, last).await?;
     verifier
         .verify_certificate(
@@ -532,29 +557,107 @@ fn install(staged: &Path, target: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use base64::{Engine as _, engine::general_purpose::STANDARD};
 
     use super::*;
-    use crate::consensus::{PrivateKey, SignatureSuite};
+    use malachitebft_core_types::{Context as _, NilOrVal, Round};
+    use malachitebft_signing::Signer;
+
+    use crate::consensus::{Address, Height, PrivateKey, Validator, ValidatorSet, XianSigner};
+
+    async fn certify(block: &BlockValue, signers: &[XianSigner]) -> ExtendedCertificate {
+        let height = Height(block.height);
+        let id = block.id();
+        let mut votes = Vec::new();
+        for signer in signers {
+            let address = Address::from_public_key(signer.public_key());
+            let vote = XianContext.new_precommit(height, Round::ZERO, NilOrVal::Val(id), address);
+            votes.push(signer.sign_vote(vote).await.unwrap().unwrap());
+        }
+        ExtendedCertificate::from_votes(height, Round::ZERO, id, votes)
+    }
+
+    #[tokio::test]
+    async fn snapshot_accepts_late_precommits_but_requires_both_head_quorums() {
+        let domain = [8; 32];
+        let signers = [1, 2, 3, 4].map(|n| XianSigner::new(domain, PrivateKey::from([n; 32])));
+        let validators = ValidatorSet::new(
+            signers
+                .iter()
+                .map(|s| Validator::new(s.public_key().clone(), 1))
+                .collect(),
+        )
+        .unwrap();
+        let block = BlockValue {
+            height: 1,
+            time_nanos: 20,
+            proposer: validators.validators()[0].address,
+            previous_app_hash: vec![0; 32],
+            txs: vec![],
+            previous_commit: None,
+            evidence: vec![],
+        };
+        let decided = certify(&block, &signers[..3]).await;
+        let finalized = certify(&block, &signers).await;
+        let head = || Decision {
+            height: block.height,
+            time_nanos: block.time_nanos,
+            hash: block.id().0,
+            previous_hash: None,
+            value: block.encode().unwrap(),
+            certificate: XianCodec.encode(&decided).unwrap(),
+            validators: validators.clone(),
+            upcoming_validators: validators.clone(),
+            response: vec![],
+            app_hash: vec![9; 32],
+        };
+        let mut state = ChainState {
+            domain,
+            height: block.height,
+            time_nanos: block.time_nanos,
+            hash: Some(block.id().0),
+            app_hash: head().app_hash,
+            earliest: None,
+            last_validators: Some(validators.clone()),
+            certificate: XianCodec.encode(&finalized).unwrap(),
+            current_validators: validators.clone(),
+            next_validators: validators.clone(),
+        };
+        let next = BlockValue {
+            height: 2,
+            time_nanos: 21,
+            proposer: validators.validators()[1].address,
+            previous_app_hash: state.app_hash.clone(),
+            previous_commit: Some(
+                XianCodec
+                    .encode(&decided.trim_vote_extensions())
+                    .unwrap()
+                    .to_vec(),
+            ),
+            txs: vec![],
+            evidence: vec![],
+        };
+        let successor = CertifiedValue {
+            value: next.encode().unwrap(),
+            certificate: XianCodec.encode(&certify(&next, &signers).await).unwrap(),
+        };
+        verify_proof(&state, head(), &successor).await.unwrap();
+
+        let insufficient = XianCodec
+            .encode(&certify(&block, &signers[..2]).await)
+            .unwrap();
+        let mut invalid = head();
+        invalid.certificate = insufficient.clone();
+        assert!(verify_proof(&state, invalid, &successor).await.is_err());
+        state.certificate = insufficient;
+        assert!(verify_proof(&state, head(), &successor).await.is_err());
+        state.certificate = successor.certificate.clone();
+        assert!(verify_proof(&state, head(), &successor).await.is_err());
+    }
 
     #[tokio::test]
     async fn snapshot_operations_require_matching_application_genesis() {
         let root = TempDir::new().unwrap();
-        let suite = SignatureSuite::Ed25519;
-        let key = PrivateKey::from_seed(suite, [7; 32]).public_key();
-        let mut genesis = json!({
-            "chain_id": "snapshot-chain",
-            "genesis_time": "2026-01-01T00:00:00Z",
-            "abci_genesis": {"genesis": []},
-            "consensus_params": {
-                "validator": {"pub_key_types": [suite.genesis_name()]},
-                "evidence": {"max_bytes": 1024},
-            },
-            "validators": [{
-                "power": "1",
-                "pub_key": {"type": suite.genesis_key_type(), "value": STANDARD.encode(key.as_bytes())},
-            }],
-        });
+        let mut genesis = crate::config::test_genesis_document();
         fs::write(root.path().join("genesis.json"), genesis.to_string()).unwrap();
         crate::config::generate_seed(&root.path().join("network.key"), None).unwrap();
         let app_home = root.path().join("app");

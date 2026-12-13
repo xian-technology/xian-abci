@@ -53,15 +53,9 @@ pub async fn recover(
         );
         let initialized = app.init_chain(genesis.init_request()?).await?;
         ensure!(
-            initialized.app_hash.len() == 32,
-            "invalid genesis application root"
+            initialized.app_hash == genesis.expected_app_hash,
+            "application uses a different genesis state"
         );
-        if let Some(expected) = genesis.expected_app_hash {
-            ensure!(
-                initialized.app_hash == expected,
-                "application uses a different genesis state"
-            );
-        }
         let approved =
             crate::consensus::ValidatorSet::new(read_validator_updates(&initialized.validators)?)?;
         ensure!(

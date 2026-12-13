@@ -373,7 +373,7 @@ fn pending_fixture() -> (Genesis, ChainState, Decision, wire::ResponseFinalizeBl
         chain_id: "xian-recovery-local".into(),
         time_nanos: 10,
         domain: [3; 32],
-        expected_app_hash: Some([0; 32]),
+        expected_app_hash: [0; 32],
         validators: validators.clone(),
         block_bytes: 4096,
         evidence_bytes: 4096,
