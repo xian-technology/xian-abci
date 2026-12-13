@@ -111,3 +111,25 @@ def test_transition_must_fit_the_genesis_transaction_budget():
     }
     with pytest.raises(ValueError, match="transaction chi cap"):
         validate_genesis_execution_policy(state)
+
+
+@pytest.mark.parametrize("section", ["genesis", "rewards"])
+def test_imported_strict_genesis_requires_custody_for_funded_accounts(section):
+    from xian.execution_policy import current_execution_policy, validate_genesis_execution_policy
+
+    account = "ab" * 32
+    state = {
+        "genesis": [
+            {"key": "__execution_policy", "value": current_execution_policy()},
+            {"key": "_accounts.policy", "value": {"version": 2, "transition_chi": 1000}},
+            {"key": "currency.balances:dao", "value": 20},
+            {"key": "currency.balances:" + "cd" * 32, "value": {"__fixed__": "0"}},
+        ],
+        "rewards": [],
+    }
+    validate_genesis_execution_policy(state)
+    state[section].append({"key": "currency.balances:" + account, "value": {"__fixed__": "0.01"}})
+    with pytest.raises(ValueError, match="custody records for " + account):
+        validate_genesis_execution_policy(state)
+    # A running chain may have funded self-certifying accounts awaiting creation.
+    validate_genesis_execution_policy(state, checkpoint=True)

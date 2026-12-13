@@ -16,6 +16,7 @@ from xian.utils.encoding import canonical_json_text
 
 POLICY_KEY = "_accounts.policy"
 RECORD_PREFIX = "_accounts.records:"
+BALANCE_PREFIX = "currency.balances:"
 SYSTEM_CONTRACT = "_accounts"
 # Canonical sorted JSON puts auth first. Both decoders independently validate
 # the complete envelope; this prefix only selects a decoder.
@@ -70,11 +71,22 @@ def _genesis_entries(state):
     return entries
 
 
-def validate_account_genesis(state):
+def _funded_accounts(items):
+    for key, balance in items:
+        if not isinstance(key, str) or not key.startswith(BALANCE_PREFIX):
+            continue
+        account = key[len(BALANCE_PREFIX) :]
+        amount = decode_wire_numbers(balance) if isinstance(balance, dict) else balance
+        if amount and fullmatch(r"[0-9a-f]{64}", account):
+            yield account
+
+
+def validate_account_genesis(state, *, checkpoint=False):
     entries = _genesis_entries(state)
     policy = RegistryPolicy.parse(entries[POLICY_KEY]) if POLICY_KEY in entries else None
     validate_policy_change(None, policy, entries.get("__runtime_features.zk", False))
     validate_transition_budget(policy, entries.get("__fee_policy"))
+    records = set()
     for key, value in entries.items():
         if key in {POLICY_KEY, "__runtime_features.zk", "__fee_policy"}:
             continue
@@ -86,6 +98,14 @@ def validate_account_genesis(state):
         ):
             raise ValueError("invalid genesis account registry entry")
         hybrid.AccountRecord.from_dict(value)
+        records.add(address)
+    if not checkpoint and policy is not None and policy.version == 2:
+        items = (
+            (entry["key"], entry["value"])
+            for section in ("genesis", "rewards")
+            for entry in state.get(section, [])
+        )
+        require_custody(_funded_accounts(items), records)
     return policy
 
 
@@ -119,15 +139,7 @@ def stage_account_genesis(driver, policy, records):
         }
     )
     if parsed is not None and parsed.version == 2:
-        prefix = "currency.balances:"
-        require_custody(
-            (
-                key[len(prefix) :]
-                for key, balance in driver.iter_items(prefix)
-                if balance and fullmatch(r"[0-9a-f]{64}", key[len(prefix) :])
-            ),
-            records,
-        )
+        require_custody(_funded_accounts(driver.iter_items(BALANCE_PREFIX)), records)
     for entry in entries:
         driver.set(entry["key"], entry["value"])
 

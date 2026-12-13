@@ -61,7 +61,7 @@ def validate_genesis_execution_policy(genesis: Mapping, *, checkpoint=False):
     from xian.account_registry import validate_account_genesis
     from xian.matrict import validate_genesis
 
-    accounts = validate_account_genesis(state)
+    accounts = validate_account_genesis(state, checkpoint=checkpoint)
     validate_genesis(state, accounts, checkpoint=checkpoint)
     return accounts
 
