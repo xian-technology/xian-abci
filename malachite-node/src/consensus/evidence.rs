@@ -53,6 +53,10 @@ impl DuplicateVoteEvidence {
         }))
     }
 
+    pub fn signed_votes(&self) -> [&[u8]; 2] {
+        [&self.left, &self.right]
+    }
+
     pub fn size(&self) -> Result<usize> {
         postcard::experimental::serialized_size(self).context("could not size vote evidence")
     }

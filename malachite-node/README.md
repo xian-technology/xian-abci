@@ -140,6 +140,10 @@ chain ID, earliest and latest available heights, and `next_after_height`. Each
 entry contains the RPC `block_id`, `block`, and `block_results` for the same
 durably published block. The header carries the previous application hash, and
 the result carries the application hash after executing the block.
+The `block.evidence.evidence` array includes the native duplicate votes
+carried by the block. Each `xian/MalachiteDuplicateVoteEvidence` record contains
+`value.vote_a` and `value.vote_b`, each with the infraction height, validator
+address and base64-encoded `malachite.signed_vote`.
 
 Persist `next_after_height` after consuming the page and use it as the next
 request's `after_height`. An empty page leaves the cursor unchanged. Omit the

@@ -2,6 +2,8 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::consensus::DuplicateVoteEvidence;
+
 const EPOCH: &str = "1970-01-01T00:00:00Z";
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -41,6 +43,7 @@ pub struct Block {
     pub app_hash: Vec<u8>,
     pub proposer_address: String,
     pub txs: Vec<Vec<u8>>,
+    pub evidence: Vec<DuplicateVoteEvidence>,
     pub tx_results: Vec<ExecutionResult>,
     pub events: Vec<Value>,
     pub validator_updates: Vec<Value>,
@@ -58,13 +61,13 @@ impl Block {
         )
     }
 
-    pub(super) fn rpc_block(&self, chain_id: &str) -> Value {
+    pub(crate) fn rpc_block(&self, chain_id: &str) -> Value {
         json!({
             "block_id": {"hash": hash_hex(self.hash)},
             "block": {
                 "header": self.rpc_header(chain_id),
                 "data": {"txs": self.txs.iter().map(|tx| BASE64.encode(tx)).collect::<Vec<_>>()},
-                "evidence": {"evidence": []},
+                "evidence": {"evidence": self.evidence.iter().map(project_evidence).collect::<Vec<_>>()},
             },
         })
     }
@@ -82,6 +85,20 @@ impl Block {
     pub(crate) fn rpc_meta(&self, chain_id: &str) -> Value {
         project_block_meta(self.hash, self.txs.len(), self.rpc_header(chain_id))
     }
+}
+
+fn project_evidence(proof: &DuplicateVoteEvidence) -> Value {
+    let [vote_a, vote_b] = proof.signed_votes().map(|bytes| {
+        json!({
+            "height": proof.height.to_string(),
+            "validator_address": proof.signer.to_string(),
+            "malachite": {"signed_vote": BASE64.encode(bytes)},
+        })
+    });
+    json!({
+        "type": "xian/MalachiteDuplicateVoteEvidence",
+        "value": {"vote_a": vote_a, "vote_b": vote_b},
+    })
 }
 
 pub(crate) fn project_block_meta(hash: [u8; 32], count: usize, header: Value) -> Value {

@@ -100,6 +100,7 @@ impl RpcBackend for TestChain {
             app_hash: vec![4; 32],
             proposer_address: "05".repeat(20),
             txs: vec![b"7b7d".to_vec()],
+            evidence: vec![],
             tx_results: vec![execution_result()],
             events: vec![json!({"type": "block", "attributes": []})],
             validator_updates: vec![],

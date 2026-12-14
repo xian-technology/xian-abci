@@ -692,6 +692,7 @@ fn decode_block(decision: Decision) -> Result<Block> {
         app_hash: header.app_hash,
         proposer_address: hex::encode_upper(value.proposer.0),
         txs: value.txs,
+        evidence: value.evidence,
         events: result.events.into_iter().map(event).collect(),
         tx_results: result
             .tx_results
@@ -757,8 +758,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn block_metadata_matches_full_projection_without_reading_execution_results() {
+    fn decision_with_evidence(evidence: Vec<crate::consensus::DuplicateVoteEvidence>) -> Decision {
         let key = crate::consensus::PrivateKey::from_seed(
             crate::consensus::SignatureSuite::Ed25519,
             [4; 32],
@@ -771,10 +771,10 @@ mod tests {
             previous_app_hash: vec![8; 32],
             txs: vec![vec![2], vec![3]],
             previous_commit: None,
-            evidence: vec![],
+            evidence,
         };
         let roster = ValidatorSet::new(vec![validator]).unwrap();
-        let mut decision = Decision {
+        Decision {
             height: value.height,
             time_nanos: value.time_nanos,
             hash: [12; 32],
@@ -783,16 +783,61 @@ mod tests {
             certificate: Bytes::new(),
             validators: roster.clone(),
             upcoming_validators: roster,
-            response: vec![0],
+            response: wire::ResponseFinalizeBlock::default().encode_to_vec(),
             app_hash: vec![9; 32],
-        };
+        }
+    }
+
+    #[test]
+    fn block_metadata_matches_full_projection_without_reading_execution_results() {
+        let mut decision = decision_with_evidence(vec![]);
+        let valid_response = std::mem::replace(&mut decision.response, vec![0]);
         let metadata = decode_block_meta("testchain", &decision).unwrap();
-        decision.response = wire::ResponseFinalizeBlock::default().encode_to_vec();
+        decision.response = valid_response;
         assert_eq!(
             metadata,
             decode_block(decision).unwrap().rpc_meta("testchain")
         );
         assert_eq!(metadata["num_txs"], "2");
+    }
+
+    #[tokio::test]
+    async fn block_rpc_preserves_the_committed_duplicate_votes() {
+        use crate::consensus::{
+            DuplicateVoteEvidence, Height, PrivateKey, XianContext, XianSigner,
+        };
+        use malachitebft_app_channel::app::types::SignedConsensusMsg;
+        use malachitebft_core_types::{Context as _, NilOrVal, Round};
+        use malachitebft_signing::Signer;
+
+        let signer = XianSigner::new([1; 32], PrivateKey::from([4; 32]));
+        let address = Address::from_public_key(signer.public_key());
+        let mut votes = vec![];
+        for value in [NilOrVal::Nil, NilOrVal::Val(BlockId([1; 32]))] {
+            let vote = XianContext.new_prevote(Height(6), Round::ZERO, value, address);
+            votes.push(signer.sign_vote(vote).await.unwrap().unwrap());
+        }
+        let proof = DuplicateVoteEvidence::from_votes(&votes[0], &votes[1])
+            .unwrap()
+            .unwrap();
+        let block = decode_block(decision_with_evidence(vec![proof])).unwrap();
+        let response = block.rpc_block("testchain");
+        let records = response["block"]["evidence"]["evidence"]
+            .as_array()
+            .unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0]["type"], "xian/MalachiteDuplicateVoteEvidence");
+        let mut expected = votes
+            .into_iter()
+            .map(|vote| XianCodec.encode(&SignedConsensusMsg::Vote(vote)).unwrap())
+            .collect::<Vec<_>>();
+        expected.sort();
+        for (field, bytes) in ["vote_a", "vote_b"].into_iter().zip(expected) {
+            let vote = &records[0]["value"][field];
+            assert_eq!(vote["height"], "6");
+            assert_eq!(vote["validator_address"], address.to_string());
+            assert_eq!(vote["malachite"]["signed_vote"], STANDARD.encode(bytes));
+        }
     }
 
     #[tokio::test]
