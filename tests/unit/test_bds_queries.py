@@ -1,3 +1,4 @@
+import json
 import os
 import unittest
 from datetime import UTC, datetime
@@ -9,6 +10,20 @@ from xian.services.bds import sql
 from xian.services.bds.bds import BDS
 from xian.services.bds.candles import get_candle_source_spec
 from xian.services.bds.config import BdsConfig
+from xian.services.bds.serializer import postgres_json, postgres_text, projected_row
+
+
+def test_postgres_control_encoding_only_affects_projected_fields():
+    for leading in range(5):
+        prefix = "\\" * leading
+        text = prefix + "\0\x010" + r"\u00010"
+        wire = json.dumps({text: [text]})
+        stored = postgres_json(wire)
+        assert json.loads(stored) == {postgres_text(text): [postgres_text(text)]}
+        assert projected_row({"result": stored, "metadata": stored}) == {
+            "result": wire,
+            "metadata": stored,
+        }
 
 
 class _FakeDb:

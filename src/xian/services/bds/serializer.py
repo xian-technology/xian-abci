@@ -45,17 +45,15 @@ _JSON_CONTROL = re.compile(r"\\\\|\\u000([01])")
 _JSON_STORED_CONTROL = re.compile(r"\\\\|\\u0001([01])")
 
 
-def postgres_json(text: str) -> str:
-    """Encode an already serialized JSON document, preserving number spellings."""
+def _translate_controls(text: str, pattern: re.Pattern, prefix: str) -> str:
     if r"\u000" not in text:
         return text
-    return _JSON_CONTROL.sub(lambda m: r"\u0001" + m[1] if m[1] else m[0], text)
+    return pattern.sub(lambda m: prefix + m[1] if m[1] else m[0], text)
 
 
-def _restore_json(text: str) -> str:
-    if r"\u0001" not in text:
-        return text
-    return _JSON_STORED_CONTROL.sub(lambda m: r"\u000" + m[1] if m[1] else m[0], text)
+def postgres_json(text: str) -> str:
+    """Encode an already serialized JSON document, preserving number spellings."""
+    return _translate_controls(text, _JSON_CONTROL, r"\u0001")
 
 
 _JSON_FIELDS = {
@@ -81,7 +79,7 @@ def projected_row(row) -> dict:
     record = dict(row)
     for field in _JSON_FIELDS.intersection(record):
         if isinstance(record[field], str):
-            record[field] = _restore_json(record[field])
+            record[field] = _translate_controls(record[field], _JSON_STORED_CONTROL, r"\u000")
     for field in _TEXT_FIELDS.intersection(record):
         if isinstance(record[field], str):
             record[field] = _restore_text(record[field])
