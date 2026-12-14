@@ -2,7 +2,7 @@ use std::fmt::Display;
 use std::str::FromStr;
 
 use anyhow::{Context, Result, ensure};
-use redb::{ReadableTable, TableDefinition, WriteTransaction};
+use redb::{ReadTransaction, ReadableTable, TableDefinition, WriteTransaction};
 use serde::{Deserialize, Deserializer, de::Error};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -140,16 +140,7 @@ impl Store {
         if height >= super::history_floor(&blocks)? {
             return Ok(None);
         }
-        let history = read.open_table(EVIDENCE_HISTORY)?;
-        let rosters = read.open_table(EVIDENCE_ROSTERS)?;
-        let Some(row) = history.get(height)? else {
-            return Ok(None);
-        };
-        let (time_nanos, roster_hash) = row.value();
-        let roster = rosters
-            .get(roster_hash)?
-            .context("missing compact historical validator set")?;
-        Ok(Some((time_nanos, postcard::from_bytes(roster.value())?)))
+        compact_context(&read, height)
     }
 
     pub(crate) fn prune_before(
@@ -169,6 +160,30 @@ impl Store {
         write.commit()?;
         Ok(removed)
     }
+}
+
+fn compact_context(read: &ReadTransaction, height: u64) -> Result<Option<(u64, ValidatorSet)>> {
+    let history = read.open_table(EVIDENCE_HISTORY)?;
+    let Some(row) = history.get(height)? else {
+        return Ok(None);
+    };
+    let (time_nanos, roster_hash) = row.value();
+    let rosters = read.open_table(EVIDENCE_ROSTERS)?;
+    let roster = rosters
+        .get(roster_hash)?
+        .context("missing compact historical validator set")?;
+    Ok(Some((
+        time_nanos,
+        decode_roster(roster_hash, roster.value())?,
+    )))
+}
+
+pub(super) fn decode_roster(expected: &[u8; 32], bytes: &[u8]) -> Result<ValidatorSet> {
+    ensure!(
+        Sha256::digest(bytes).as_slice() == expected,
+        "historical validator roster digest mismatch"
+    );
+    Ok(postcard::from_bytes(bytes)?)
 }
 
 fn prune_committed(

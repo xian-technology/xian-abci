@@ -683,8 +683,7 @@ mod tests {
         assert!(replica.validate_snapshot().is_err());
     }
 
-    #[test]
-    fn snapshot_rejects_missing_historical_validator_rosters() {
+    fn pruned_store() -> (tempfile::TempDir, Store) {
         let directory = tempfile::tempdir().unwrap();
         let mut store = Store::open(directory.path()).unwrap();
         let mut state = genesis();
@@ -700,7 +699,33 @@ mod tests {
         }
         store.prune_before(3, &state, 1, 19).unwrap();
         store.validate_snapshot().unwrap();
+        (directory, store)
+    }
 
+    #[test]
+    fn corrupted_roster_cannot_supply_evidence_context_or_enter_a_snapshot() {
+        let (_directory, store) = pruned_store();
+        let write = store.0.begin_write().unwrap();
+        {
+            let mut rosters = write.open_table(retention::EVIDENCE_ROSTERS).unwrap();
+            let key = *rosters.first().unwrap().unwrap().0.value();
+            let other = ValidatorSet::new(vec![Validator::new(
+                PrivateKey::from([9; 32]).public_key(),
+                1,
+            )])
+            .unwrap();
+            let bytes = postcard::to_allocvec(&other).unwrap();
+            rosters.insert(&key, bytes.as_slice()).unwrap();
+        }
+        write.commit().unwrap();
+
+        assert!(store.validate_snapshot().is_err());
+        assert!(store.evidence_context(1).is_err());
+    }
+
+    #[test]
+    fn snapshot_rejects_missing_historical_validator_rosters() {
+        let (_directory, store) = pruned_store();
         let write = store.0.begin_write().unwrap();
         write
             .open_table(retention::EVIDENCE_HISTORY)

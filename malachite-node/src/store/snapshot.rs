@@ -8,7 +8,7 @@ use redb::{
 };
 
 use super::evidence::EVIDENCE;
-use super::retention::{EVIDENCE_HISTORY, EVIDENCE_ROSTERS, read_block};
+use super::retention::{EVIDENCE_HISTORY, EVIDENCE_ROSTERS, decode_roster, read_block};
 use super::{BLOCKS, CHAIN, LOCAL, PARTS, PENDING, PRUNED_CHAIN, STATE, SYNCED, Store, TXS};
 
 impl Store {
@@ -96,6 +96,11 @@ fn validate_history(read: &ReadTransaction, key: &str, floor: u64) -> Result<()>
                 && !rosters.is_empty()?,
             "pruned snapshot is missing compact evidence history"
         );
+        // Check the bytes once per distinct set, even across long stable epochs.
+        for entry in rosters.iter()? {
+            let (digest, bytes) = entry?;
+            decode_roster(digest.value(), bytes.value())?;
+        }
         for entry in evidence.iter()? {
             let (height, context) = entry?;
             let (_, roster) = context.value();

@@ -122,7 +122,8 @@ commitments. It recomputes the LMDB root, verifies both the head and successor
 certificates, and installs the public stores into a fresh verifier-only home.
 The successor commits the restored application root. The archive digest also
 authenticates historical validator context and receipts. Validation checks that
-each compact historical evidence record resolves to a retained validator roster.
+each compact historical evidence record resolves to a retained validator roster
+and verifies the digest and encoding of each roster.
 
 Nodes keep full history by default. A stopped replica's `prune-history`
 command verifies its published application checkpoint and rooted evidence
