@@ -96,11 +96,7 @@ fn validate_history(read: &ReadTransaction, key: &str, floor: u64) -> Result<()>
                 && !rosters.is_empty()?,
             "pruned snapshot is missing compact evidence history"
         );
-        // Check the bytes once per distinct set, even across long stable epochs.
-        for entry in rosters.iter()? {
-            let (digest, bytes) = entry?;
-            decode_roster(digest.value(), bytes.value())?;
-        }
+        validate_rosters(&rosters)?;
         for entry in evidence.iter()? {
             let (height, context) = entry?;
             let (_, roster) = context.value();
@@ -110,6 +106,15 @@ fn validate_history(read: &ReadTransaction, key: &str, floor: u64) -> Result<()>
                 height.value()
             );
         }
+    }
+    Ok(())
+}
+
+// Check the bytes once per distinct set, even across long stable epochs.
+fn validate_rosters(rosters: &impl ReadableTable<&'static [u8; 32], &'static [u8]>) -> Result<()> {
+    for entry in rosters.iter()? {
+        let (digest, bytes) = entry?;
+        decode_roster(digest.value(), bytes.value())?;
     }
     Ok(())
 }
