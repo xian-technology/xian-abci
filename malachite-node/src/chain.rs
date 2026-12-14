@@ -137,8 +137,13 @@ fn same_app_point(
     hash: &[u8],
     expected_id: Option<[u8; 32]>,
 ) -> bool {
-    // Older stores have no block ID alongside the committed application root.
-    (block_id.is_empty() || expected_id.as_ref().is_some_and(|id| id == block_id))
+    // Genesis has no decision. Later blocks can share a state root, so
+    // recovery must match the ID recorded alongside the application writes.
+    let same_block = match expected_id {
+        Some(id) => block_id == id,
+        None => height == 0 && block_id.is_empty(),
+    };
+    same_block
         && u64::try_from(info.last_block_height) == Ok(height)
         && info.last_block_app_hash == hash
 }

@@ -76,7 +76,9 @@ application commits the exact block ID, height, and root in LMDB. The node clear
 that checkpoint and advances the durable head in one write transaction. On
 startup the node either replays the journal against the parent or publishes the
 records already committed by the application. An unfinished decision requires a
-runtime that understands its pending checkpoint format.
+runtime that understands its pending checkpoint format. From height one,
+startup requires the committed application block ID as well as its height
+and root. If any of these are missing or disagree, recover the matching stores.
 
 Keep the Rust store, consensus WAL, network and validator keys, validator signing journal,
 and Xian application store together when restarting a validator. By default

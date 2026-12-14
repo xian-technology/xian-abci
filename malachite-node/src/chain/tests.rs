@@ -172,6 +172,57 @@ async fn refuses_to_promote_when_the_local_block_id_disagrees() {
     ));
 }
 
+#[test]
+fn only_genesis_can_match_a_checkpoint_without_a_block_id() {
+    let mut info = wire::ResponseInfo {
+        last_block_app_hash: vec![8; 32],
+        ..Default::default()
+    };
+    assert!(same_app_point(&info, &[], 0, &[8; 32], None));
+    assert!(!same_app_point(&info, &[1; 32], 0, &[8; 32], None));
+    info.last_block_height = 1;
+    assert!(!same_app_point(&info, &[], 1, &[8; 32], None));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn refuses_a_non_genesis_checkpoint_without_the_committed_block_id() {
+    for pending in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let (genesis, prior, decision, result) = pending_fixture();
+        let store = Store::open(dir.path()).unwrap();
+        store.init(&prior).unwrap();
+        store.stage(&decision, &[]).unwrap();
+        if !pending {
+            store.complete(&prior, &decision, &[], &[]).unwrap();
+        }
+        let info = native::ApplicationInfo {
+            info: Some(wire::ResponseInfo {
+                last_block_height: decision.height.try_into().unwrap(),
+                last_block_app_hash: decision.app_hash.clone(),
+                ..Default::default()
+            }),
+            committed_block_id: Vec::new(),
+        };
+        let socket = dir.path().join("abci.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = tokio::spawn(serve_test_application(listener, info, result));
+        let mut app = Application::connect(&socket).await.unwrap();
+        let verifier = XianVerifier::new(genesis.domain);
+        let error = recover(&mut app, &store, &genesis, &verifier)
+            .await
+            .err()
+            .expect("height and root alone cannot establish the committed block");
+        assert!(error.to_string().contains("application head disagrees"));
+        assert_eq!(store.pending().unwrap().is_some(), pending);
+        assert_eq!(store.block(1).unwrap().is_none(), pending);
+        drop(app);
+        assert!(matches!(
+            server.await.unwrap().as_slice(),
+            [RequestValue::Open(_), RequestValue::Info(_)]
+        ));
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn restores_certified_history_and_indexes_its_transaction() {
     let accepted = import_archived_decision(false, false).await;
