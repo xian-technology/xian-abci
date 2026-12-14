@@ -871,7 +871,9 @@ class BDS:
         validate_genesis_execution_policy(cometbft_genesis)
         await self.validate_storage_policy()
         start_time = timer()
-        genesis_state = decode_wire_numbers(cometbft_genesis["abci_genesis"]["genesis"])
+        block = cometbft_genesis["abci_genesis"]
+        # Match stage_genesis_state: reward entries are the final writes.
+        genesis_state = decode_wire_numbers([*block["genesis"], *block.get("rewards", [])])
         block_time = GENESIS_CREATED_AT
 
         async with self.db.acquire() as connection:

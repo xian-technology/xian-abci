@@ -246,6 +246,15 @@ class BdsSnapshotRecoveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(event["event"], name)
             self.assertEqual(json.loads(event["data_indexed"]), nested)
 
+    async def test_genesis_balance_includes_final_reward_writes(self):
+        genesis = _chain_genesis()
+        key = "currency.balances:alice"
+        genesis["abci_genesis"]["genesis"].append({"key": key, "value": 500})
+        genesis["abci_genesis"]["rewards"] = [{"key": key, "value": 550}]
+        await self.bds.initialize_storage(genesis, reset=True)
+        [balance] = await self.bds.get_state(key)
+        self.assertEqual(json.loads(balance["value"]), 550)
+
     async def test_restart_rejects_replaced_allocations_even_with_the_same_chain_id(self):
         genesis = _chain_genesis()
         key = "currency.balances:alice"
