@@ -1,6 +1,17 @@
 SCHEMA_VERSION = 10
 
 
+def _name_prefix(column: str) -> str:
+    # Failed calls can name arbitrarily long identifiers. Two prefixes occupy
+    # at most 2048 UTF-8 bytes together, below PostgreSQL's btree tuple limit.
+    return f"left({column}, 256)"
+
+
+def _matches_name(column: str, parameter: str) -> str:
+    # The prefix locates candidates in order. Only exact matches are returned.
+    return f"{column} = {parameter} AND {_name_prefix(column)} = {_name_prefix(parameter)}"
+
+
 def _numeric_projection(column: str) -> str:
     return f"""
         CASE
@@ -89,7 +100,7 @@ def create_blocks():
 
 
 def create_transactions():
-    return """
+    return f"""
     CREATE TABLE IF NOT EXISTS transactions (
         hash TEXT PRIMARY KEY,
         block_height BIGINT NOT NULL REFERENCES blocks(height) ON DELETE CASCADE,
@@ -114,8 +125,10 @@ def create_transactions():
     CREATE INDEX IF NOT EXISTS idx_transactions_sender_height_index
         ON transactions(sender, block_height DESC, tx_index DESC);
     CREATE INDEX IF NOT EXISTS idx_transactions_contract_height_index
-        ON transactions(contract, block_height DESC, tx_index DESC);
-    CREATE INDEX IF NOT EXISTS idx_transactions_contract_function_height ON transactions(contract, function, block_height DESC);
+        ON transactions({_name_prefix("contract")}, block_height DESC, tx_index DESC);
+    CREATE INDEX IF NOT EXISTS idx_transactions_contract_function_height
+        ON transactions({_name_prefix("contract")}, {_name_prefix("function")}, block_height DESC);
+    COMMENT ON COLUMN transactions.contract IS '@behavior +attribute:filterBy +attribute:orderBy';
     CREATE INDEX IF NOT EXISTS idx_transactions_success_height ON transactions(success, block_height DESC);
     CREATE INDEX IF NOT EXISTS idx_transactions_created_at ON transactions(created_at DESC);
     """
@@ -186,7 +199,7 @@ def create_state():
 
 
 def create_events():
-    return """
+    return f"""
     CREATE TABLE IF NOT EXISTS events (
         id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
         block_height BIGINT NOT NULL REFERENCES blocks(height) ON DELETE CASCADE,
@@ -202,13 +215,14 @@ def create_events():
         created_at TIMESTAMPTZ NOT NULL,
         UNIQUE (tx_hash, event_index)
     );
-    CREATE INDEX IF NOT EXISTS idx_events_contract_event_height ON events(contract, event, block_height DESC);
+    CREATE INDEX IF NOT EXISTS idx_events_contract_event_height ON events(contract, {_name_prefix("event")}, block_height DESC);
     CREATE INDEX IF NOT EXISTS idx_events_contract_event_order
-        ON events(contract, event, block_height DESC, tx_index DESC, event_index DESC);
+        ON events(contract, {_name_prefix("event")}, block_height DESC, tx_index DESC, event_index DESC);
     CREATE INDEX IF NOT EXISTS idx_events_contract_event_id
-        ON events(contract, event, id);
+        ON events(contract, {_name_prefix("event")}, id);
     CREATE INDEX IF NOT EXISTS idx_events_event_id
-        ON events(event, id);
+        ON events({_name_prefix("event")}, id);
+    COMMENT ON COLUMN events.event IS '@behavior +attribute:filterBy +attribute:orderBy';
     CREATE INDEX IF NOT EXISTS idx_events_created_at ON events(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_events_created_id ON events(created_at DESC, id DESC);
     CREATE INDEX IF NOT EXISTS idx_events_tx_hash ON events(tx_hash);
@@ -515,7 +529,7 @@ def select_token_contracts():
 
 
 def select_contract_summary():
-    return """
+    return f"""
     SELECT
         c.name,
         c.last_tx_hash,
@@ -536,7 +550,7 @@ def select_contract_summary():
     LEFT JOIN (
         SELECT contract, COUNT(*) AS tx_count
         FROM transactions
-        WHERE contract = $1
+        WHERE {_matches_name("contract", "$1")}
         GROUP BY contract
     ) AS tx_stats
         ON tx_stats.contract = c.name
@@ -769,7 +783,7 @@ def select_recent_addresses():
 
 
 def select_transactions_by_contract():
-    return """
+    return f"""
     SELECT
         hash AS tx_hash,
         block_height,
@@ -788,7 +802,7 @@ def select_transactions_by_contract():
         envelope,
         created_at
     FROM transactions
-    WHERE contract = $1
+    WHERE {_matches_name("contract", "$1")}
     ORDER BY block_height DESC, tx_index DESC
     LIMIT $2 OFFSET $3;
     """
@@ -816,7 +830,7 @@ def select_events_for_tx():
 
 
 def select_events_by_event_after_id():
-    return """
+    return f"""
     SELECT
         id,
         block_height,
@@ -831,14 +845,14 @@ def select_events_by_event_after_id():
         data,
         created_at
     FROM events
-    WHERE event = $1 AND id > $2
+    WHERE {_matches_name("event", "$1")} AND id > $2
     ORDER BY id ASC
     LIMIT $3;
     """
 
 
 def select_events_by_contract_event():
-    return """
+    return f"""
     SELECT
         id,
         block_height,
@@ -853,14 +867,14 @@ def select_events_by_contract_event():
         data,
         created_at
     FROM events
-    WHERE contract = $1 AND event = $2
+    WHERE contract = $1 AND {_matches_name("event", "$2")}
     ORDER BY block_height DESC, tx_index DESC, event_index DESC
     LIMIT $3 OFFSET $4;
     """
 
 
 def select_events_by_contract_event_after_id():
-    return """
+    return f"""
     SELECT
         id,
         block_height,
@@ -875,7 +889,7 @@ def select_events_by_contract_event_after_id():
         data,
         created_at
     FROM events
-    WHERE contract = $1 AND event = $2 AND id > $3
+    WHERE contract = $1 AND {_matches_name("event", "$2")} AND id > $3
     ORDER BY id ASC
     LIMIT $4;
     """

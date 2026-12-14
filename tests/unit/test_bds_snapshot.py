@@ -172,6 +172,36 @@ class BdsSnapshotRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.bds.close)
         self.bds.open_storage = AsyncMock()  # Keep the isolated pool across restarts.
 
+    async def test_long_call_and_event_names_keep_exact_equality_and_order(self):
+        await self.bds.initialize_storage(_chain_genesis(), reset=True)
+        prefix = "name_" + hashlib.shake_256(b"name").hexdigest(2048)
+        transactions = []
+        for index, suffix in enumerate(["a", "b", "a"]):
+            name = prefix + suffix
+            payload = {"sender": "alice", "nonce": index, "contract": name, "function": name}
+            receipt = {
+                "hash": f"TX-{index}",
+                "status": 0,
+                "chi_used": 20,
+                "state": [],
+                "events": [{"contract": "con_test", "event": name}],
+            }
+            transactions.append(BdsTransactionPayload(index, {"payload": payload}, payload, receipt))
+        block = BdsBlockPayload(
+            block_meta={"height": 1, "hash": "BLOCK-1", "nanos": 1},
+            app_hash="APP-1",
+            block_time=datetime.now(UTC),
+            transactions=transactions,
+        )
+        self.assertTrue(await self.bds.persist_block(block))
+        name = prefix + "a"
+        txs = await self.bds.get_txs_by_contract(name)
+        self.assertEqual([(tx["tx_index"], tx["function"]) for tx in txs], [(2, name), (0, name)])
+        events = await self.bds.get_events("con_test", name)
+        self.assertEqual([event["tx_index"] for event in events], [2, 0])
+        events = await self.bds.get_events("con_test", name, after_id=0)
+        self.assertEqual([event["tx_index"] for event in events], [0, 2])
+
     async def test_control_characters_round_trip_in_postgres_history_and_filters(self):
         await self.bds.initialize_storage(_chain_genesis(), reset=True)
         keys = ["\0", "\x010", "\x011", r"\u0000", r"\u00010", "\\\0"]
