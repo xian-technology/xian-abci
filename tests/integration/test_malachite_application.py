@@ -4,10 +4,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import pytest
-from abci_node import CHAIN_ID, local_genesis
+from abci_node import CHAIN_ID, FOUNDER, local_genesis, signed_tx
 from google.protobuf.timestamp_pb2 import Timestamp
 from pqcrypto.sign import ml_dsa_65
 from xian_accounts import Ed25519Account
+from xian_vm_core import LmdbStorageError
 
 from abci.malachite.v1 import application_pb2 as native
 from abci.utils import read_message, write_message
@@ -245,6 +246,56 @@ def test_application_restart_refuses_inconsistent_genesis(tmp_path, damage, reas
             await app.close()
         with pytest.raises(ValueError, match=reason):
             await Xian.create(constants, malachite=True)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "read",
+    ["xian.account_registry.AccountRegistry._record", "xian.nonce.NonceStorage.get_nonce"],
+)
+def test_admission_storage_fault_aborts_decided_block_and_allows_replay(
+    tmp_path, monkeypatch, read
+):
+    genesis = make_genesis(tmp_path)
+
+    def fail_read(*args):
+        raise LmdbStorageError("failed committed read")
+
+    async def run():
+        app = await Xian.create(Constants(tmp_path), malachite=True)
+        try:
+            init = init_request(genesis)
+            parent = await app.init_chain(init)
+            recipient = Ed25519Account("22" * 32).public_key
+            tx = signed_tx(FOUNDER, "currency", "transfer", {"to": recipient, "amount": 1}, nonce=0)
+            request = native.FinalizeBlock(
+                parent=native.Checkpoint(app_hash=parent.app_hash),
+                block=RequestFinalizeBlock(
+                    height=1,
+                    time=Timestamp(seconds=init.time.seconds + 1),
+                    hash=b"b" * 32,
+                    txs=[tx],
+                ),
+            )
+            with monkeypatch.context() as patch:
+                patch.setattr(read, fail_read)
+                with pytest.raises(LmdbStorageError, match="failed committed read"):
+                    await app.finalize_decided_block(request)
+            assert (await app.info(RequestInfo())).last_block_app_hash == parent.app_hash
+            assert app.client.raw_driver.pending_items() == []
+            finalized = await app.finalize_decided_block(request)
+            assert finalized.tx_results[0].code == 0
+            await app.commit_decided_block(
+                native.CommitBlock(
+                    checkpoint=native.Checkpoint(height=1, app_hash=finalized.app_hash),
+                    block_id=request.block.hash,
+                )
+            )
+            assert app.nonce_storage.get_nonce(FOUNDER.public_key) == 0
+            assert app.client.raw_driver.get(f"currency.balances:{recipient}") == 1
+        finally:
+            await app.close()
 
     asyncio.run(run())
 
