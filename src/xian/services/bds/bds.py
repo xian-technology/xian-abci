@@ -33,6 +33,9 @@ from xian.services.bds.serializer import (
     canonical_decimal,
     canonical_json_text,
     canonical_json_value,
+    postgres_json,
+    postgres_text,
+    projected_row,
     utc_datetime,
 )
 from xian.utils.state_patches import StatePatchManager
@@ -50,13 +53,13 @@ XSC001_REQUIRED_EXPORTS = {
 
 
 def _jsonb_param(value: Any) -> str:
-    return canonical_json_text(value)
+    return postgres_json(canonical_json_text(value))
 
 
 def _nullable_jsonb_param(value: Any) -> str | None:
     if value is None:
         return None
-    return canonical_json_text(value)
+    return _jsonb_param(value)
 
 
 def _receipt_rewards(
@@ -66,7 +69,7 @@ def _receipt_rewards(
         for record in records:
             yield (
                 str(record.get("type", "")),
-                record.get("recipient_key"),
+                postgres_text(key) if (key := record.get("recipient_key")) is not None else None,
                 record.get("source_contract"),
                 canonical_decimal(record.get("value", 0)),
             )
@@ -74,7 +77,7 @@ def _receipt_rewards(
 
     for reward_type, rewards in (result.get("rewards") or {}).items():
         for recipient_key, value in rewards.items():
-            yield reward_type, recipient_key, None, canonical_decimal(value)
+            yield reward_type, postgres_text(recipient_key), None, canonical_decimal(value)
 
 
 def _normalize_json_text(value: Any) -> str | None:
@@ -934,7 +937,7 @@ class BDS:
                             GENESIS_TX_HASH,
                             0,
                             write_index,
-                            state["key"],
+                            postgres_text(state["key"]),
                             _jsonb_param(state["value"]),
                             "genesis",
                         )
@@ -955,7 +958,7 @@ class BDS:
                         GENESIS_TX_HASH,
                         0,
                         submission_time,
-                        display_source,
+                        postgres_text(display_source),
                         self.is_XSC001(display_source),
                     )
 
@@ -1127,8 +1130,8 @@ class BDS:
             tx_result["status"],
             tx_result["chi_used"],
             _nullable_jsonb_param(tx_result.get("result")),
-            json.dumps(payload, separators=(",", ":")),
-            json.dumps(tx.envelope, separators=(",", ":")),
+            postgres_json(json.dumps(payload, separators=(",", ":"))),
+            postgres_json(json.dumps(tx.envelope, separators=(",", ":"))),
             block_time,
         )
 
@@ -1164,7 +1167,7 @@ class BDS:
                 tx_hash,
                 tx_index,
                 write_index,
-                change["key"],
+                postgres_text(change["key"]),
                 _jsonb_param(change["value"]),
                 "transaction",
             )
@@ -1184,7 +1187,7 @@ class BDS:
                     tx_index,
                     event_index,
                     str(event.get("contract", "")),
-                    str(event.get("event", "ContractEvent")),
+                    postgres_text(str(event.get("event", "ContractEvent"))),
                     str(event.get("signer", "")),
                     str(event.get("caller", "")),
                     _jsonb_param(event.get("data_indexed", {})),
@@ -1207,7 +1210,7 @@ class BDS:
                     tx_hash,
                     block_meta["height"],
                     submission_time,
-                    display_source,
+                    postgres_text(display_source),
                     self.is_XSC001(display_source),
                 )
 
@@ -1288,7 +1291,7 @@ class BDS:
                 state_patch_hash,
                 tx_index,
                 write_index,
-                change["key"],
+                postgres_text(change["key"]),
                 _jsonb_param(change["value"]),
                 "state_patch",
             )
@@ -1308,7 +1311,7 @@ class BDS:
 
     async def get_contracts(self, limit: int = 100, offset: int = 0):
         rows = await self.db.fetch(sql.select_contracts(), [limit, offset])
-        return [dict(row) for row in rows]
+        return [projected_row(row) for row in rows]
 
     async def get_token_contracts(self, limit: int = 100, offset: int = 0):
         rows = await self.db.fetch(sql.select_token_contracts(), [limit, offset])
@@ -1316,7 +1319,7 @@ class BDS:
         total = 0
 
         for row in rows:
-            record = dict(row)
+            record = projected_row(row)
             total = int(record.pop("total_count", 0) or 0)
             if record["contract"] is None:
                 continue
@@ -1358,18 +1361,18 @@ class BDS:
 
     async def get_tx(self, tx_hash: str):
         row = await self.db.fetchrow(sql.select_transaction_by_hash(), [tx_hash])
-        return dict(row) if row is not None else None
+        return projected_row(row) if row is not None else None
 
     async def get_txs_for_block(self, block_ref: str):
         if len(block_ref) == 64:
             rows = await self.db.fetch(sql.select_transactions_for_block_hash(), [block_ref])
         else:
             rows = await self.db.fetch(sql.select_transactions_for_block_height(), [int(block_ref)])
-        return [dict(row) for row in rows]
+        return [projected_row(row) for row in rows]
 
     async def get_txs_by_sender(self, sender: str, limit: int = 100, offset: int = 0):
         rows = await self.db.fetch(sql.select_transactions_by_sender(), [sender, limit, offset])
-        return [dict(row) for row in rows]
+        return [projected_row(row) for row in rows]
 
     async def get_recent_addresses(self, limit: int = 100, offset: int = 0):
         rows = await self.db.fetch(sql.select_recent_addresses(), [limit, offset])
@@ -1377,11 +1380,11 @@ class BDS:
 
     async def get_txs_by_contract(self, contract: str, limit: int = 100, offset: int = 0):
         rows = await self.db.fetch(sql.select_transactions_by_contract(), [contract, limit, offset])
-        return [dict(row) for row in rows]
+        return [projected_row(row) for row in rows]
 
     async def get_events_for_tx(self, tx_hash: str):
         rows = await self.db.fetch(sql.select_events_for_tx(), [tx_hash])
-        return [dict(row) for row in rows]
+        return [projected_row(row) for row in rows]
 
     async def get_events(
         self,
@@ -1395,18 +1398,18 @@ class BDS:
         if after_id is not None:
             rows = await self.db.fetch(
                 sql.select_events_by_contract_event_after_id(),
-                [contract, event, after_id, limit],
+                [contract, postgres_text(event), after_id, limit],
             )
         else:
             rows = await self.db.fetch(
                 sql.select_events_by_contract_event(),
-                [contract, event, limit, offset],
+                [contract, postgres_text(event), limit, offset],
             )
-        return [dict(row) for row in rows]
+        return [projected_row(row) for row in rows]
 
     async def get_recent_events(self, limit: int = 100, offset: int = 0):
         rows = await self.db.fetch(sql.select_recent_events(), [limit, offset])
-        return [dict(row) for row in rows]
+        return [projected_row(row) for row in rows]
 
     async def get_dex_candles(
         self,
@@ -1449,8 +1452,8 @@ class BDS:
         }
 
     async def get_state(self, key: str, limit: int = 100, offset: int = 0):
-        rows = await self.db.fetch(sql.select_state(), [key, limit, offset])
-        return [dict(row) for row in rows]
+        rows = await self.db.fetch(sql.select_state(), [postgres_text(key), limit, offset])
+        return [projected_row(row) for row in rows]
 
     async def get_token_balances(
         self,
@@ -1462,13 +1465,13 @@ class BDS:
     ):
         rows = await self.db.fetch(
             sql.select_token_balances(),
-            [address, include_zero, limit, offset],
+            [postgres_text(address), include_zero, limit, offset],
         )
         items: list[dict[str, Any]] = []
         total = 0
 
         for row in rows:
-            record = dict(row)
+            record = projected_row(row)
             total = int(record.pop("total_count", 0) or 0)
             if record["contract"] is None:
                 continue
@@ -1498,43 +1501,45 @@ class BDS:
         }
 
     async def get_state_history(self, key: str, limit: int = 100, offset: int = 0):
-        rows = await self.db.fetch(sql.select_state_history(), [key, limit, offset])
-        return [dict(row) for row in rows]
+        rows = await self.db.fetch(sql.select_state_history(), [postgres_text(key), limit, offset])
+        return [projected_row(row) for row in rows]
 
     async def get_state_previous(self, key: str):
-        row = await self.db.fetchrow(sql.select_state_previous(), [key])
-        return dict(row) if row is not None else None
+        row = await self.db.fetchrow(sql.select_state_previous(), [postgres_text(key)])
+        return projected_row(row) if row is not None else None
 
     async def get_state_for_tx(self, tx_hash: str):
         rows = await self.db.fetch(sql.select_state_tx(), [tx_hash])
-        return [dict(row) for row in rows]
+        return [projected_row(row) for row in rows]
 
     async def get_state_for_block(self, key: str):
         if len(key) == 64:
             rows = await self.db.fetch(sql.select_state_block_hash(), [key])
         else:
             rows = await self.db.fetch(sql.select_state_block_height(), [int(key)])
-        return [dict(row) for row in rows]
+        return [projected_row(row) for row in rows]
 
     async def get_state_patches(self, limit: int = 100, offset: int = 0):
         rows = await self.db.fetch(sql.select_state_patches(), [limit, offset])
-        return [dict(row) for row in rows]
+        return [projected_row(row) for row in rows]
 
     async def get_state_patches_for_block(self, block_height: int):
         rows = await self.db.fetch(sql.select_state_patches_for_block(), [block_height])
-        return [dict(row) for row in rows]
+        return [projected_row(row) for row in rows]
 
     async def get_state_patch_by_hash(self, patch_hash: str):
         row = await self.db.fetchrow(sql.select_state_patch_by_hash(), [patch_hash])
-        return dict(row) if row is not None else None
+        return projected_row(row) if row is not None else None
 
     async def get_state_changes_for_patch(self, patch_hash: str):
         rows = await self.db.fetch(sql.select_state_changes_for_patch(), [patch_hash])
-        return [dict(row) for row in rows]
+        return [projected_row(row) for row in rows]
 
     async def get_developer_rewards(self, recipient_key: str):
-        row = await self.db.fetchrow(sql.select_developer_rewards_summary(), [recipient_key])
-        return dict(row) if row is not None else None
+        row = await self.db.fetchrow(
+            sql.select_developer_rewards_summary(), [postgres_text(recipient_key)]
+        )
+        return projected_row(row) if row is not None else None
 
     def is_XSC001(self, source: str) -> bool:
         return _source_has_xsc001_surface(source)

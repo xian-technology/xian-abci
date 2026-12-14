@@ -18,6 +18,7 @@ from xian.node_setup import genesis_sha256
 from xian.services.bds import sql
 from xian.services.bds.bds import BDS, BdsHistoryError
 from xian.services.bds.config import BdsConfig
+from xian.services.bds.payloads import BdsBlockPayload, BdsTransactionPayload
 from xian.services.bds.reindex import BdsReindexer
 from xian.services.bds.snapshot import (
     SNAPSHOT_FORMAT_VERSION,
@@ -170,6 +171,50 @@ class BdsSnapshotRecoveryTests(unittest.IsolatedAsyncioTestCase):
         )
         self.addAsyncCleanup(self.bds.close)
         self.bds.open_storage = AsyncMock()  # Keep the isolated pool across restarts.
+
+    async def test_control_characters_round_trip_in_postgres_history_and_filters(self):
+        await self.bds.initialize_storage(_chain_genesis(), reset=True)
+        keys = ["\0", "\x010", "\x011", r"\u0000", r"\u00010", "\\\0"]
+        nested = {key: [key] for key in keys}
+        payload = {
+            "sender": "alice",
+            "nonce": 1,
+            "contract": "con_test",
+            "function": "save",
+            "kwargs": {"message": nested},
+        }
+        name = "Recorded\0\x010"
+        receipt = {
+            "hash": "TX",
+            "status": 0,
+            "chi_used": 20,
+            "result": nested,
+            "state": [{"key": "con_test.items:" + key, "value": nested} for key in keys],
+            "events": [{"contract": "con_test", "event": name, "data_indexed": nested}],
+        }
+        block = BdsBlockPayload(
+            block_meta={"height": 1, "hash": "BLOCK-1", "nanos": 1},
+            app_hash="APP-1",
+            block_time=datetime.now(UTC),
+            transactions=[BdsTransactionPayload(0, {"payload": payload}, payload, receipt)],
+        )
+        self.assertTrue(await self.bds.persist_block(block))
+        tx = await self.bds.get_tx("TX")
+        self.assertEqual(json.loads(tx["payload"]), payload)
+        self.assertEqual(json.loads(tx["envelope"]), {"payload": payload})
+        self.assertEqual(json.loads(tx["result"]), nested)
+        for key in keys:
+            path = "con_test.items:" + key
+            [current] = await self.bds.get_state(path)
+            self.assertEqual(current["key"], path)
+            [change] = await self.bds.get_state_history(path)
+            self.assertEqual(json.loads(change["value"]), nested)
+            previous = await self.bds.get_state_previous(path)
+            self.assertEqual(json.loads(previous["current_value"]), nested)
+        for cursor in (None, 0):
+            [event] = await self.bds.get_events("con_test", name, after_id=cursor)
+            self.assertEqual(event["event"], name)
+            self.assertEqual(json.loads(event["data_indexed"]), nested)
 
     async def test_restart_rejects_replaced_allocations_even_with_the_same_chain_id(self):
         genesis = _chain_genesis()
