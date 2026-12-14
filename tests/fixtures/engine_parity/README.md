@@ -367,3 +367,12 @@ matched. All ten ordinary block, view and simulation files matched the
 previous bytes. For all nine system blocks the rooted policy changed the
 application hash. Clearing that field from each decoded FinalizeBlock
 response left byte-identical responses and the receipts matched.
+
+### Execution revision 19
+
+Constructors share the transaction write budget, promoted numeric sets
+retain canonical order, and storage writes respect decode limits. Two
+captures matched. The ten ordinary block, view and simulation files were
+unchanged. Each of the nine system blocks has a different application hash
+because genesis commits the execution revision. The receipts matched and
+the decoded FinalizeBlock responses differed only in that hash.
