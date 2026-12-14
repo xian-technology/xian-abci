@@ -244,6 +244,7 @@ class BDS:
         # The chain's first block (CometBFT genesis initial_height): 1, or
         # later for a chain restarted from a recovery genesis.
         self.first_height = 1
+        self._genesis_app_hash = ""
         self._indexing_error: str | None = None
         self._block_source = None
         self._reindexer = None
@@ -292,6 +293,7 @@ class BDS:
 
     def follow_chain_start(self, cometbft_genesis: dict) -> None:
         self.first_height = initial_block_height(cometbft_genesis)
+        self._genesis_app_hash = cometbft_genesis.get("abci_genesis", {}).get("hash", "").upper()
 
     def start(
         self,
@@ -1064,10 +1066,26 @@ class BDS:
             self._history_checked = True
         return await connection.fetchrow(sql.select_indexed_tip())
 
-    @staticmethod
-    def _verify_parent(tip, block_meta: dict) -> None:
-        # Height zero is synthetic. Only legacy spool entries omit the RPC parent.
-        if tip["indexed_height"] == 0 or "parent" not in block_meta:
+    def verify_genesis_parent(self, block_meta: dict) -> None:
+        # Height zero is synthetic in BDS. The first native header commits
+        # to the actual rooted allocations and has no preceding block ID.
+        if (
+            self.first_height == 1
+            and self._genesis_app_hash
+            and block_meta.get("parent")
+            != {
+                "hash": "",
+                "app_hash": self._genesis_app_hash,
+            }
+        ):
+            raise BdsHistoryError("BDS block 1 does not extend the configured genesis")
+
+    def _verify_parent(self, tip, block_meta: dict) -> None:
+        if tip["indexed_height"] == 0:
+            self.verify_genesis_parent(block_meta)
+            return
+        # Only legacy spool entries omit the RPC parent.
+        if "parent" not in block_meta:
             return
         if block_meta["parent"] != {
             "hash": tip["indexed_block_hash"],

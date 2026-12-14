@@ -316,7 +316,8 @@ class BdsReindexer:
             raise ValueError(f"BDS rebuild end height must be at least {first_height}")
         latest_height = await self._latest_height()
         if latest_height >= first_height:
-            await self.build_payload(first_height)
+            first = await self.build_payload(first_height)
+            self.bds.verify_genesis_parent(first.block_meta)
             last_height = latest_height if end_height is None else min(end_height, latest_height)
             if last_height != first_height:
                 await self.build_payload(last_height)
@@ -569,6 +570,7 @@ async def run_bds_reindex(
                 archive_checkpoint_height=archive_checkpoint_height,
             )
             if reset:
+                bds.follow_chain_start(cometbft_genesis)
                 await reindexer.verify_rebuild_range(first_height, start_height, end_height)
             await bds.initialize_storage(cometbft_genesis, reset=reset)
             plan = await reindexer.build_plan(

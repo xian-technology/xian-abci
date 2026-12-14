@@ -213,6 +213,35 @@ class BdsSnapshotRecoveryTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(BdsHistoryError, "genesis"):
             await self.bds.initialize_storage(genesis)
 
+    async def test_first_block_must_extend_local_allocations_before_reset_and_append(self):
+        genesis = _chain_genesis()
+        genesis["abci_genesis"]["hash"] = "ab" * 32
+        await self.bds.initialize_storage(genesis, reset=True)
+        source = _FakeBlockSource()
+        source.latest_height = AsyncMock(return_value=1)
+        patches = Mock()
+        patches.build_applied_patches_for_block.return_value = (None, [])
+        reindexer = BdsReindexer(
+            bds=self.bds, block_source=source, state_patch_manager=patches, chain_id="test-chain"
+        )
+        header = {
+            "chain_id": "test-chain",
+            "height": "1",
+            "time": "2026-01-01T00:00:01Z",
+            "app_hash": "cd" * 32,
+        }
+        source.blocks[1] = {"block_id": {"hash": "BLOCK-1"}, "block": {"header": header}}
+        with self.assertRaisesRegex(BdsHistoryError, "genesis"):
+            await reindexer.verify_rebuild_range(1, None, None)
+        with self.assertRaisesRegex(RuntimeError, "block 1"):
+            await reindexer.index_block(1)
+        self.assertIsNone(await self.bds.get_block(1))
+        self.assertFalse(self.bds.index_ready)
+        header["app_hash"] = "AB" * 32
+        await reindexer.verify_rebuild_range(1, None, None)
+        await reindexer.index_block(1)
+        self.assertEqual((await self.bds.get_block(1))["block_hash"], "BLOCK-1")
+
     async def test_reindex_refuses_to_join_distinct_histories_of_the_same_genesis(self):
         genesis = _chain_genesis(first_height=12)
         await self.bds.initialize_storage(genesis, reset=True)
