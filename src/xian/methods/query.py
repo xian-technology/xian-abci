@@ -13,7 +13,7 @@ from contracting.runtime_features import RUNTIME_FEATURE_ZK, runtime_feature_wit
 from loguru import logger
 from xian_runtime_types.decimal import ContractingDecimal, canonical_fixed
 from xian_runtime_types.encoding import is_wrapper_set
-from xian_runtime_types.time import Datetime
+from xian_runtime_types.time import Datetime, to_contract_time
 from xian_vm_core import MAX_STORAGE_KEY_BYTES, execute_tx
 
 from tendermint.abci.types_pb2 import ResponseQuery
@@ -104,6 +104,8 @@ def _query_params(path_parts: list[str]) -> dict[str, str]:
 
 
 def _submission_iso(value) -> str | None:
+    if isinstance(value, Datetime):
+        value = to_contract_time(value)
     if isinstance(value, dict):
         time_value = value.get("__time__")
         if isinstance(time_value, (list, tuple)) and len(time_value) >= 6:

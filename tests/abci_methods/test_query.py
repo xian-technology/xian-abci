@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from contracting.storage.driver import SOURCE_KEY, XIAN_VM_V1_IR_KEY
 from xian_runtime_types.decimal import ContractingDecimal
+from xian_runtime_types.time import Datetime
 
 from abci.server import ProtocolHandler
 from abci.utils import read_messages
@@ -1036,6 +1037,9 @@ class TestQuery(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("@__export", source)
 
     async def test_contract_info_query_returns_runtime_metadata(self):
+        driver = self.app.client.raw_driver
+        driver.set("currency.__submitted__", Datetime(2026, 1, 2, 3, 4, 5))
+        driver.commit()
         response = await self.process_request(
             Request(query=RequestQuery(path="/contract_info/currency"))
         )
@@ -1046,7 +1050,17 @@ class TestQuery(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["name"], "currency")
         self.assertEqual(payload["developer"], "sys")
         self.assertTrue(payload["has_source"])
-        self.assertIn("submitted_at", payload)
+        self.assertEqual(payload["submitted_at"], "2026-01-02T03:04:05Z")
+
+    async def test_contract_listing_sorts_by_committed_submission_time(self):
+        driver = self.app.client.raw_driver
+        driver.set("currency.__submitted__", Datetime(2026, 1, 2))
+        driver.set("validators.__submitted__", Datetime(2026, 1, 1))
+        driver.commit()
+        response = await self.process_request(Request(query=RequestQuery(path="/contracts")))
+        items = json.loads(response.query.value)["items"]
+        names = [item["name"] for item in items]
+        self.assertLess(names.index("currency"), names.index("validators"))
 
     async def test_contract_code_query_is_removed(self):
         response = await self.process_request(
