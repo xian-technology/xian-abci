@@ -38,7 +38,7 @@ fn live_clock_bounds_future_time_and_lets_a_certified_parent_progress() {
 #[tokio::test]
 async fn vote_evidence_uses_historical_validator_power_and_time_after_prune_and_restart() {
     let dir = tempfile::tempdir().unwrap();
-    let (genesis, prior, first, _) = pending_fixture();
+    let (genesis, prior, first, _) = pending_fixture().await;
     let signer = XianSigner::new(genesis.domain, PrivateKey::from([5; 32]));
     let validator = &first.validators.validators()[0];
     let vote = |value| XianContext.new_prevote(Height(1), Round::ZERO, value, validator.address);
@@ -187,7 +187,7 @@ fn only_genesis_can_match_a_checkpoint_without_a_block_id() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn refuses_a_non_genesis_checkpoint_without_the_committed_block_id() {
     for pending in [true, false] {
-        assert_recovery_rejected(pending, "application head disagrees", |status| {
+        assert_recovery_rejected(pending, "application head disagrees", |status, _| {
             status.committed_block_id.clear();
         })
         .await;
@@ -198,7 +198,7 @@ async fn refuses_a_non_genesis_checkpoint_without_the_committed_block_id() {
 async fn refuses_a_matching_head_on_another_application_chain() {
     for pending in [true, false] {
         for chain_id in ["another-chain", ""] {
-            assert_recovery_rejected(pending, "chain ID", |status| {
+            assert_recovery_rejected(pending, "chain ID", |status, _| {
                 status.chain_id = chain_id.into();
             })
             .await;
@@ -206,19 +206,50 @@ async fn refuses_a_matching_head_on_another_application_chain() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rejects_changed_pending_bytes_before_replay_or_publication() {
+    for committed in [false, true] {
+        assert_recovery_rejected(true, "commit certificate", |status, decision| {
+            if !committed {
+                status.committed_block_id.clear();
+                status.info = Some(wire::ResponseInfo {
+                    last_block_app_hash: vec![0; 32],
+                    ..Default::default()
+                });
+            }
+            let mut value = BlockValue::decode(&decision.value).unwrap();
+            value.time_nanos += 1;
+            decision.value = value.encode().unwrap();
+        })
+        .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rejects_pending_metadata_that_disagrees_with_the_certified_block() {
+    assert_recovery_rejected(true, "pending block", |_, decision| {
+        decision.time_nanos += 1;
+    })
+    .await;
+    assert_recovery_rejected(true, "validator", |_, decision| {
+        decision.upcoming_validators = ValidatorSet::new(vec![Validator::new(
+            PrivateKey::from([9; 32]).public_key(),
+            1,
+        )])
+        .unwrap();
+    })
+    .await;
+}
+
 async fn assert_recovery_rejected(
     pending: bool,
     reason: &str,
-    change: impl FnOnce(&mut native::ApplicationInfo),
+    change: impl FnOnce(&mut native::ApplicationInfo, &mut Decision),
 ) {
     let dir = tempfile::tempdir().unwrap();
-    let (genesis, prior, decision, result) = pending_fixture();
+    let (genesis, prior, mut decision, result) = pending_fixture().await;
     let store = Store::open(dir.path()).unwrap();
     store.init(&prior).unwrap();
-    store.stage(&decision, &[]).unwrap();
-    if !pending {
-        store.complete(&prior, &decision, &[], &[]).unwrap();
-    }
     let mut info = native::ApplicationInfo {
         info: Some(wire::ResponseInfo {
             last_block_height: decision.height.try_into().unwrap(),
@@ -228,7 +259,12 @@ async fn assert_recovery_rejected(
         committed_block_id: decision.hash.to_vec(),
         chain_id: genesis.chain_id.clone(),
     };
-    change(&mut info);
+    change(&mut info, &mut decision);
+    store.stage(&decision, &[]).unwrap();
+    if !pending {
+        store.complete(&prior, &decision, &[], &[]).unwrap();
+    }
+
     let socket = dir.path().join("abci.sock");
     let listener = UnixListener::bind(&socket).unwrap();
     let server = tokio::spawn(serve_test_application(listener, info, result));
@@ -282,23 +318,12 @@ async fn import_archived_decision(
     wrong_receipt: bool,
 ) -> Vec<RequestValue> {
     let dir = tempfile::tempdir().unwrap();
-    let (genesis, prior, mut decision, result) = pending_fixture();
-    let key = PrivateKey::from([5; 32]);
-    let proposer = decision.validators.validators()[0].address;
-    let block_id = BlockId(decision.hash);
-    let vote = XianContext.new_precommit(Height(1), Round::ZERO, NilOrVal::Val(block_id), proposer);
-    let vote = XianSigner::new(genesis.domain, key)
-        .sign_vote(vote)
-        .await
-        .unwrap()
-        .unwrap();
-    let votes = if missing_signature {
-        vec![]
-    } else {
-        vec![vote]
-    };
-    let certificate = ExtendedCertificate::from_votes(Height(1), Round::ZERO, block_id, votes);
-    decision.certificate = XianCodec.encode(&certificate).unwrap();
+    let (genesis, prior, mut decision, result) = pending_fixture().await;
+    if missing_signature {
+        let mut certificate: ExtendedCertificate = XianCodec.decode(decision.certificate).unwrap();
+        certificate.commit_signatures.clear();
+        decision.certificate = XianCodec.encode(&certificate).unwrap();
+    }
     if wrong_receipt {
         decision.response.clear();
     }
@@ -345,7 +370,7 @@ struct Recovered {
 async fn recover_with_pending(already_committed: bool, expected_error: Option<&str>) -> Recovered {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("node");
-    let (genesis, prior, decision, mut result) = pending_fixture();
+    let (genesis, prior, decision, mut result) = pending_fixture().await;
     {
         let store = Store::open(&db_path).unwrap();
         store.init(&prior).unwrap();
@@ -440,7 +465,7 @@ async fn recover_with_pending(already_committed: bool, expected_error: Option<&s
     }
 }
 
-fn pending_fixture() -> (Genesis, ChainState, Decision, wire::ResponseFinalizeBlock) {
+async fn pending_fixture() -> (Genesis, ChainState, Decision, wire::ResponseFinalizeBlock) {
     let private = PrivateKey::from([5; 32]);
     let validator = Validator::new(private.public_key(), 1);
     let proposer = validator.address;
@@ -485,13 +510,21 @@ fn pending_fixture() -> (Genesis, ChainState, Decision, wire::ResponseFinalizeBl
         ..Default::default()
     };
     let value = block.encode().unwrap();
+    let block_id = BlockId::from_block_bytes(&value);
+    let vote = XianContext.new_precommit(Height(1), Round::ZERO, NilOrVal::Val(block_id), proposer);
+    let vote = XianSigner::new(genesis.domain, private)
+        .sign_vote(vote)
+        .await
+        .unwrap()
+        .unwrap();
+    let certificate = ExtendedCertificate::from_votes(Height(1), Round::ZERO, block_id, vec![vote]);
     let decision = Decision {
         height: block.height,
         time_nanos: block.time_nanos,
-        hash: BlockId::from_block_bytes(&value).0,
+        hash: block_id.0,
         previous_hash: None,
         value,
-        certificate: Bytes::new(),
+        certificate: XianCodec.encode(&certificate).unwrap(),
         validators: validators.clone(),
         upcoming_validators: validators,
         response: result.encode_to_vec(),

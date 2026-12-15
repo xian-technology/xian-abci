@@ -83,39 +83,10 @@ pub async fn recover(
         "configuration genesis differs from initialized node"
     );
     if let Some(decision) = store.pending()? {
-        let value = BlockValue::decode(&decision.value)?;
-        ensure!(
-            value.height == state.height + 1,
-            "pending block does not extend chain"
-        );
-        if same_app_point(
-            info,
-            &status.committed_block_id,
-            state.height,
-            &state.app_hash,
-            state.hash,
-        ) {
-            let mut commit = BlockCommit::new(store, &state, verifier, genesis);
-            let restored = commit.execute(app, &value, BlockId(decision.hash)).await?;
-            let saved = wire::ResponseFinalizeBlock::decode(decision.response.as_slice())?;
-            ensure!(
-                restored == saved,
-                "replay produced a different finalize response"
-            );
-            commit_application(app, &decision).await?;
-        } else {
-            ensure!(
-                same_app_point(
-                    info,
-                    &status.committed_block_id,
-                    decision.height,
-                    &decision.app_hash,
-                    Some(decision.hash)
-                ),
-                "application head disagrees with pending Rust decision"
-            );
-        }
-        return block_in_place(|| store.complete(&state, &decision, &value.txs, &value.evidence));
+        let mut commit = BlockCommit::new(store, &state, verifier, genesis);
+        return commit
+            .recover_pending(app, info, &status.committed_block_id, &decision)
+            .await;
     }
     ensure!(
         same_app_point(
@@ -344,26 +315,25 @@ impl<'a> BlockCommit<'a> {
         self.commit_decision(app, &decision, value).await
     }
 
-    pub async fn replay_checkpoint(
-        &mut self,
-        app: &mut Application,
-        archived: &Decision,
-    ) -> Result<ChainState> {
-        let value = BlockValue::decode(&archived.value)?;
-        let id = BlockId::from_block_bytes(&archived.value);
-        let certificate: ExtendedCertificate = XianCodec.decode(archived.certificate.clone())?;
+    async fn certified_value(
+        &self,
+        decision: &Decision,
+    ) -> Result<(BlockValue, ExtendedCertificate)> {
+        let value = BlockValue::decode(&decision.value)?;
+        let id = BlockId::from_block_bytes(&decision.value);
+        let certificate: ExtendedCertificate = XianCodec.decode(decision.certificate.clone())?;
         ensure!(
-            id.0 == archived.hash
+            id.0 == decision.hash
                 && certificate.value_id == id
                 && certificate.height.0 == value.height,
-            "archive contains a mismatched commit certificate"
+            "stored decision contains a mismatched commit certificate"
         );
         ensure!(
             certificate
                 .commit_signatures
                 .iter()
                 .all(|signature| signature.extension.is_none()),
-            "archive contains an unsupported vote extension"
+            "stored decision contains an unsupported vote extension"
         );
         self.verifier
             .verify_certificate(
@@ -371,6 +341,88 @@ impl<'a> BlockCommit<'a> {
                 &self.state.current_validators,
             )
             .await?;
+        Ok((value, certificate))
+    }
+
+    fn pending_response(
+        &self,
+        decision: &Decision,
+        value: &BlockValue,
+    ) -> Result<wire::ResponseFinalizeBlock> {
+        ensure!(
+            value.height == self.state.height + 1
+                && decision.height == value.height
+                && decision.time_nanos == value.time_nanos
+                && decision.previous_hash == self.state.hash
+                && value.previous_app_hash == self.state.app_hash,
+            "pending block does not match the stored chain"
+        );
+        let saved = wire::ResponseFinalizeBlock::decode(decision.response.as_slice())?;
+        ensure!(
+            saved.app_hash == decision.app_hash && saved.tx_results.len() == value.txs.len(),
+            "pending block has an inconsistent finalize response"
+        );
+        let upcoming = self
+            .state
+            .next_validators
+            .apply_updates(read_validator_updates(&saved.validator_updates)?)?;
+        ensure!(
+            decision.validators == self.state.current_validators
+                && decision.upcoming_validators == upcoming,
+            "pending validator sets disagree with the parent and finalize response"
+        );
+        Ok(saved)
+    }
+
+    async fn recover_pending(
+        &mut self,
+        app: &mut Application,
+        info: &wire::ResponseInfo,
+        block_id: &[u8],
+        decision: &Decision,
+    ) -> Result<ChainState> {
+        // The application may already have committed this block. Authenticate
+        // the staged value and its publication metadata even if replay is skipped.
+        let (value, _) = self.certified_value(decision).await?;
+        let saved = self.pending_response(decision, &value)?;
+        if same_app_point(
+            info,
+            block_id,
+            self.state.height,
+            &self.state.app_hash,
+            self.state.hash,
+        ) {
+            let restored = self.execute(app, &value, BlockId(decision.hash)).await?;
+            ensure!(
+                restored == saved,
+                "replay produced a different finalize response"
+            );
+            commit_application(app, decision).await?;
+        } else {
+            ensure!(
+                same_app_point(
+                    info,
+                    block_id,
+                    decision.height,
+                    &decision.app_hash,
+                    Some(decision.hash)
+                ),
+                "application head disagrees with pending Rust decision"
+            );
+        }
+        block_in_place(|| {
+            self.store
+                .complete(self.state, decision, &value.txs, &value.evidence)
+        })
+    }
+
+    pub async fn replay_checkpoint(
+        &mut self,
+        app: &mut Application,
+        archived: &Decision,
+    ) -> Result<ChainState> {
+        let (value, certificate) = self.certified_value(archived).await?;
+        let id = certificate.value_id;
         let verified = self.check(&value).await?;
         ensure!(
             self.process(app, &value, id, verified).await?,
