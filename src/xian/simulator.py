@@ -5,6 +5,7 @@ import hashlib
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from enum import Enum, auto
 from typing import TypeVar
 
 from contracting.local import ContractingClient
@@ -13,12 +14,12 @@ from contracting.runtime_features import (
     runtime_feature_without_state,
 )
 from loguru import logger
-from xian_accounts.hybrid import AUTH_BYTES, COMPACT_TAG
+from xian_accounts import hybrid
 from xian_runtime_types.encoding import decode_wire_numbers, loads_wire_json
 from xian_runtime_types.time import Datetime
 from xian_vm_core import TxRun, execute_tx
 
-from xian.account_registry import POLICY_KEY, RegistryPolicy
+from xian.account_registry import POLICY_KEY, RECORD_PREFIX, SYSTEM_CONTRACT, RegistryPolicy
 from xian.app_logging import build_log_fields
 from xian.constants import Constants
 from xian.execution_engine import (
@@ -79,16 +80,49 @@ def _simulation_error_result(
     }
 
 
+class _SpendEnvelope(Enum):
+    LEGACY = auto()
+    REGISTERED = auto()
+    COMPACT = auto()
+
+
+def _spend_envelope(storage, payload: dict) -> _SpendEnvelope:
+    policy = storage.get(POLICY_KEY.encode())
+    if policy is None or payload["contract"] == SYSTEM_CONTRACT:
+        return _SpendEnvelope.LEGACY
+    if RegistryPolicy.parse(loads_wire_json(policy)).version == 2:
+        return _SpendEnvelope.COMPACT
+    if storage.get((RECORD_PREFIX + payload["sender"]).encode()) is not None:
+        return _SpendEnvelope.REGISTERED
+    return _SpendEnvelope.LEGACY
+
+
 def _estimated_transaction_size(
-    payload: dict, *, chain_id: str | None, nonce: int, chi_supplied: int, compact: bool = False
+    payload: dict,
+    *,
+    chain_id: str | None,
+    nonce: int,
+    chi_supplied: int,
+    envelope: _SpendEnvelope = _SpendEnvelope.LEGACY,
 ) -> int:
     """The canonical size of the signed transaction a simulation estimates:
     its arguments, the sender's nonce and ``chi_supplied`` in the real
     envelope (the signature's length is fixed)."""
     call = dict(payload, chain_id=chain_id or "", nonce=nonce, chi_supplied=chi_supplied)
-    if compact:
-        return len(COMPACT_TAG) + AUTH_BYTES + len(canonical_json_text(call).encode("utf-8"))
-    return canonical_transaction_size_bytes({"metadata": {"signature": "0" * 128}, "payload": call})
+    if envelope is _SpendEnvelope.COMPACT:
+        return (
+            len(hybrid.COMPACT_TAG)
+            + hybrid.AUTH_BYTES
+            + len(canonical_json_text(call).encode("utf-8"))
+        )
+    if envelope is _SpendEnvelope.REGISTERED:
+        metadata = {
+            "tx_format": hybrid.TX_FORMAT,
+            "auth": {"scheme": hybrid.SCHEME, "signature": "0" * (2 * hybrid.AUTH_BYTES)},
+        }
+    else:
+        metadata = {"signature": "0" * 128}
+    return canonical_transaction_size_bytes({"metadata": metadata, "payload": call})
 
 
 Estimate = TypeVar("Estimate")
@@ -264,24 +298,6 @@ class TransactionSimulator:
     def _budget(max_chi: int | None) -> int:
         return max(int(max_chi or DEFAULT_SIMULATION_CHI), 1)
 
-    def _transaction_size(
-        self,
-        payload: dict,
-        environment: dict,
-        *,
-        nonce: int,
-        chi_supplied: int,
-        compact: bool = False,
-    ) -> int:
-        """The transaction size the simulation is charged for."""
-        return _estimated_transaction_size(
-            payload,
-            chain_id=environment.get("chain_id"),
-            nonce=nonce,
-            chi_supplied=chi_supplied,
-            compact=compact,
-        )
-
     def _execute_in_rust(
         self,
         payload: dict,
@@ -297,16 +313,13 @@ class TransactionSimulator:
         if storage is None:
             environment, _overlay = driver.committed_storage()
             storage = environment.snapshot()
-        kwargs = decode_wire_numbers(payload.get("kwargs", {}))
+        # A signed transaction sorts JSON keys recursively. Contracts can
+        # observe that order when iterating over a dictionary argument.
+        kwargs = decode_wire_numbers(format_dictionary(payload.get("kwargs", {})))
         environment = self._make_environment(payload, block_meta=block_meta)
         if zk_without_state is None:
             zk_without_state = runtime_feature_without_state(driver, RUNTIME_FEATURE_ZK)
-        policy_bytes = storage.get(POLICY_KEY.encode())
-        compact = (
-            policy_bytes is not None
-            and RegistryPolicy.parse(loads_wire_json(policy_bytes)).version == 2
-            and payload["contract"] != "_accounts"
-        )
+        envelope = _spend_envelope(storage, payload)
         chi_supplied, run = estimate_chi_supply(
             lambda chi_supplied: self._run_in_rust(
                 storage,
@@ -318,7 +331,7 @@ class TransactionSimulator:
                 nonce=nonce,
                 chi_supplied=chi_supplied,
                 zk_without_state=zk_without_state,
-                compact=compact,
+                envelope=envelope,
             ),
             lambda run: run.chi_used,
         )
@@ -338,7 +351,7 @@ class TransactionSimulator:
         nonce,
         chi_supplied,
         zk_without_state,
-        compact,
+        envelope,
     ):
         """A dry run of the transaction supplying ``chi_supplied`` (its
         envelope size and fee reservation), metered up to the simulation cap."""
@@ -359,8 +372,12 @@ class TransactionSimulator:
             meter=True,
             charge_fees=self.charge_fees,
             chi_budget=self._budget(max_chi),
-            transaction_size_bytes=self._transaction_size(
-                payload, environment, nonce=nonce, chi_supplied=chi_supplied, compact=compact
+            transaction_size_bytes=_estimated_transaction_size(
+                payload,
+                chain_id=environment.get("chain_id"),
+                nonce=nonce,
+                chi_supplied=chi_supplied,
+                envelope=envelope,
             ),
             protected_keys=(EXECUTION_POLICY_KEY,),
             zk_enabled_without_state=zk_without_state,

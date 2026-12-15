@@ -22,6 +22,7 @@ from tendermint.abci.types_pb2 import (
 from xian.account_registry import POLICY_KEY, RECORD_PREFIX, AccountRegistry
 from xian.fee_policy import TxFeePolicy
 from xian.services.bds.reindex import BdsReindexer
+from xian.simulator import TransactionSimulator
 from xian.state_export import export_state, import_state, load_exported_state
 from xian.state_root import compute_driver_state_root
 from xian.utils.encoding import canonical_json_text, encode_transaction_bytes
@@ -169,6 +170,13 @@ class TestAccountRegistry(unittest.IsolatedAsyncioTestCase):
     async def enroll(self):
         response = await self.finalize([self.transition()])
         self.assertEqual(response.tx_results[0].code, 0, response.tx_results[0].data)
+
+    def supply_estimated_chi(self, payload):
+        estimate = TransactionSimulator(
+            client=self.app.client, chain_id=self.app.chain_id, charge_fees=False
+        ).simulate(payload)
+        self.assertEqual(estimate["status"], 0, estimate)
+        payload["chi_supplied"] = estimate["chi_used"]
 
     async def test_enrollment_preserves_identity_balances_permissions_and_nonce(self):
         before = compute_driver_state_root(self.driver)
@@ -401,7 +409,7 @@ def transfer(to: str, amount: int):
         await self.enroll()
         tx = self.hybrid_tx()
         tx["payload"]["contract"] = "con_migration_token"
-        tx["payload"]["chi_supplied"] = 100000
+        self.supply_estimated_chi(tx["payload"])
         tx["metadata"]["auth"]["signature"] = proof(
             self.current.active, 0, canonical_json_text(tx["payload"]).encode(), self.active
         )
@@ -608,9 +616,8 @@ def transfer(to: str, amount: int):
         self.driver.commit()
         self.app.state_root_cache.rebuild_from_driver(self.driver)
         spend = self.hybrid_tx()
-        spend["payload"].update(
-            contract="con_strict", function="remember", kwargs={}, chi_supplied=100000
-        )
+        spend["payload"].update(contract="con_strict", function="remember", kwargs={})
+        self.supply_estimated_chi(spend["payload"])
         signed_payload = canonical_json_text(spend["payload"]).encode()
         spend["metadata"]["auth"]["signature"] = proof(
             self.current.active, 0, signed_payload, self.active

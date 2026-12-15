@@ -24,7 +24,7 @@ def test_pool_id_cannot_enable_without_capability():
 
 
 def test_full_simulation_body_and_legacy_hex_share_the_same_bound():
-    from xian.simulator import decode_simulation_payload, MAX_SIMULATION_PAYLOAD_BYTES
+    from xian.simulator import MAX_SIMULATION_PAYLOAD_BYTES, decode_simulation_payload
 
     # Full sized MatRiCT spends carry roughly 130 kB of standard base64.
     prefix = b'{"contract":"con_native_shielded_pool","function":"pay","kwargs":{"record":"'
@@ -57,6 +57,7 @@ def test_governance_cannot_replace_pool_identity_escrow_or_history(key, tmp_path
 
 def test_ledger_pages_have_one_committed_anchor_and_never_query_wallet_identifiers():
     from types import SimpleNamespace
+
     from xian.matrict import FLAG, ID, POOL, ledger_page
     from xian.methods.query import QueryContext
 
@@ -101,9 +102,10 @@ def test_ledger_pages_have_one_committed_anchor_and_never_query_wallet_identifie
 
 
 def test_strict_simulation_charges_exact_physical_compact_bytes():
-    from xian.utils.encoding import canonical_json_text
-    from xian.simulator import _estimated_transaction_size
     from xian_accounts.hybrid import AUTH_BYTES, COMPACT_TAG
+
+    from xian.simulator import _estimated_transaction_size, _SpendEnvelope
+    from xian.utils.encoding import canonical_json_text
 
     payload = {
         "contract": "con_native_shielded_pool",
@@ -114,5 +116,5 @@ def test_strict_simulation_charges_exact_physical_compact_bytes():
     signed_payload = {**payload, "chain_id": "local", "nonce": 12, "chi_supplied": 80000}
     wire = COMPACT_TAG + bytes(AUTH_BYTES) + canonical_json_text(signed_payload).encode()
     assert _estimated_transaction_size(
-        payload, chain_id="local", nonce=12, chi_supplied=80000, compact=True
+        payload, chain_id="local", nonce=12, chi_supplied=80000, envelope=_SpendEnvelope.COMPACT
     ) == len(wire)

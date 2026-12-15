@@ -313,6 +313,29 @@ def test_a_simulated_deployment_reports_chi_and_leaves_no_state(chain):
     assert chain.raw_driver.get_contract_source("con_simulated_deploy_probe") is None
 
 
+def test_simulation_iterates_nested_arguments_in_the_signed_wire_order(chain):
+    chain.raw_driver.set_contract_from_source(
+        "con_order", "@export\ndef get(fields: dict):\n    return list(fields.keys())\n"
+    )
+    payload = {
+        "sender": "a" * 64,
+        "contract": "con_order",
+        "function": "get",
+        "kwargs": {"fields": {"z": 1, "a": 2}},
+    }
+    simulator = TransactionSimulator(client=chain, chain_id="test-chain", charge_fees=False)
+    estimate = simulator.simulate_encoded_transaction(json.dumps(payload).encode().hex())
+    transaction = {
+        "metadata": {"signature": "a" * 128},
+        "payload": dict(payload, chain_id="test-chain", nonce=0, chi_supplied=estimate["chi_used"]),
+        "b_meta": {"nanos": 1, "height": 1, "hash": "ab", "chain_id": "test-chain"},
+    }
+    [response] = TxProcessor(chain).process_block(
+        [transaction], [transaction_bytes(transaction)], fee_policy=TxFeePolicy.free_metered()
+    )
+    assert estimate["result"] == response["tx_result"]["result"] == ["a", "z"]
+
+
 def test_a_large_deployment_estimate_funds_the_actual_transaction_bytes(chain):
     source = "# " + "padding" * 3000 + "\n@export\ndef ping():\n    return True\n"
     simulator = TransactionSimulator(
@@ -407,7 +430,13 @@ def test_prepared_simulations_reserve_reader_capacity_before_snapshot_creation(c
     chain.raw_driver.set_contract_from_source("con_reader", READER)
     chain.raw_driver.commit()
     service = QuerySimulationService(client=chain, chain_id="test-chain", max_concurrency=2)
-    payload = json.dumps({**PAYLOAD, "contract": "con_reader", "function": "read", "kwargs": {"key": "a"}}).encode().hex()
+    payload = (
+        json.dumps(
+            {**PAYLOAD, "contract": "con_reader", "function": "read", "kwargs": {"key": "a"}}
+        )
+        .encode()
+        .hex()
+    )
     first = service.prepare_encoded_transaction(payload)
     second = service.prepare_encoded_transaction(payload)
 
@@ -428,7 +457,13 @@ def test_snapshot_invalidation_is_retryable_without_mixing_committed_revisions(c
     chain.raw_driver.set("con_reader.values:a", 100)
     chain.raw_driver.commit()
     service = QuerySimulationService(client=chain, chain_id="test-chain")
-    payload = json.dumps({**PAYLOAD, "contract": "con_reader", "function": "read", "kwargs": {"key": "a"}}).encode().hex()
+    payload = (
+        json.dumps(
+            {**PAYLOAD, "contract": "con_reader", "function": "read", "kwargs": {"key": "a"}}
+        )
+        .encode()
+        .hex()
+    )
     prepared = service.prepare_encoded_transaction(payload)
     environment, _ = chain.raw_driver.committed_storage()
     environment.set_map_size(environment.map_size() + 1_048_576)
@@ -447,7 +482,13 @@ def test_finished_prepared_simulation_releases_its_reader_even_when_retained(cha
     chain.raw_driver.set_contract_from_source("con_reader", READER)
     chain.raw_driver.commit()
     service = QuerySimulationService(client=chain, chain_id="test-chain")
-    payload = json.dumps({**PAYLOAD, "contract": "con_reader", "function": "read", "kwargs": {"key": "a"}}).encode().hex()
+    payload = (
+        json.dumps(
+            {**PAYLOAD, "contract": "con_reader", "function": "read", "kwargs": {"key": "a"}}
+        )
+        .encode()
+        .hex()
+    )
     prepared = service.prepare_encoded_transaction(payload)
 
     assert asyncio.run(prepared.run())["status"] == 0
@@ -463,7 +504,9 @@ def test_snapshot_creation_failure_releases_admission_slot(monkeypatch):
     service = _BlockingQuerySimulationService(max_concurrency=1)
     environment, overlay = service.client.raw_driver.committed_storage()
     environment.snapshot = lambda: (_ for _ in ()).throw(RuntimeError("reader unavailable"))
-    monkeypatch.setattr(service.client.raw_driver, "committed_storage", lambda: (environment, overlay))
+    monkeypatch.setattr(
+        service.client.raw_driver, "committed_storage", lambda: (environment, overlay)
+    )
 
     result = service.prepare_encoded_transaction(ENCODED)
 
@@ -475,7 +518,10 @@ def test_simulation_admission_preserves_native_reader_headroom(chain):
     chain.raw_driver.commit()
     environment, _ = chain.raw_driver.committed_storage()
     service = QuerySimulationService(client=chain, max_concurrency=environment.max_readers() * 2)
-    prepared = [service.prepare_encoded_transaction(ENCODED) for _ in range(environment.max_pinned_readers())]
+    prepared = [
+        service.prepare_encoded_transaction(ENCODED)
+        for _ in range(environment.max_pinned_readers())
+    ]
     assert all(not isinstance(item, dict) for item in prepared)
 
     refused = service.prepare_encoded_transaction(ENCODED)
