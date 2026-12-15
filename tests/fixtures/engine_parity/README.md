@@ -386,3 +386,7 @@ value plus the con_d1 record equals Alice’s unchanged 0.41 XIAN credit.
 The nine system blocks reflect the execution policy in the application
 hash. Their receipts and all other fields in the decoded FinalizeBlock
 responses matched revision 19.
+
+The separate block executor scan fixture has the same rounding case at
+entry 21. The con_scan record gains one unit at 30 decimal places. Together
+with the con_probe record it accounts for the unchanged 3.98 XIAN credit.
