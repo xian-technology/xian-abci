@@ -1,4 +1,8 @@
-use std::{path::Path, sync::Arc};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::{Arc, Mutex},
+};
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -13,7 +17,7 @@ use serde::Serialize;
 
 use super::{
     Address, BlockId, Height, PrivateKey, Proposal, ProposalPart, PublicKey, Signature,
-    ValidatorSet, Vote, XianContext,
+    SignatureSuite, ValidatorSet, Vote, XianContext,
 };
 use crate::signing_fence::{SigningFence, Step};
 
@@ -311,14 +315,52 @@ impl Signer<XianContext> for XianSigner {
     }
 }
 
-#[derive(Clone, Copy)]
+// Retain at most two full ML-DSA validator sets of individual proofs.
+// The signed vote includes the domain and validator address. Keep the full
+// public key and signature too, so no digest collision can confer a cache hit.
+const MAX_PRECOMMITS: usize = 2 * SignatureSuite::MlDsa65.max_validators();
+type Precommits = HashMap<Vec<u8>, (PublicKey, Signature)>;
+
+#[derive(Clone)]
 pub struct XianVerifier {
     domain: [u8; 32],
+    precommits: Arc<Mutex<Precommits>>,
 }
 
 impl XianVerifier {
     pub fn new(domain: [u8; 32]) -> Self {
-        Self { domain }
+        Self {
+            domain,
+            precommits: Arc::default(),
+        }
+    }
+
+    fn verify_precommit(
+        &self,
+        address: Address,
+        key: &PublicKey,
+        signature: &Signature,
+        bytes: Vec<u8>,
+    ) -> VerificationResult {
+        // Never hold the lock during cryptography. A poisoned or busy cache
+        // only costs a fresh verification.
+        if let Ok(cache) = self.precommits.try_lock()
+            && let Some((verified_key, proof)) = cache.get(&bytes)
+            && verified_key == key
+            && proof == signature
+        {
+            return VerificationResult::Valid;
+        }
+        let result = verify_message(address, key, signature, &bytes);
+        if result.is_valid()
+            && let Ok(mut cache) = self.precommits.try_lock()
+        {
+            if cache.len() >= MAX_PRECOMMITS {
+                cache.clear();
+            }
+            cache.insert(bytes, (key.clone(), signature.clone()));
+        }
+        result
     }
 
     pub fn verify_part(&self, part: &ProposalPart, key: &PublicKey) -> Result<(), SigningError> {
@@ -381,6 +423,9 @@ impl Verifier<XianContext> for XianVerifier {
             return Ok(VerificationResult::Invalid);
         }
         let bytes = signing_bytes(self.domain, Purpose::Vote, &vote.body)?;
+        if vote.body.vote_type == VoteType::Precommit && key.suite() == SignatureSuite::MlDsa65 {
+            return Ok(self.verify_precommit(vote.body.validator, key, signature, bytes));
+        }
         Ok(verify_message(vote.body.validator, key, signature, &bytes))
     }
 
@@ -426,5 +471,66 @@ impl Verifier<XianContext> for XianVerifier {
         Ok(VerificationResult::from_bool(
             key.verifies(&proof.preimage(), &proof.signature),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use malachitebft_core_types::{Context, NilOrVal};
+
+    #[tokio::test]
+    async fn only_valid_mldsa_precommits_consume_the_bounded_cache() {
+        let verifier = XianVerifier::new([2; 32]);
+        let host = verifier.clone();
+        let size = || host.precommits.lock().unwrap().len();
+        for suite in [SignatureSuite::Ed25519, SignatureSuite::MlDsa65] {
+            let signer = XianSigner::new([2; 32], PrivateKey::from_seed(suite, [7; 32]));
+            let key = signer.public_key();
+            let valid = async |vote: &Vote, proof: &Signature| {
+                verifier
+                    .verify_signed_vote(vote, proof, key)
+                    .await
+                    .unwrap()
+                    .is_valid()
+            };
+            let precommit = |height| {
+                XianContext.new_precommit(
+                    Height(height),
+                    Round::ZERO,
+                    NilOrVal::Nil,
+                    signer.address,
+                )
+            };
+            let prevote =
+                XianContext.new_prevote(Height(1), Round::ZERO, NilOrVal::Nil, signer.address);
+            let signed = signer.sign_vote(prevote).await.unwrap().unwrap();
+            assert!(valid(&signed, &signed.signature).await);
+            assert!(!valid(&precommit(1), &signed.signature).await);
+            assert_eq!(size(), 0);
+
+            let signed = signer.sign_vote(precommit(1)).await.unwrap().unwrap();
+            assert!(valid(&signed, &signed.signature).await);
+            assert_eq!(size(), usize::from(suite == SignatureSuite::MlDsa65));
+            if suite == SignatureSuite::Ed25519 {
+                continue;
+            }
+
+            // Fill the remaining slots without signing another 127 votes.
+            {
+                let mut cache = host.precommits.lock().unwrap();
+                for i in 1..MAX_PRECOMMITS {
+                    cache.insert(
+                        i.to_be_bytes().to_vec(),
+                        (key.clone(), signed.signature.clone()),
+                    );
+                }
+                assert_eq!(cache.len(), MAX_PRECOMMITS);
+            }
+            let next = signer.sign_vote(precommit(2)).await.unwrap().unwrap();
+            assert!(valid(&next, &next.signature).await);
+            assert!(size() <= MAX_PRECOMMITS);
+            assert!(valid(&signed, &signed.signature).await);
+        }
     }
 }

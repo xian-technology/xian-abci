@@ -182,10 +182,12 @@ pub async fn run(settings: Settings) -> Result<()> {
     let identity = network_identity(moniker.clone(), keys.network, signer.as_ref()).await?;
     let signer_failure = signer.as_ref().and_then(XianSigner::remote_signer_failure);
     let consensus = match &signer {
-        Some(signer) => {
-            ConsensusContext::new_validator(address, Box::new(verifier), Box::new(signer.clone()))
-        }
-        None => ConsensusContext::new_full_node(address, Box::new(verifier)),
+        Some(signer) => ConsensusContext::new_validator(
+            address,
+            Box::new(verifier.clone()),
+            Box::new(signer.clone()),
+        ),
+        None => ConsensusContext::new_full_node(address, Box::new(verifier.clone())),
     };
     let (mut channels, mut engine) = EngineBuilder::new(XianContext, config)
         .with_default_wal(WalContext::new(wal, XianCodec))

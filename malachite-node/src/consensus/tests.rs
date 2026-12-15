@@ -477,3 +477,114 @@ fn rejects_certificate_lists_larger_than_any_validator_set() {
     let decoded: io::Result<CommitCertificate<XianContext>> = XianCodec.decode(bytes);
     assert!(decoded.is_err());
 }
+
+#[tokio::test]
+#[ignore = "run with --release --ignored --nocapture to measure ML-DSA verification"]
+async fn mldsa_certificate_cost() {
+    use std::time::Instant;
+
+    let domain = [2; 32];
+    let id = block().id();
+    let mut validators = Vec::new();
+    let mut votes = Vec::new();
+    for seed in 1..=5 {
+        let key = PrivateKey::from_seed(SignatureSuite::MlDsa65, [seed; 32]);
+        let validator = Validator::new(key.public_key(), 1);
+        if seed <= 4 {
+            let vote = XianContext.new_precommit(
+                Height(7),
+                Round::ZERO,
+                NilOrVal::Val(id),
+                validator.address,
+            );
+            votes.push(
+                XianSigner::new(domain, key)
+                    .sign_vote(vote)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+            );
+        }
+        validators.push(validator);
+    }
+    let set = ValidatorSet::new(validators).unwrap();
+    let certificate = CommitCertificate::new(Height(7), Round::ZERO, id, votes);
+    let wire = XianCodec.encode(&certificate).unwrap();
+    let mut cold = Vec::new();
+    let mut repeated = Vec::new();
+    for _ in 0..1000 {
+        let verifier = XianVerifier::new(domain);
+        for samples in [&mut cold, &mut repeated] {
+            let decoded = XianCodec.decode(wire.clone()).unwrap();
+            let start = Instant::now();
+            verifier.verify_certificate(&decoded, &set).await.unwrap();
+            samples.push(start.elapsed());
+        }
+    }
+    for (name, mut samples) in [("cold", cold), ("repeated", repeated)] {
+        samples.sort_unstable();
+        println!("{name} p50 {:?} p95 {:?}", samples[500], samples[950]);
+    }
+}
+
+#[tokio::test]
+async fn repeated_mldsa_precommits_still_require_exact_proofs_and_current_quorum() {
+    let domain = [2; 32];
+    let key = PrivateKey::from_seed(SignatureSuite::MlDsa65, [1; 32]);
+    let other = PrivateKey::from_seed(SignatureSuite::MlDsa65, [2; 32]);
+    let validator = Validator::new(key.public_key(), 1);
+    let id = block().id();
+    let vote =
+        XianContext.new_precommit(Height(7), Round::ZERO, NilOrVal::Val(id), validator.address);
+    let signed = XianSigner::new(domain, key)
+        .sign_vote(vote)
+        .await
+        .unwrap()
+        .unwrap();
+    let verifier = XianVerifier::new(domain);
+    let public = validator.public_key.clone();
+    assert!(
+        verifier
+            .verify_signed_vote(&signed, &signed.signature, &public)
+            .await
+            .unwrap()
+            .is_valid()
+    );
+    assert!(
+        verifier
+            .verify_signed_vote(&signed, &signed.signature, &other.public_key())
+            .await
+            .unwrap()
+            .is_invalid()
+    );
+
+    let cert = CommitCertificate::new(Height(7), Round::ZERO, id, vec![signed]);
+    let set = ValidatorSet::new(vec![validator.clone()]).unwrap();
+    let host = verifier.clone();
+    host.verify_certificate(&codec_roundtrip(&cert), &set)
+        .await
+        .unwrap();
+    let mut altered = cert.clone();
+    altered.round = Round::new(1);
+    assert!(host.verify_certificate(&altered, &set).await.is_err());
+    let mut altered = cert.clone();
+    let mut bytes = altered.commit_signatures[0].signature.as_bytes().to_vec();
+    bytes[0] ^= 1;
+    altered.commit_signatures[0].signature = XianSigningScheme::decode_signature(&bytes).unwrap();
+    for _ in 0..2 {
+        assert!(host.verify_certificate(&altered, &set).await.is_err());
+    }
+    let expanded =
+        ValidatorSet::new(vec![validator, Validator::new(other.public_key(), 1)]).unwrap();
+    assert!(host.verify_certificate(&cert, &expanded).await.is_err());
+    let mut duplicate = cert.clone();
+    duplicate
+        .commit_signatures
+        .push(cert.commit_signatures[0].clone());
+    assert!(
+        host.verify_certificate(&duplicate, &expanded)
+            .await
+            .is_err()
+    );
+    host.verify_certificate(&cert, &set).await.unwrap();
+}
