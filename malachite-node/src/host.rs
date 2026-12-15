@@ -36,6 +36,7 @@ use crate::consensus::{
     Address, BlockId, BlockValue, DuplicateVoteEvidence, Height, ProposalPart, SignatureSuite,
     SignerStart, XianCodec, XianContext, XianSigner, XianVerifier,
 };
+use crate::peer_tls::Transport;
 use crate::signing_fence::SigningFence;
 use crate::store::{ChainState, Store, StoreIdentity};
 
@@ -89,7 +90,6 @@ pub async fn run(settings: Settings) -> Result<()> {
     let genesis = Genesis::read(&settings.genesis_path)?;
     let keys = settings.keys(genesis.validators.suite())?;
     let transport = settings.transport(&keys, &genesis)?;
-    libp2p_noise::xian::install_consensus(transport.consensus)?;
     let fence_path = settings.signing_state_path();
     let validator = keys.validator_address();
     let peer = keys.network.public().to_peer_id();
@@ -146,6 +146,14 @@ pub async fn run(settings: Settings) -> Result<()> {
         .transpose()?;
     let mut app = Application::connect(&settings.abci_addr).await?;
     let state = recover(&mut app, &store, &genesis, &verifier).await?;
+    for validators in state
+        .last_validators
+        .iter()
+        .chain([&state.current_validators, &state.next_validators])
+    {
+        transport.enforce(validators)?;
+    }
+    libp2p_noise::xian::install_consensus(transport.consensus.clone())?;
     let signer = if let Some(remote) = settings.remote_signer {
         let public_key = keys
             .validator_public
@@ -216,7 +224,7 @@ pub async fn run(settings: Settings) -> Result<()> {
     let gossip = crate::gossip::run(
         mempool_listener,
         settings.mempool_peers,
-        transport.relay,
+        transport.relay.clone(),
         outbound,
         MAX_TX_BYTES,
         move || snapshot.candidates(MAX_PENDING_BYTES),
@@ -230,7 +238,7 @@ pub async fn run(settings: Settings) -> Result<()> {
     tracing::info!(%address, %peer, chain = %backend.genesis_data().chain_id, height = host.state.height, "starting Xian Malachite node");
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let result = tokio::select! {
-        result = host.drive(&mut channels) => result,
+        result = host.drive(&mut channels, &transport) => result,
         result = crate::rpc::serve(rpc_listener, Arc::new(backend)) => result.map_err(Into::into),
         result = crate::rpc::serve_metrics(metrics_listener) => result.map_err(Into::into),
         result = gossip => result.map_err(Into::into),
@@ -347,7 +355,11 @@ impl Host {
         )
     }
 
-    async fn drive(&mut self, channels: &mut Channels<XianContext>) -> Result<()> {
+    async fn drive(
+        &mut self,
+        channels: &mut Channels<XianContext>,
+        transport: &Transport,
+    ) -> Result<()> {
         let mut round_started = None;
         while let Some(message) = channels.consensus.recv().await {
             match message {
@@ -415,7 +427,7 @@ impl Host {
                             round = %self.round, proposal_round = %certificate.round,
                             elapsed_ms = started.elapsed().as_secs_f64() * 1000.0, "consensus round decided");
                     }
-                    self.decide(certificate).await?;
+                    self.decide(certificate, transport).await?;
                     let _ = reply.send(());
                 }
                 AppMsg::Finalized {
@@ -691,7 +703,11 @@ impl Host {
         }))
     }
 
-    async fn decide(&mut self, certificate: ExtendedCertificate) -> Result<()> {
+    async fn decide(
+        &mut self,
+        certificate: ExtendedCertificate,
+        transport: &Transport,
+    ) -> Result<()> {
         ensure!(
             certificate.height == self.height(),
             "Malachite decided an unexpected height"
@@ -715,6 +731,9 @@ impl Host {
         let mut app = self.backend.app("decide").await;
         let mut commit = self.block_commit();
         let next = commit.persist(&mut app, certificate, bytes, &value).await?;
+        if next.next_validators != self.state.next_validators {
+            transport.enforce(&next.next_validators)?;
+        }
         self.backend.finish_block(&value.txs);
         self.backend.recheck(&mut app, &next).await?;
         drop(app);
@@ -824,6 +843,21 @@ async fn sign_local_part(
 mod tests {
     use super::*;
     use crate::consensus::PrivateKey;
+
+    #[test]
+    fn sync_config_keeps_human_readable_timeout_units() -> Result<()> {
+        let mut json = serde_json::to_value(ValueSyncConfig::default())?;
+        json["status_update_interval"] = serde_json::json!("250ms");
+        json["request_timeout"] = serde_json::json!("1m 2s");
+        let sync: ValueSyncConfig = serde_json::from_value(json.clone())?;
+        assert_eq!(sync.status_update_interval, Duration::from_millis(250));
+        assert_eq!(sync.request_timeout, Duration::from_secs(62));
+        let encoded = serde_json::to_value(sync)?;
+        assert_eq!(serde_json::from_value::<ValueSyncConfig>(encoded)?, sync);
+        json["request_timeout"] = serde_json::json!("invalid");
+        assert!(serde_json::from_value::<ValueSyncConfig>(json).is_err());
+        Ok(())
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn retries_identical_local_block_when_signer_reply_was_lost() {

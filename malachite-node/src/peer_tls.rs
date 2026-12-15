@@ -17,7 +17,7 @@ use tokio_util::compat::{Compat, FuturesAsyncReadCompatExt, TokioAsyncReadCompat
 
 use crate::{
     config::{Genesis, MAX_VALIDATORS, NodeKeys, Settings, read_seed},
-    consensus::{PrivateKey, SignatureSuite},
+    consensus::{PrivateKey, PublicKey, SignatureSuite, ValidatorSet},
 };
 
 #[derive(Deserialize)]
@@ -39,6 +39,43 @@ pub struct Transport {
     pub pin: Option<String>,
     pub consensus: Option<Profile>,
     pub relay: Link,
+    network_key: PublicKey,
+    peer_key: Option<(Identity, PublicKey)>,
+}
+
+impl Transport {
+    /// Local safety policy only. The validator set is already certified and
+    /// must never depend on the contents of this node's private roster.
+    pub fn enforce(&self, validators: &ValidatorSet) -> Result<()> {
+        for validator in validators.validators() {
+            let public = &validator.public_key;
+            ensure!(
+                public != &self.network_key,
+                "validator key matches local network seed. Rotate the network key"
+            );
+            let Some((identity, local)) = &self.peer_key else {
+                continue;
+            };
+            ensure!(
+                public != local,
+                "validator key matches local TLS seed. Rotate the peer TLS key"
+            );
+            if public.suite() == SignatureSuite::MlDsa65 {
+                let pin = identity.ml_dsa_65_pin(public.as_bytes())?;
+                if let Some(relay) = &self.relay.tls {
+                    relay.profile.revoke(pin);
+                }
+                if let Some(peer) = self
+                    .consensus
+                    .as_ref()
+                    .and_then(|profile| profile.revoke(pin))
+                {
+                    tracing::warn!(%peer, "peer TLS key reused for validator signing. Replace the peer key and update the roster");
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone)]
@@ -123,6 +160,8 @@ impl Settings {
                 "ML-DSA networks require peer_tls even on loopback"
             );
             return Ok(Transport {
+                network_key: keys.network_as_validator.clone(),
+                peer_key: None,
                 pin: None,
                 consensus: None,
                 relay: Link { domain, tls: None },
@@ -156,6 +195,8 @@ impl Settings {
         let (consensus, relay) = config.profiles(&identity, local, self, domain, &forbidden)?;
         Ok(Transport {
             pin: Some(hex::encode(identity.pin())),
+            network_key: keys.network_as_validator.clone(),
+            peer_key: Some((identity, peer_as_validator)),
             consensus: Some(consensus),
             relay: Link {
                 domain,
@@ -331,7 +372,7 @@ pub(crate) mod tests {
                 let futures_util::future::Either::Right(tls) = stream else {
                     panic!("cleartext")
                 };
-                let session = tls.get_ref().1;
+                let session = tls.session();
                 assert_eq!(
                     u16::from(session.negotiated_key_exchange_group().unwrap().name()),
                     0x11ec
@@ -408,5 +449,109 @@ pub(crate) mod tests {
                 matches!(result,Err(libp2p_noise::Error::Io(e)) if e.to_string().contains("Noise identity differs"))
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod rotation_tests {
+    use super::*;
+    use crate::consensus::{Validator, ValidatorSet};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        time::{Duration, timeout},
+    };
+
+    fn validators(seed: u8) -> ValidatorSet {
+        let public = PrivateKey::from_seed(SignatureSuite::MlDsa65, [seed; 32]).public_key();
+        ValidatorSet::new(vec![Validator::new(public, 1)]).unwrap()
+    }
+
+    fn replica(remote: &Identity, other: &Identity) -> Result<Transport> {
+        let home = tempfile::tempdir()?;
+        let key = home.path().join("peer");
+        let network = home.path().join("network");
+        let config = home.path().join("node.json");
+        for (path, seed) in [(&key, 1), (&network, 2)] {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(path, hex::encode([seed; 32]))?;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        }
+        let id = || Keypair::generate_ed25519().public().to_peer_id();
+        let data = serde_json::json!({
+            "network_key":network,"genesis_path":"genesis.json","data_dir":"data","abci_addr":"app.sock",
+            "rpc_addr":"127.0.0.1:8001","p2p_addr":"/ip4/127.0.0.1/tcp/8002","mempool_addr":"127.0.0.1:8003",
+            "peer_tls":{"key":key,"peers":[
+                {"peer_id":id().to_string(),"pin":hex::encode(remote.pin()),"relay":"127.0.0.1:8010"},
+                {"peer_id":id().to_string(),"pin":hex::encode(other.pin()),"relay":"127.0.0.1:8020"}
+            ]}
+        });
+        std::fs::write(&config, data.to_string())?;
+        let settings = Settings::read(&config)?;
+        let keys = settings.keys(SignatureSuite::MlDsa65)?;
+        let path = home.path().join("genesis.json");
+        std::fs::write(&path, crate::config::test_genesis_document().to_string())?;
+        let mut genesis = Genesis::read(&path)?;
+        genesis.validators = validators(5);
+        settings.transport(&keys, &genesis)
+    }
+
+    #[tokio::test]
+    async fn scheduled_key_reuse_disconnects_only_the_affected_peer() -> Result<()> {
+        let local = Identity::from_seed(&[1; 32])?;
+        let remote = Identity::from_seed(&[3; 32])?;
+        let other = Identity::from_seed(&[4; 32])?;
+        for relay in [false, true] {
+            let transport = replica(&remote, &other)?;
+            let (server, service) = if relay {
+                (
+                    &transport.relay.tls.as_ref().unwrap().profile,
+                    "xian-relay-v1",
+                )
+            } else {
+                (transport.consensus.as_ref().unwrap(), "xian-consensus-v1")
+            };
+            let connect = |who: &Identity| {
+                let client = Profile::new(
+                    who,
+                    BTreeMap::from([(
+                        local.pin(),
+                        Keypair::generate_ed25519().public().to_peer_id(),
+                    )]),
+                    transport.relay.domain,
+                    service,
+                )
+                .unwrap();
+                async move {
+                    let (a, b) = tokio::io::duplex(64 * 1024);
+                    tokio::join!(client.connect(a.compat()), server.accept(b.compat()))
+                }
+            };
+            let (client, server_stream) = connect(&remote).await;
+            let _client = client?;
+            let mut socket = server_stream?.1.compat();
+            transport.enforce(&validators(6))?;
+            let mut buf = [0; 1];
+            let mut read = Box::pin(socket.read(&mut buf));
+            assert!(timeout(Duration::from_millis(10), &mut read).await.is_err());
+            transport.enforce(&validators(3))?;
+            assert!(timeout(Duration::from_secs(1), read).await?.is_err());
+            assert!(socket.write_all(b"x").await.is_err());
+            assert!(connect(&remote).await.1.is_err());
+            assert!(connect(&other).await.1.is_ok());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn scheduled_validator_cannot_use_either_local_seed() -> Result<()> {
+        let transport = replica(
+            &Identity::from_seed(&[3; 32])?,
+            &Identity::from_seed(&[4; 32])?,
+        )?;
+        for (seed, role) in [(1, "TLS"), (2, "network")] {
+            let error = transport.enforce(&validators(seed)).unwrap_err();
+            assert!(error.to_string().contains(role));
+        }
+        Ok(())
     }
 }

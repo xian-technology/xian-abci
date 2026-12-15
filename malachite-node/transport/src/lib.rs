@@ -59,6 +59,7 @@
 
 mod io;
 mod protocol;
+mod session;
 pub mod xian;
 
 use std::{collections::HashSet, fmt::Write, pin::Pin};

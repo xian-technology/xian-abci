@@ -135,3 +135,7 @@ default-features = false
 
 [dependencies.sha2]
 version = "0.10"
+
+[dependencies.tokio-util]
+version = "0.7"
+features = ["rt"]

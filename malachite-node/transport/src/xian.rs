@@ -1,4 +1,4 @@
-//! Xian's fixed TCP profile. The node builds one immutable roster per process.
+//! Xian's fixed TCP profile. Pins can be revoked in place but never added at runtime.
 //! The TLS CertificateVerify signature covers the transcript, including ALPN.
 use std::{
     collections::BTreeMap,
@@ -28,8 +28,11 @@ use rustls::{
 };
 use sha2::{Digest, Sha256};
 
+pub use crate::session::Session;
+use tokio_util::sync::CancellationToken;
+
 pub type Pin = [u8; 32];
-pub type Stream<T> = Either<T, Box<TlsStream<T>>>;
+pub type Stream<T> = Either<T, Box<Session<T>>>;
 pub(crate) static CONSENSUS: OnceLock<Option<Profile>> = OnceLock::new();
 
 pub fn install_consensus(profile: Option<Profile>) -> io::Result<()> {
@@ -43,20 +46,26 @@ fn pin(spki: &[u8]) -> Pin {
 }
 
 #[derive(Debug)]
-struct Roster(BTreeMap<Pin, PeerId>);
+struct Member {
+    id: PeerId,
+    revoked: CancellationToken,
+}
+
+#[derive(Debug)]
+struct Roster(BTreeMap<Pin, Member>);
 
 impl Roster {
     fn lookup(
         &self,
         leaf: &CertificateDer<'_>,
         chain: &[CertificateDer<'_>],
-    ) -> Result<PeerId, Error> {
+    ) -> Result<&Member, Error> {
         if !chain.is_empty() {
             return Err(Error::General("expected one raw peer key".into()));
         }
         self.0
             .get(&pin(leaf.as_ref()))
-            .copied()
+            .filter(|member| !member.revoked.is_cancelled())
             .ok_or_else(|| Error::General("untrusted peer key".into()))
     }
 }
@@ -203,7 +212,20 @@ impl Profile {
         domain: [u8; 32],
         service: &'static str,
     ) -> Result<Self, Error> {
-        let roster = Arc::new(Roster(peers));
+        let roster = Arc::new(Roster(
+            peers
+                .into_iter()
+                .map(|(pin, id)| {
+                    (
+                        pin,
+                        Member {
+                            id,
+                            revoked: CancellationToken::new(),
+                        },
+                    )
+                })
+                .collect(),
+        ));
         let protocol = [service.as_bytes(), &domain].concat();
         let mut provider = aws_lc_rs::default_provider();
         provider.kx_groups = vec![aws_lc_rs::kx_group::X25519MLKEM768];
@@ -236,6 +258,16 @@ impl Profile {
         })
     }
 
+    /// Revocation applies to all clones, existing sessions and future handshakes.
+    pub fn revoke(&self, pin: Pin) -> Option<PeerId> {
+        let member = self.roster.0.get(&pin)?;
+        if member.revoked.is_cancelled() {
+            return None;
+        }
+        member.revoked.cancel();
+        Some(member.id)
+    }
+
     fn authenticated<T>(&self, stream: TlsStream<T>) -> io::Result<(PeerId, Stream<T>)> {
         let session = stream.get_ref().1;
         if session.protocol_version() != Some(rustls::ProtocolVersion::TLSv1_3)
@@ -261,7 +293,10 @@ impl Profile {
             return Err(io::Error::other("missing peer public key"));
         };
         let peer = self.roster.lookup(cert, &[]).map_err(io::Error::other)?;
-        Ok((peer, Either::Right(Box::new(stream))))
+        Ok((
+            peer.id,
+            Either::Right(Box::new(Session::new(stream, peer.revoked.clone()))),
+        ))
     }
 
     pub async fn accept<T: AsyncRead + AsyncWrite + Unpin>(

@@ -76,8 +76,14 @@ network access only. No binding grants voting rights. Check the local
 Use separate private regular files for the network, peer TLS and validator
 seeds. Symlinks are rejected. At startup, replicas and validators check local
 seed separation against genesis and any configured signer. The roster also
-rejects pins derived from any of those ML-DSA-65 validator keys. Check later
-validator additions against every roster before activating them.
+rejects pins derived from any of those ML-DSA-65 validator keys. The node rechecks the previous, current and scheduled validator
+sets after recovery. On a certified change it checks the scheduled set
+before acknowledging the decision. A conflicting remote TLS pin is
+disabled for consensus and relay for the rest of the process, including
+open connections. A local seed collision stops this node. Keep the
+validator signing history intact and coordinate replacement of the
+conflicting transport identity before restarting. Local rosters never
+determine consensus membership or block validity.
 
 The relay accepts one inbound session per authenticated peer ID, independent
 of its outbound connection. A replacement can connect once the previous
@@ -88,7 +94,8 @@ X25519MLKEM768 and AES-256-GCM. Each handshake binds the service and genesis
 domain through ALPN. There is no resumption, early data or classical
 negotiation on this profile. Consensus and sync additionally check the
 inner Noise peer ID against the authenticated pin. See the
-[transport patch](transport/README.md) for the upstream boundary.
+[transport patch](transport/README.md) for the upstream boundary and
+[dependency replacements](patches/README.md) for build inputs.
 Only an Ed25519 development network with every peer and relay endpoint on
 loopback can omit `peer_tls`. That mode uses Noise and plaintext relay.
 
