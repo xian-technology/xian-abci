@@ -491,6 +491,7 @@ class Xian:
             return malachite_wire.ApplicationInfo(
                 info=await info.info(self, req),
                 committed_block_id=malachite_application.committed_block_id(self.client.raw_driver),
+                chain_id=self.chain_id,
             )
 
     async def init_chain(self, req):

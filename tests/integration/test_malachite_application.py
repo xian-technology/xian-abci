@@ -479,6 +479,7 @@ def test_unix_application_reports_committed_state_after_process_restart(tmp_path
         try:
             await open_role(reader, writer, native.ROLE_CONSENSUS)
             status = await call(reader, writer, native.Request(info=RequestInfo()), "info")
+            assert status.chain_id == genesis["chain_id"]
             assert status.info.last_block_height == 1
             assert status.info.last_block_app_hash == finalized.app_hash
             assert status.committed_block_id == block.hash

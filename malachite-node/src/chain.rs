@@ -44,7 +44,7 @@ pub async fn recover(
     genesis: &Genesis,
     verifier: &XianVerifier,
 ) -> Result<ChainState> {
-    let status = app.info(wire::RequestInfo::default()).await?;
+    let status = app.chain_info(&genesis.chain_id).await?;
     let info = status.info.as_ref().context("missing application info")?;
     let Some(state) = store.state()? else {
         ensure!(

@@ -65,7 +65,7 @@ pub async fn prune_history(settings: &Settings, retain_from: u64) -> Result<Valu
         "chain store has a different genesis"
     );
     let mut application = Application::connect(&settings.abci_addr).await?;
-    let info = application.info(wire::RequestInfo::default()).await?;
+    let info = application.chain_info(&genesis.chain_id).await?;
     let block_hash = state.hash.context("pruning requires a committed block")?;
     ensure!(
         info.committed_block_id == block_hash,

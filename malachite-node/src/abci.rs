@@ -112,6 +112,15 @@ impl Application {
         }
     }
 
+    pub async fn chain_info(&mut self, chain_id: &str) -> Result<native::ApplicationInfo> {
+        let status = self.info(wire::RequestInfo::default()).await?;
+        ensure!(
+            status.chain_id == chain_id,
+            "application chain ID is missing or disagrees with genesis"
+        );
+        Ok(status)
+    }
+
     async fn call(&mut self, value: request::Value) -> Result<response::Value> {
         self.connection.call(value).await
     }
@@ -263,6 +272,7 @@ mod tests {
                             ..Default::default()
                         }),
                         committed_block_id: Vec::new(),
+                        chain_id: "local".into(),
                     })),
                 };
                 server
