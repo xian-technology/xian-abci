@@ -1,0 +1,30 @@
+[package]
+publish = false
+edition = "2021"
+name = "netlink-packet-core"
+version = "0.8.2"
+authors = ["Corentin Henry <corentinhenry@gmail.com>"]
+build = false
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "netlink packet types"
+homepage = "https://github.com/rust-netlink/netlink-packet-core"
+readme = "README.md"
+keywords = [
+    "netlink",
+    "linux",
+]
+license = "MIT"
+repository = "https://github.com/rust-netlink/netlink-packet-core"
+
+[lib]
+name = "netlink_packet_core"
+path = "src/lib.rs"
+
+# Xian uses the maintained pastey macro under the original import name.
+[dependencies.paste]
+package = "pastey"
+version = "=0.2.3"

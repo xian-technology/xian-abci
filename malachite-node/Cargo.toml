@@ -57,3 +57,6 @@ tower = { version = "0.5", features = ["util"] }
 
 [patch.crates-io]
 libp2p-noise = { path = "transport" }
+humantime-serde = { path = "patches/humantime-serde" }
+netlink-packet-core = { path = "patches/netlink-packet-core" }
+hax-lib-macros = { path = "patches/hax-lib-macros" }
