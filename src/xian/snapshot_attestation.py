@@ -49,7 +49,13 @@ class _PqPublisher:
     secret: bytes
 
     def sign_message(self, message: str) -> str:
-        return backend().sign(self.secret, message.encode("utf-8")).hex()
+        payload = message.encode("utf-8")
+        public = bytes.fromhex(self.public_key.removeprefix(PQ_KEY_PREFIX))
+        ml_dsa = backend()
+        signature = ml_dsa.sign(self.secret, payload)
+        if not ml_dsa.verify(public, payload, signature):
+            raise ValueError("ML-DSA-65 snapshot signature self-check failed")
+        return signature.hex()
 
 
 def load_publisher_key(path: Path) -> _PqPublisher | Ed25519Account:

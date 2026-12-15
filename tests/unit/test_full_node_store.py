@@ -895,3 +895,17 @@ def test_incoming_registry_stage_requires_pq_attestation(stores, tmp_path):
             native_store_inspector=fixture_inspector,
         )
     assert (target / "data/original").is_file()
+
+
+def test_pq_publisher_rejects_mismatched_keys_before_returning_a_signature(tmp_path):
+    from xian.snapshot_attestation import generate_publisher_key, load_publisher_key
+
+    path = tmp_path / "publisher.key"
+    generate_publisher_key(path)
+    other = tmp_path / "other.key"
+    generate_publisher_key(other)
+    material = json.loads(path.read_text())
+    material["public_key"] = json.loads(other.read_text())["public_key"]
+    path.write_text(json.dumps(material))
+    with pytest.raises(ValueError, match="signature self-check failed"):
+        load_publisher_key(path).sign_message("snapshot")

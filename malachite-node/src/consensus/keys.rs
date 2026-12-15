@@ -145,9 +145,14 @@ impl PrivateKey {
                 let signature = sign(&key.secret, message, &[], [0; 32]).map_err(|error| {
                     SigningError::from_source(format!("ML-DSA-65 signing failed: {error:?}"))
                 })?;
-                Ok(Signature(KeyMaterial::MlDsa65(Arc::new(
-                    *signature.as_ref(),
-                ))))
+                // Check on the signing host, before even a remote client sees the proof.
+                let proof = Signature(KeyMaterial::MlDsa65(Arc::new(*signature.as_ref())));
+                if !self.public_key().verifies(message, &proof) {
+                    return Err(SigningError::from_source(
+                        "ML-DSA-65 signature self-check failed",
+                    ));
+                }
+                Ok(proof)
             }
         }
     }
@@ -324,5 +329,21 @@ impl SigningScheme for XianSigningScheme {
 
     fn encode_signature(signature: &Signature) -> Vec<u8> {
         signature.as_bytes().to_vec()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mldsa_signer_rejects_mismatched_key_material_before_releasing_a_signature() {
+        let mut signer = PrivateKey::from_seed(SignatureSuite::MlDsa65, [1; 32]);
+        let KeyMaterial::MlDsa65(key) = &mut signer.0 else {
+            unreachable!()
+        };
+        // Model a fault in the signing host's key material.
+        Arc::get_mut(key).unwrap().public = Arc::new([0; ML_DSA_PUBLIC_BYTES]);
+        assert!(signer.sign(b"validator message").is_err());
     }
 }
