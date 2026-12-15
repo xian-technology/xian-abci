@@ -376,3 +376,13 @@ captures matched. The ten ordinary block, view and simulation files were
 unchanged. Each of the nine system blocks has a different application hash
 because genesis commits the execution revision. The receipts matched and
 the decoded FinalizeBlock responses differed only in that hash.
+
+### Execution revision 20
+
+Two captures under distinct Python hash seeds matched. Nine ordinary
+fixtures matched revision 19 byte for byte. In the deployment fixture,
+the record for con_d3 increases by one unit at 30 decimal places. Its
+value plus the con_d1 record equals Alice’s unchanged 0.41 XIAN credit.
+The nine system blocks reflect the execution policy in the application
+hash. Their receipts and all other fields in the decoded FinalizeBlock
+responses matched revision 19.
