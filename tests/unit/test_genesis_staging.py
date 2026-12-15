@@ -5,8 +5,8 @@ from datetime import datetime, timezone
 from unittest.mock import patch
 
 import pytest
-from genesis_bundle_support import seed_chi_rate
 from contracting.storage.driver import Driver
+from genesis_bundle_support import seed_chi_rate
 from xian_accounts import Ed25519Account
 from xian_runtime_types.encoding import encode
 from xian_runtime_types.time import Datetime
@@ -69,6 +69,18 @@ def bundle(tmp_path):
         "constructor_overrides": {"clock_state": {"value": 17}},
         "runtime_features": {"zk": False},
     }
+
+
+def test_one_shot_build_refuses_to_sign_stale_state(bundle, tmp_path):
+    storage = tmp_path / "persistent"
+    original = build_genesis_block(**bundle, genesis_time=INSTANT, storage_home=storage)
+    bundle["constructor_overrides"]["clock_state"]["value"] = 29
+
+    with pytest.raises(ValueError, match="empty storage"):
+        build_genesis_block(**bundle, genesis_time=INSTANT, storage_home=storage)
+
+    with Driver(vm_profile="xian_vm_v2", storage_home=storage) as driver:
+        assert StateRootCache.from_driver(driver).root_hash.hex() == original["hash"]
 
 
 def test_staged_deployment_matches_existing_builder(bundle, tmp_path):

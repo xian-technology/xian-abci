@@ -169,7 +169,11 @@ State-patch queries:
 ## Staged Genesis Construction
 
 `xian.genesis_builder.build_genesis_block()` builds and signs a complete bundle
-in one call. Tools that need to add state between deployment and signing can
+in one call. Omit `storage_home` to use temporary storage or pass an empty
+store. The builder refuses a populated store to prevent old balances or
+contracts from entering fresh genesis.
+
+Tools that need to add state between deployment and signing can
 compose the same operations through the public helpers:
 
 ```python

@@ -407,6 +407,10 @@ def _build_genesis_block(
     resolved_genesis_time = normalize_genesis_time(genesis_time)
     submission_time = parse_genesis_time(resolved_genesis_time)
     with Driver(vm_profile=VM_EXECUTION_MODE, storage_home=storage_home) as driver:
+        # Staged deployment preserves existing contracts and skips their constructors.
+        existing, _ = driver.scan_keys_from_disk(limit=1)
+        if existing:
+            raise ValueError("A fresh genesis build requires an empty storage home")
         deploy_bundle_contracts(
             driver,
             founder_private_key=founder_private_key,
