@@ -250,6 +250,61 @@ def test_application_restart_refuses_inconsistent_genesis(tmp_path, damage, reas
     asyncio.run(run())
 
 
+def transfer_block(init, parent, recipient):
+    tx = signed_tx(FOUNDER, "currency", "transfer", {"to": recipient, "amount": 1}, nonce=0)
+    return native.FinalizeBlock(
+        parent=native.Checkpoint(app_hash=parent.app_hash),
+        block=RequestFinalizeBlock(
+            height=1,
+            time=Timestamp(seconds=init.time.seconds + 1),
+            hash=b"b" * 32,
+            txs=[tx],
+        ),
+    )
+
+
+def test_failed_commit_hides_the_finalized_transfer_until_retry(tmp_path, monkeypatch):
+    genesis = make_genesis(tmp_path)
+
+    def fail_commit(*args):
+        raise LmdbStorageError("failed atomic commit")
+
+    async def run():
+        app = await Xian.create(Constants(tmp_path), malachite=True)
+        try:
+            init = init_request(genesis)
+            parent = await app.init_chain(init)
+            recipient = Ed25519Account("22" * 32).public_key
+            request = transfer_block(init, parent, recipient)
+            balance = RequestQuery(path=f"/get/currency.balances:{recipient}")
+            before = await app.query(balance)
+            assert before.code == 0 and before.height == 0
+            finalized = await app.finalize_decided_block(request)
+            assert finalized.tx_results[0].code == 0
+            commit = native.CommitBlock(
+                checkpoint=native.Checkpoint(height=1, app_hash=finalized.app_hash),
+                block_id=request.block.hash,
+            )
+
+            with monkeypatch.context() as patch:
+                patch.setattr(app.client.raw_driver._store, "commit_overlay", fail_commit)
+                with pytest.raises(LmdbStorageError, match="failed atomic commit"):
+                    await app.commit_decided_block(commit)
+            assert await app.query(balance) == before
+            with pytest.raises(ValueError, match="awaiting Commit"):
+                await app.finalize_decided_block(request)
+            assert await app.commit_decided_block(commit) == commit.checkpoint
+            assert await app.commit_decided_block(commit) == commit.checkpoint
+            after = await app.query(balance)
+            assert after.code == 0 and after.height == 1 and after.value != before.value
+            assert app.client.raw_driver.value_from_disk(f"currency.balances:{recipient}") == 1
+            assert app.nonce_storage.get_nonce(FOUNDER.public_key) == 0
+        finally:
+            await app.close()
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize(
     "read",
     ["xian.account_registry.AccountRegistry._record", "xian.nonce.NonceStorage.get_nonce"],
@@ -268,16 +323,7 @@ def test_admission_storage_fault_aborts_decided_block_and_allows_replay(
             init = init_request(genesis)
             parent = await app.init_chain(init)
             recipient = Ed25519Account("22" * 32).public_key
-            tx = signed_tx(FOUNDER, "currency", "transfer", {"to": recipient, "amount": 1}, nonce=0)
-            request = native.FinalizeBlock(
-                parent=native.Checkpoint(app_hash=parent.app_hash),
-                block=RequestFinalizeBlock(
-                    height=1,
-                    time=Timestamp(seconds=init.time.seconds + 1),
-                    hash=b"b" * 32,
-                    txs=[tx],
-                ),
-            )
+            request = transfer_block(init, parent, recipient)
             with monkeypatch.context() as patch:
                 patch.setattr(read, fail_read)
                 with pytest.raises(LmdbStorageError, match="failed committed read"):

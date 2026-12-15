@@ -3,20 +3,29 @@ from xian.methods.check_tx import report_check_tx_rejections
 from xian.utils.block import stage_latest_block, try_write_latest_block
 
 
-async def commit(self, *, consensus_block_id: str | None = None) -> ResponseCommit:
+def _persist_block(self, consensus_block_id: str | None) -> dict:
+    staged = self._pending_commit_driver_state is not None
     self._restore_pending_commit_driver_state()
+    try:
+        latest_block = stage_latest_block(
+            self.client.raw_driver,
+            block_hash=self.merkle_root_hash,
+            height=self.current_block_meta["height"],
+            nanos=self.current_block_meta["nanos"],
+            consensus_block_id=consensus_block_id,
+        )
+        self.client.raw_driver.commit()
+        return latest_block
+    except Exception:
+        # A failed atomic write leaves the overlay intact. Hide it from
+        # readers and keep the block finalized while Commit is retried.
+        if staged:
+            self._stage_pending_commit_driver_state()
+        raise
 
-    latest_block = stage_latest_block(
-        self.client.raw_driver,
-        block_hash=self.merkle_root_hash,
-        height=self.current_block_meta["height"],
-        nanos=self.current_block_meta["nanos"],
-        consensus_block_id=consensus_block_id,
-    )
 
-    # One atomic LMDB write; on failure the finalized block writes stay pending,
-    # so the commit can be retried.
-    self.client.raw_driver.commit()
+async def commit(self, *, consensus_block_id: str | None = None) -> ResponseCommit:
+    latest_block = _persist_block(self, consensus_block_id)
     self.state_root_cache.commit()
     # The next block runs under the fee policy and runtime features this block committed.
     self.refresh_tx_fee_policy()
