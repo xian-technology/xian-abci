@@ -89,7 +89,7 @@ impl NodeConfig for EngineConfig {
 pub async fn run(settings: Settings) -> Result<()> {
     let genesis = Genesis::read(&settings.genesis_path)?;
     let keys = settings.keys(genesis.validators.suite())?;
-    let transport = settings.transport(&keys, &genesis)?;
+    let mut transport = settings.transport(&keys, &genesis)?;
     let fence_path = settings.signing_state_path();
     let validator = keys.validator_address();
     let peer = keys.network.public().to_peer_id();
@@ -238,7 +238,7 @@ pub async fn run(settings: Settings) -> Result<()> {
     tracing::info!(%address, %peer, chain = %backend.genesis_data().chain_id, height = host.state.height, "starting Xian Malachite node");
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let result = tokio::select! {
-        result = host.drive(&mut channels, &transport) => result,
+        result = host.drive(&mut channels, &mut transport) => result,
         result = crate::rpc::serve(rpc_listener, Arc::new(backend)) => result.map_err(Into::into),
         result = crate::rpc::serve_metrics(metrics_listener) => result.map_err(Into::into),
         result = gossip => result.map_err(Into::into),
@@ -358,7 +358,7 @@ impl Host {
     async fn drive(
         &mut self,
         channels: &mut Channels<XianContext>,
-        transport: &Transport,
+        transport: &mut Transport,
     ) -> Result<()> {
         let mut round_started = None;
         while let Some(message) = channels.consensus.recv().await {
@@ -706,7 +706,7 @@ impl Host {
     async fn decide(
         &mut self,
         certificate: ExtendedCertificate,
-        transport: &Transport,
+        transport: &mut Transport,
     ) -> Result<()> {
         ensure!(
             certificate.height == self.height(),

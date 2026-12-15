@@ -39,6 +39,8 @@ pub struct Transport {
     pub pin: Option<String>,
     pub consensus: Option<Profile>,
     pub relay: Link,
+    // Bound to this immutable set of peer pins. Revocations are permanent.
+    checked_keys: Vec<PublicKey>,
     network_key: PublicKey,
     peer_key: Option<(Identity, PublicKey)>,
 }
@@ -46,9 +48,14 @@ pub struct Transport {
 impl Transport {
     /// Local safety policy only. The validator set is already certified and
     /// must never depend on the contents of this node's private roster.
-    pub fn enforce(&self, validators: &ValidatorSet) -> Result<()> {
-        for validator in validators.validators() {
-            let public = &validator.public_key;
+    pub fn enforce(&mut self, validators: &ValidatorSet) -> Result<()> {
+        let keys = validators.validators().iter().map(|v| &v.public_key);
+        for (index, public) in keys.clone().enumerate() {
+            // Compare complete keys, never addresses or voting weights. A moved
+            // key may be rechecked. A replacement must always be checked.
+            if self.checked_keys.get(index) == Some(public) {
+                continue;
+            }
             ensure!(
                 public != &self.network_key,
                 "validator key matches local network seed. Rotate the network key"
@@ -74,6 +81,9 @@ impl Transport {
                 }
             }
         }
+        // Commit only after every key passed. A failed set must never be trusted.
+        self.checked_keys.clear();
+        self.checked_keys.extend(keys.cloned());
         Ok(())
     }
 }
@@ -160,6 +170,7 @@ impl Settings {
                 "ML-DSA networks require peer_tls even on loopback"
             );
             return Ok(Transport {
+                checked_keys: Vec::new(),
                 network_key: keys.network_as_validator.clone(),
                 peer_key: None,
                 pin: None,
@@ -194,6 +205,7 @@ impl Settings {
         }
         let (consensus, relay) = config.profiles(&identity, local, self, domain, &forbidden)?;
         Ok(Transport {
+            checked_keys: Vec::new(),
             pin: Some(hex::encode(identity.pin())),
             network_key: keys.network_as_validator.clone(),
             peer_key: Some((identity, peer_as_validator)),
@@ -220,6 +232,7 @@ impl PeerTls {
         let mut pins = BTreeMap::new();
         let mut relays = BTreeMap::new();
         let mut expected = BTreeMap::new();
+        let local_pin = identity.pin();
         for binding in &self.peers {
             let id = binding.peer_id.parse::<PeerId>()?;
             let mut pin = [0; 32];
@@ -230,7 +243,7 @@ impl PeerTls {
             );
             ensure!(id != local && ids.insert(id), "duplicate or local peer ID");
             ensure!(
-                pin != identity.pin() && pins.insert(pin, id).is_none(),
+                pin != local_pin && pins.insert(pin, id).is_none(),
                 "duplicate or local peer TLS pin"
             );
             if let Some(addr) = binding.relay {
@@ -502,15 +515,16 @@ mod rotation_tests {
         let remote = Identity::from_seed(&[3; 32])?;
         let other = Identity::from_seed(&[4; 32])?;
         for relay in [false, true] {
-            let transport = replica(&remote, &other)?;
+            let mut transport = replica(&remote, &other)?;
             let (server, service) = if relay {
                 (
-                    &transport.relay.tls.as_ref().unwrap().profile,
+                    transport.relay.tls.as_ref().unwrap().profile.clone(),
                     "xian-relay-v1",
                 )
             } else {
-                (transport.consensus.as_ref().unwrap(), "xian-consensus-v1")
+                (transport.consensus.clone().unwrap(), "xian-consensus-v1")
             };
+            let domain = transport.relay.domain;
             let connect = |who: &Identity| {
                 let client = Profile::new(
                     who,
@@ -518,10 +532,11 @@ mod rotation_tests {
                         local.pin(),
                         Keypair::generate_ed25519().public().to_peer_id(),
                     )]),
-                    transport.relay.domain,
+                    domain,
                     service,
                 )
                 .unwrap();
+                let server = server.clone();
                 async move {
                     let (a, b) = tokio::io::duplex(64 * 1024);
                     tokio::join!(client.connect(a.compat()), server.accept(b.compat()))
@@ -529,23 +544,70 @@ mod rotation_tests {
             };
             let (client, server_stream) = connect(&remote).await;
             let _client = client?;
-            let mut socket = server_stream?.1.compat();
+            check_revocation(&mut transport, server_stream?.1.compat()).await?;
             transport.enforce(&validators(6))?;
-            let mut buf = [0; 1];
-            let mut read = Box::pin(socket.read(&mut buf));
-            assert!(timeout(Duration::from_millis(10), &mut read).await.is_err());
-            transport.enforce(&validators(3))?;
-            assert!(timeout(Duration::from_secs(1), read).await?.is_err());
-            assert!(socket.write_all(b"x").await.is_err());
             assert!(connect(&remote).await.1.is_err());
             assert!(connect(&other).await.1.is_ok());
         }
         Ok(())
     }
 
+    async fn check_revocation(
+        transport: &mut Transport,
+        socket: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    ) -> Result<()> {
+        transport.enforce(&validators(6))?;
+        let (mut reader, mut writer) = tokio::io::split(socket);
+        let mut buf = [0; 1];
+        let payload = vec![42; 256 * 1024];
+        let mut read = Box::pin(reader.read(&mut buf));
+        let mut write = Box::pin(writer.write_all(&payload));
+        // The other end deliberately never drains the duplex stream.
+        assert!(timeout(Duration::from_millis(10), &mut read).await.is_err());
+        assert!(
+            timeout(Duration::from_millis(10), &mut write)
+                .await
+                .is_err()
+        );
+        transport.enforce(&validators(3))?;
+        let (r, w) = timeout(Duration::from_secs(1), async { tokio::join!(read, write) }).await?;
+        assert_eq!(r.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(w.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert!(reader.read(&mut buf).await.is_err());
+        assert!(writer.write_all(b"x").await.is_err());
+        assert!(writer.flush().await.is_err());
+        assert!(writer.shutdown().await.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn only_successfully_checked_keys_are_reused() -> Result<()> {
+        let mut transport = replica(
+            &Identity::from_seed(&[3; 32])?,
+            &Identity::from_seed(&[4; 32])?,
+        )?;
+        let safe = validators(6);
+        transport.enforce(&safe)?;
+        let key = safe.validators()[0].public_key.clone();
+        let reweighted = ValidatorSet::new(vec![Validator::new(key.clone(), 42)])?;
+        transport.enforce(&reweighted)?;
+        assert_eq!(transport.checked_keys, std::slice::from_ref(&key));
+        for bad in [1, 2, 1] {
+            let unsafe_set = ValidatorSet::new(vec![
+                Validator::new(key.clone(), 42),
+                validators(bad).validators()[0].clone(),
+            ])?;
+            assert!(transport.enforce(&unsafe_set).is_err());
+            assert_eq!(transport.checked_keys, std::slice::from_ref(&key));
+        }
+        transport.enforce(&validators(7))?;
+        assert_ne!(transport.checked_keys, [key]);
+        Ok(())
+    }
+
     #[test]
     fn scheduled_validator_cannot_use_either_local_seed() -> Result<()> {
-        let transport = replica(
+        let mut transport = replica(
             &Identity::from_seed(&[3; 32])?,
             &Identity::from_seed(&[4; 32])?,
         )?;

@@ -13,7 +13,7 @@ type Waiter = Pin<Box<WaitForCancellationFutureOwned>>;
 
 pub struct Session<T> {
     tls: TlsStream<T>,
-    revoked: CancellationToken,
+    revoked: bool,
     read: Waiter,
     write: Waiter,
 }
@@ -23,8 +23,8 @@ impl<T> Session<T> {
         Self {
             tls,
             read: Box::pin(revoked.clone().cancelled_owned()),
-            write: Box::pin(revoked.clone().cancelled_owned()),
-            revoked,
+            write: Box::pin(revoked.cancelled_owned()),
+            revoked: false,
         }
     }
 
@@ -32,19 +32,26 @@ impl<T> Session<T> {
         self.tls.get_ref().1
     }
 
-    fn check(&mut self, cx: &mut Context<'_>, reading: bool) -> io::Result<()> {
+    fn active(&mut self, cx: &mut Context<'_>, reading: bool) -> io::Result<Pin<&mut TlsStream<T>>>
+    where
+        T: Unpin,
+    {
         let waiter = if reading {
             &mut self.read
         } else {
             &mut self.write
         };
-        if self.revoked.is_cancelled() || waiter.as_mut().poll(cx).is_ready() {
+        // Polling the cancellation future checks the token and registers
+        // this half's waker. Latch completion for both halves so we never
+        // poll a completed future, even on repeated flush or close calls.
+        if self.revoked || waiter.as_mut().poll(cx).is_ready() {
+            self.revoked = true;
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "peer key revoked",
             ));
         }
-        Ok(())
+        Ok(Pin::new(&mut self.tls))
     }
 }
 
@@ -54,8 +61,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> AsyncRead for Session<T> {
         cx: &mut Context<'_>,
         dst: &mut [u8],
     ) -> Poll<io::Result<usize>> {
-        self.check(cx, true)?;
-        Pin::new(&mut self.tls).poll_read(cx, dst)
+        self.active(cx, true)?.poll_read(cx, dst)
     }
 }
 
@@ -65,17 +71,14 @@ impl<T: AsyncRead + AsyncWrite + Unpin> AsyncWrite for Session<T> {
         cx: &mut Context<'_>,
         src: &[u8],
     ) -> Poll<io::Result<usize>> {
-        self.check(cx, false)?;
-        Pin::new(&mut self.tls).poll_write(cx, src)
+        self.active(cx, false)?.poll_write(cx, src)
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        self.check(cx, false)?;
-        Pin::new(&mut self.tls).poll_flush(cx)
+        self.active(cx, false)?.poll_flush(cx)
     }
 
     fn poll_close(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        self.check(cx, false)?;
-        Pin::new(&mut self.tls).poll_close(cx)
+        self.active(cx, false)?.poll_close(cx)
     }
 }

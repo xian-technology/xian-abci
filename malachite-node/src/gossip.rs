@@ -204,7 +204,7 @@ async fn send_live(
     loop {
         let tx = match timeout(HEARTBEAT_INTERVAL, next_for_peer(peer, &mut receiver)).await {
             Ok(Ok(tx)) => tx,
-            Ok(Err(error)) => return Err(io::Error::other(error)),
+            Ok(Err(error)) => return Err(relay_error(peer, error)),
             Err(_) => Bytes::new(),
         };
         let (count, size) = timeout(
@@ -226,6 +226,25 @@ async fn send_live(
     }
 }
 
+fn relay_error(peer: SocketAddr, error: broadcast::error::RecvError) -> io::Error {
+    if let broadcast::error::RecvError::Lagged(skipped) = error {
+        tracing::debug!(target: PERF_TARGET, %peer, skipped, "relay live queue lagged");
+    }
+    io::Error::other(error)
+}
+
+fn queued(
+    peer: SocketAddr,
+    receiver: &mut broadcast::Receiver<RelayTx>,
+) -> io::Result<Option<RelayTx>> {
+    use broadcast::error::{RecvError, TryRecvError};
+    match receiver.try_recv() {
+        Ok(tx) => Ok(Some(tx)),
+        Err(TryRecvError::Empty | TryRecvError::Closed) => Ok(None),
+        Err(TryRecvError::Lagged(n)) => Err(relay_error(peer, RecvError::Lagged(n))),
+    }
+}
+
 // Combine only ready frames. Never wait for another transaction or let a
 // continuously busy queue delay flushing. Large payloads bypass BufWriter.
 async fn write_batch(
@@ -234,7 +253,6 @@ async fn write_batch(
     first: Bytes,
     receiver: &mut broadcast::Receiver<RelayTx>,
 ) -> io::Result<(usize, usize)> {
-    use broadcast::error::TryRecvError;
     write_frame(stream, &first).await?;
     let mut count = 1;
     let mut bytes = first.len();
@@ -242,15 +260,15 @@ async fn write_batch(
         if bytes >= RELAY_BUFFER {
             break;
         }
-        let tx = match receiver.try_recv() {
-            Ok(tx) if tx.source == Some(peer) => continue,
-            Ok(tx) => tx.raw,
-            Err(TryRecvError::Empty | TryRecvError::Closed) => break,
-            Err(error) => return Err(io::Error::other(error)),
+        let Some(tx) = queued(peer, receiver)? else {
+            break;
         };
-        write_frame(stream, &tx).await?;
+        if tx.source == Some(peer) {
+            continue;
+        }
+        write_frame(stream, &tx.raw).await?;
         count += 1;
-        bytes += tx.len();
+        bytes += tx.raw.len();
     }
     stream.flush().await?;
     Ok((count, bytes))

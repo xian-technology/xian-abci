@@ -76,9 +76,12 @@ network access only. No binding grants voting rights. Check the local
 Use separate private regular files for the network, peer TLS and validator
 seeds. Symlinks are rejected. At startup, replicas and validators check local
 seed separation against genesis and any configured signer. The roster also
-rejects pins derived from any of those ML-DSA-65 validator keys. The node rechecks the previous, current and scheduled validator
-sets after recovery. On a certified change it checks the scheduled set
-before acknowledging the decision. A conflicting remote TLS pin is
+rejects pins derived from any of those ML-DSA-65 validator keys. The node
+checks the previous, current and scheduled validator sets after recovery.
+On a certified change it checks the scheduled set before acknowledging
+the decision. Within one process and fixed peer roster, a check can be
+reused only for an identical public key in the same position of the last
+successfully checked set. A conflicting remote TLS pin is
 disabled for consensus and relay for the rest of the process, including
 open connections. A local seed collision stops this node. Keep the
 validator signing history intact and coordinate replacement of the
@@ -173,7 +176,10 @@ checkpoint, then returns a retryable RPC error if it remains unpublished.
 
 Transaction relay sends pending transactions to configured TCP peers,
 deduplicates received bytes, and rechecks the bounded queue against
-committed state.
+committed state. The live relay skips the authenticated sender when
+forwarding a transaction. Reconnecting peers still receive the full pending
+snapshot. A 16 KiB buffer combines headers and payloads, draining up to
+16 ready messages per live batch without waiting for more traffic.
 
 ## Certified snapshots and retention
 
