@@ -764,7 +764,7 @@ async fn sync_submissions_wait_in_the_bounded_rpc_queue_during_a_block() {
     let _block = backend.app("test").await;
     timeout(
         Duration::from_secs(1),
-        backend.admit_peer(bytes::Bytes::from_static(&[0])),
+        backend.admit_peer(bytes::Bytes::from_static(&[0]).into()),
     )
     .await
     .expect("an already admitted peer transaction waited for the application");

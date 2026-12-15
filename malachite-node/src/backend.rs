@@ -17,6 +17,7 @@ use crate::config::{Genesis, MAX_TX_BYTES, read_validator_updates};
 use crate::consensus::{
     Address, BlockId, BlockValue, MAX_BLOCK_TXS, Validator, ValidatorSet, XianCodec,
 };
+use crate::gossip::RelayTx;
 use crate::mempool::{Insert, Pool};
 use crate::rpc::{
     Block, BlockHeader, ExecutionResult, NodeStatus, RpcBackend, RpcError, SubmissionPermit, Tx,
@@ -46,7 +47,7 @@ struct Inner {
     node_id: String,
     moniker: String,
     network: mpsc::Sender<NetworkRequest>,
-    outbound: broadcast::Sender<Bytes>,
+    outbound: broadcast::Sender<RelayTx>,
     read_slots: Arc<Semaphore>,
     catching_up: AtomicBool,
 }
@@ -58,7 +59,7 @@ impl Backend {
         genesis: Genesis,
         identity: (Option<Address>, String, String),
         network: mpsc::Sender<NetworkRequest>,
-        outbound: broadcast::Sender<Bytes>,
+        outbound: broadcast::Sender<RelayTx>,
     ) -> Self {
         let (address, node_id, moniker) = identity;
         Self(Arc::new(Inner {
@@ -156,22 +157,23 @@ impl Backend {
         Ok(())
     }
 
-    pub async fn admit_peer(&self, raw: Bytes) {
+    pub async fn admit_peer(&self, tx: RelayTx) {
         {
             let mut pool = self.0.pool.write().expect("mempool lock");
             pool.expire(Instant::now());
-            if pool.contains(&raw) {
+            if pool.contains(&tx.raw) {
                 return;
             }
         }
         // The relay's inbound frame permit bounds outstanding work. The
         // later check under the application lock covers concurrent inserts.
-        if let Err(error) = self.check_and_enqueue(raw).await {
+        if let Err(error) = self.check_and_enqueue(tx).await {
             tracing::warn!(%error, "relay transaction admission failed");
         }
     }
 
-    async fn check_and_enqueue(&self, raw: Bytes) -> Result<ExecutionResult> {
+    async fn check_and_enqueue(&self, tx: RelayTx) -> Result<ExecutionResult> {
+        let raw = &tx.raw;
         if raw.is_empty() || raw.len() > MAX_TX_BYTES.min(self.0.genesis.block_bytes) {
             return Ok(reject(
                 "transaction exceeds the node size limit or is empty",
@@ -181,7 +183,7 @@ impl Backend {
         {
             let mut pool = self.0.pool.write().expect("mempool lock");
             pool.expire(Instant::now());
-            if pool.contains(&raw) {
+            if pool.contains(raw) {
                 return Ok(reject("tx already exists in mempool"));
             }
             if !pool.can_fit(raw.len()) {
@@ -213,7 +215,7 @@ impl Backend {
                 .insert(raw.clone(), Instant::now());
             match outcome {
                 Insert::Accepted => {
-                    let _ = self.0.outbound.send(raw);
+                    let _ = self.0.outbound.send(tx);
                 }
                 Insert::Duplicate => {}
                 Insert::Full => result = reject("transaction pool is full"),
@@ -401,7 +403,7 @@ impl RpcBackend for Backend {
         // disconnects. Dropping the exchange could leave an unread reply.
         tokio::spawn(async move {
             let _permit = permit;
-            this.check_and_enqueue(Bytes::from(tx)).await
+            this.check_and_enqueue(Bytes::from(tx).into()).await
         })
         .await
         .map_err(internal)?

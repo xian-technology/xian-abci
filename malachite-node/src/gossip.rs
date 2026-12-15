@@ -5,8 +5,8 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use bytes::{Buf, Bytes};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use bytes::Bytes;
+use tokio::io::{AsyncReadExt, AsyncWriteExt, BufWriter};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, SemaphorePermit, broadcast};
 use tokio::task::JoinSet;
@@ -23,8 +23,24 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
 const RETRY_DELAY: Duration = Duration::from_millis(500);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
+const RELAY_BUFFER: usize = 16 * 1024;
+const MAX_BATCH_FRAMES: usize = 16;
 const LIVE_FRAMES_PER_SAMPLE: usize = 1024;
 const PERF_TARGET: &str = "xian_malachite::perf";
+
+/// Only the authenticated roster can identify an inbound relay's return
+/// address. Never accept this routing hint from the wire or the RPC client.
+#[derive(Clone, Debug)]
+pub struct RelayTx {
+    pub raw: Bytes,
+    source: Option<SocketAddr>,
+}
+
+impl From<Bytes> for RelayTx {
+    fn from(raw: Bytes) -> Self {
+        Self { raw, source: None }
+    }
+}
 
 /// Relay admitted transactions to static peers and feed received transactions
 /// into local admission. A bounded broadcast queue decouples admission from
@@ -34,14 +50,14 @@ pub async fn run<Snapshot, Submit, Submission>(
     listener: TcpListener,
     peers: Vec<SocketAddr>,
     link: Link,
-    outbound: broadcast::Sender<Bytes>,
+    outbound: broadcast::Sender<RelayTx>,
     max_tx_bytes: usize,
     snapshot: Snapshot,
     submit: Submit,
 ) -> io::Result<()>
 where
     Snapshot: Fn() -> Vec<Bytes> + Send + Sync + 'static,
-    Submit: Fn(Bytes) -> Submission + Send + Sync + 'static,
+    Submit: Fn(RelayTx) -> Submission + Send + Sync + 'static,
     Submission: Future<Output = ()> + Send + 'static,
 {
     let max_tx_bytes = u32::try_from(max_tx_bytes)
@@ -94,7 +110,7 @@ where
 async fn relay_peer(
     peer: SocketAddr,
     link: Link,
-    outbound: broadcast::Sender<Bytes>,
+    outbound: broadcast::Sender<RelayTx>,
     snapshot: Arc<impl Fn() -> Vec<Bytes>>,
     snapshot_budget: Arc<Semaphore>,
 ) {
@@ -110,7 +126,7 @@ async fn relay_peer(
 async fn send_to_peer(
     peer: SocketAddr,
     link: &Link,
-    outbound: &broadcast::Sender<Bytes>,
+    outbound: &broadcast::Sender<RelayTx>,
     snapshot: &impl Fn() -> Vec<Bytes>,
     snapshot_budget: &Semaphore,
 ) -> io::Result<()> {
@@ -141,10 +157,14 @@ async fn send_snapshot(
     stream: &mut (impl AsyncWriteExt + Unpin),
     pending: Vec<Bytes>,
 ) -> io::Result<()> {
-    for tx in pending {
-        write_frame(stream, &tx).await?;
+    if pending.is_empty() {
+        return Ok(());
     }
-    Ok(())
+    let mut writer = BufWriter::with_capacity(RELAY_BUFFER, stream);
+    for tx in pending {
+        write_frame(&mut writer, &tx).await?;
+    }
+    writer.flush().await
 }
 
 async fn connect_peer(
@@ -159,32 +179,43 @@ async fn connect_peer(
     Ok(stream)
 }
 
+async fn next_for_peer(
+    peer: SocketAddr,
+    receiver: &mut broadcast::Receiver<RelayTx>,
+) -> Result<Bytes, broadcast::error::RecvError> {
+    loop {
+        let tx = receiver.recv().await?;
+        if tx.source != Some(peer) {
+            return Ok(tx.raw);
+        }
+    }
+}
+
 async fn send_live(
     peer: SocketAddr,
     stream: &mut (impl AsyncWriteExt + Unpin),
-    mut receiver: broadcast::Receiver<Bytes>,
+    mut receiver: broadcast::Receiver<RelayTx>,
 ) -> io::Result<()> {
     let report_traffic = tracing::enabled!(target: PERF_TARGET, tracing::Level::DEBUG);
     let mut sample_start = Instant::now();
     let mut frames = 0;
     let mut bytes = 0;
+    let mut writer = BufWriter::with_capacity(RELAY_BUFFER, stream);
     loop {
-        let tx = match timeout(HEARTBEAT_INTERVAL, receiver.recv()).await {
+        let tx = match timeout(HEARTBEAT_INTERVAL, next_for_peer(peer, &mut receiver)).await {
             Ok(Ok(tx)) => tx,
-            Ok(Err(broadcast::error::RecvError::Lagged(skipped))) => {
-                tracing::debug!(target: PERF_TARGET, %peer, skipped, "relay live queue lagged");
-                return Err(io::Error::other(broadcast::error::RecvError::Lagged(
-                    skipped,
-                )));
-            }
             Ok(Err(error)) => return Err(io::Error::other(error)),
             Err(_) => Bytes::new(),
         };
-        send_frame(stream, &tx).await?;
+        let (count, size) = timeout(
+            IO_TIMEOUT,
+            write_batch(&mut writer, peer, tx, &mut receiver),
+        )
+        .await??;
         if report_traffic {
-            frames += 1;
-            bytes += tx.len();
-            if frames == LIVE_FRAMES_PER_SAMPLE {
+            frames += count;
+            bytes += size;
+            if frames >= LIVE_FRAMES_PER_SAMPLE {
                 tracing::debug!(target: PERF_TARGET, %peer, frames, bytes,
                     elapsed_ms = sample_start.elapsed().as_secs_f64() * 1000.0, "relay live frames sent");
                 sample_start = Instant::now();
@@ -195,8 +226,34 @@ async fn send_live(
     }
 }
 
-async fn send_frame(stream: &mut (impl AsyncWriteExt + Unpin), tx: &[u8]) -> io::Result<()> {
-    timeout(IO_TIMEOUT, write_frame(stream, tx)).await?
+// Combine only ready frames. Never wait for another transaction or let a
+// continuously busy queue delay flushing. Large payloads bypass BufWriter.
+async fn write_batch(
+    stream: &mut (impl AsyncWriteExt + Unpin),
+    peer: SocketAddr,
+    first: Bytes,
+    receiver: &mut broadcast::Receiver<RelayTx>,
+) -> io::Result<(usize, usize)> {
+    use broadcast::error::TryRecvError;
+    write_frame(stream, &first).await?;
+    let mut count = 1;
+    let mut bytes = first.len();
+    for _ in 1..MAX_BATCH_FRAMES {
+        if bytes >= RELAY_BUFFER {
+            break;
+        }
+        let tx = match receiver.try_recv() {
+            Ok(tx) if tx.source == Some(peer) => continue,
+            Ok(tx) => tx.raw,
+            Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+            Err(error) => return Err(io::Error::other(error)),
+        };
+        write_frame(stream, &tx).await?;
+        count += 1;
+        bytes += tx.len();
+    }
+    stream.flush().await?;
+    Ok((count, bytes))
 }
 
 async fn receive_peer<F: Future<Output = ()>>(
@@ -204,9 +261,9 @@ async fn receive_peer<F: Future<Output = ()>>(
     link: Link,
     max_tx_bytes: u32,
     frame_budget: &Semaphore,
-    submit: &impl Fn(Bytes) -> F,
+    submit: &impl Fn(RelayTx) -> F,
 ) -> io::Result<()> {
-    let (mut stream, _peer_permit) = timeout(HANDSHAKE_TIMEOUT, async {
+    let (mut stream, authenticated) = timeout(HANDSHAKE_TIMEOUT, async {
         let (mut stream, permit) = link.accept(stream).await?;
         read_hello(&mut stream, link.domain).await?;
         write_hello(&mut stream, link.domain).await?;
@@ -221,7 +278,11 @@ async fn receive_peer<F: Future<Output = ()>>(
         )
         .await??
         {
-            submit(frame.tx).await;
+            submit(RelayTx {
+                raw: frame.tx,
+                source: authenticated.as_ref().map(|(addr, _)| *addr),
+            })
+            .await;
         }
     }
 }
@@ -252,12 +313,8 @@ async fn read_hello(stream: &mut (impl AsyncReadExt + Unpin), domain: [u8; 32]) 
 async fn write_frame(stream: &mut (impl AsyncWriteExt + Unpin), tx: &[u8]) -> io::Result<()> {
     let len = u32::try_from(tx.len())
         .map_err(|_| io::Error::other("transaction exceeds gossip frame range"))?;
-    let header = len.to_be_bytes();
-    // Let TCP write the header and body together without allocating a contiguous buffer.
-    stream
-        .write_all_buf(&mut Buf::chain(header.as_slice(), tx))
-        .await?;
-    stream.flush().await
+    stream.write_u32(len).await?;
+    stream.write_all(tx).await
 }
 
 #[derive(Debug)]
@@ -347,6 +404,7 @@ mod tests {
         let (first_bus, _) = broadcast::channel(8);
         let (second_bus, _) = broadcast::channel(8);
         let (delivered, mut messages) = mpsc::channel(2);
+        let first_addr = first.local_addr()?;
         let second_task = tokio::spawn(run(
             second,
             vec![],
@@ -356,7 +414,10 @@ mod tests {
             Vec::new,
             move |tx| {
                 let delivered = delivered.clone();
-                async move { delivered.send(tx).await.unwrap() }
+                async move {
+                    assert_eq!(tx.source, Some(first_addr));
+                    delivered.send(tx.raw).await.unwrap()
+                }
             },
         ));
         let first_task = tokio::spawn(run(
@@ -374,8 +435,8 @@ mod tests {
                 .unwrap(),
             Some(Bytes::from_static(b"pending")),
         );
-        first_bus.send(Bytes::new()).unwrap();
-        first_bus.send(Bytes::from_static(b"new")).unwrap();
+        first_bus.send(Bytes::new().into()).unwrap();
+        first_bus.send(Bytes::from_static(b"new").into()).unwrap();
         assert_eq!(
             timeout(Duration::from_secs(3), messages.recv())
                 .await
@@ -400,7 +461,7 @@ mod tests {
             Arc::new(move || {
                 if first.swap(false, Ordering::Relaxed) {
                     for _ in 0..3 {
-                        bus.send(Bytes::from_static(b"pending")).unwrap();
+                        bus.send(Bytes::from_static(b"pending").into()).unwrap();
                     }
                     return vec![Bytes::from_static(b"initial snapshot")];
                 }
@@ -517,5 +578,103 @@ mod tests {
         assert_eq!(budget.available_permits(), 0);
         drop(frame);
         assert_eq!(budget.available_permits(), 1);
+    }
+
+    #[derive(Default)]
+    struct Sink {
+        bytes: Vec<u8>,
+        writes: usize,
+        flushes: usize,
+    }
+
+    impl tokio::io::AsyncWrite for Sink {
+        fn poll_write(
+            mut self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<io::Result<usize>> {
+            self.writes += 1;
+            self.bytes.extend_from_slice(buf);
+            std::task::Poll::Ready(Ok(buf.len()))
+        }
+        fn poll_flush(
+            mut self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            self.flushes += 1;
+            std::task::Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn relay_coalesces_snapshot_without_changing_frames() -> io::Result<()> {
+        let mut sink = Sink::default();
+        send_snapshot(
+            &mut sink,
+            vec![Bytes::from_static(b"ac"), Bytes::from_static(b"de")],
+        )
+        .await?;
+        assert_eq!(sink.bytes, b"\0\0\0\x02ac\0\0\0\x02de");
+        assert_eq!((sink.writes, sink.flushes), (1, 1));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn relay_coalesces_ready_live_frames_without_waiting() {
+        let mut sink = Sink::default();
+        let (bus, rx) = broadcast::channel(8);
+        for payload in [b"ab", b"cd"] {
+            bus.send(Bytes::from_static(payload).into()).unwrap();
+        }
+        drop(bus);
+        let peer = "127.0.0.1:23456".parse().unwrap();
+        let ended = timeout(Duration::from_secs(1), send_live(peer, &mut sink, rx))
+            .await
+            .unwrap();
+        assert!(ended.is_err());
+        assert_eq!(sink.bytes, b"\0\0\0\x02ab\0\0\0\x02cd");
+        assert_eq!((sink.writes, sink.flushes), (1, 1));
+    }
+
+    #[tokio::test]
+    async fn relay_never_echoes_live_frames_to_their_authenticated_source() {
+        let peer = "127.0.0.1:23456".parse().unwrap();
+        let other = "127.0.0.1:23457".parse().unwrap();
+        let (bus, rx) = broadcast::channel(8);
+        for source in [Some(peer), None, Some(peer), Some(other)] {
+            bus.send(RelayTx {
+                raw: Bytes::from_static(b"x"),
+                source,
+            })
+            .unwrap();
+        }
+        drop(bus);
+        let mut sink = Sink::default();
+        send_live(peer, &mut sink, rx).await.unwrap_err();
+        assert_eq!(sink.bytes, b"\0\0\0\x01x\0\0\0\x01x");
+    }
+
+    #[tokio::test]
+    async fn bounded_batches_preserve_large_payloads_and_heartbeats() {
+        let peer = "127.0.0.1:23456".parse().unwrap();
+        let (bus, rx) = broadcast::channel(64);
+        let mut expected = Vec::new();
+        for size in std::iter::repeat_n(1, MAX_BATCH_FRAMES + 1).chain([0, RELAY_BUFFER + 1, 2]) {
+            let tx = Bytes::from(vec![42; size]);
+            expected.extend_from_slice(&(size as u32).to_be_bytes());
+            expected.extend_from_slice(&tx);
+            bus.send(tx.into()).unwrap();
+        }
+        drop(bus);
+        let mut sink = Sink::default();
+        send_live(peer, &mut sink, rx).await.unwrap_err();
+        assert_eq!(sink.bytes, expected);
+        assert!(sink.flushes >= 3);
     }
 }

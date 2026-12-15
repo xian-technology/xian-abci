@@ -87,14 +87,14 @@ pub struct Link {
 struct Relay {
     profile: Profile,
     expected: BTreeMap<SocketAddr, PeerId>,
-    inbound: BTreeMap<PeerId, Semaphore>,
+    inbound: BTreeMap<PeerId, (SocketAddr, Semaphore)>,
 }
 
 impl Relay {
     fn new(profile: Profile, expected: BTreeMap<SocketAddr, PeerId>) -> Self {
         let inbound = expected
-            .values()
-            .map(|id| (*id, Semaphore::new(1)))
+            .iter()
+            .map(|(&addr, &id)| (id, (addr, Semaphore::new(1))))
             .collect();
         Self {
             profile,
@@ -271,20 +271,20 @@ impl Link {
     pub async fn accept(
         &self,
         stream: TcpStream,
-    ) -> io::Result<(Socket, Option<SemaphorePermit<'_>>)> {
+    ) -> io::Result<(Socket, Option<(SocketAddr, SemaphorePermit<'_>)>)> {
         let stream = stream.compat();
         let Some(tls) = &self.tls else {
             return Ok((futures_util::future::Either::Left(stream).compat(), None));
         };
         let (peer, secured) = tls.profile.accept(stream).await?;
-        let limit = tls
+        let (source, limit) = tls
             .inbound
             .get(&peer)
             .ok_or_else(|| io::Error::other("unexpected relay identity"))?;
         let permit = limit
             .try_acquire()
             .map_err(|_| io::Error::other("duplicate relay connection"))?;
-        Ok((secured.compat(), Some(permit)))
+        Ok((secured.compat(), Some((*source, permit))))
     }
 
     pub async fn connect(&self, stream: TcpStream, target: SocketAddr) -> io::Result<Socket> {
@@ -410,6 +410,7 @@ pub(crate) mod tests {
         };
         let (sent, received) = connect().await;
         let first = (sent.unwrap(), received.unwrap());
+        assert_eq!(first.1.1.as_ref().unwrap().0, addr);
         assert!(connect().await.1.is_err());
         drop(first);
         assert!(connect().await.1.is_ok());
