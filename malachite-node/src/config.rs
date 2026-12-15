@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::net::SocketAddr;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
@@ -12,6 +12,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use zeroize::Zeroizing;
 
 use crate::abci::{tendermint, wire};
 use crate::consensus::{Address, PrivateKey, PublicKey, SignatureSuite, Validator, ValidatorSet};
@@ -97,8 +98,9 @@ impl Settings {
     pub fn keys(&self, suite: SignatureSuite) -> Result<NodeKeys> {
         let network_seed = read_seed(&self.network_key)?;
         let validator_seed = self.validator_key.as_deref().map(read_seed).transpose()?;
-        let network = Keypair::ed25519_from_bytes(network_seed)?;
-        let validator = validator_seed.map(|seed| PrivateKey::from_seed(suite, seed));
+        let network = Keypair::ed25519_from_bytes(*network_seed)?;
+        let network_as_validator = PrivateKey::from_seed(suite, *network_seed).public_key();
+        let validator = validator_seed.map(|seed| PrivateKey::from_seed(suite, *seed));
         let validator_public = match &self.remote_signer {
             Some(remote) => Some(PublicKey::decode(suite, &hex::decode(&remote.public_key)?)?),
             None => validator.as_ref().map(PrivateKey::public_key),
@@ -107,12 +109,13 @@ impl Settings {
             // The peer identity is always Ed25519. Compare in the validator's
             // suite so reusing the seed is detectable with a remote ML-DSA key.
             ensure!(
-                *public != PrivateKey::from_seed(suite, network_seed).public_key(),
+                *public != network_as_validator,
                 "network and validator keys must be independent"
             );
         }
         Ok(NodeKeys {
             network,
+            network_as_validator,
             validator,
             validator_public,
         })
@@ -130,6 +133,7 @@ impl Settings {
 
 pub struct NodeKeys {
     pub network: Keypair,
+    pub network_as_validator: PublicKey,
     pub validator: Option<PrivateKey>,
     pub validator_public: Option<PublicKey>,
 }
@@ -140,16 +144,19 @@ impl NodeKeys {
     }
 }
 
-pub(crate) fn read_seed(path: &Path) -> Result<[u8; 32]> {
+pub(crate) fn read_seed(path: &Path) -> Result<Zeroizing<[u8; 32]>> {
     let subject = || format!("reading key file {}", path.display());
-    let metadata = std::fs::symlink_metadata(path).with_context(subject)?;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .with_context(subject)?;
+    let metadata = file.metadata()?;
     ensure!(
         metadata.is_file(),
         "{} must be a regular key file",
         path.display()
     );
-    let file = std::fs::File::open(path).with_context(subject)?;
-    let metadata = file.metadata()?;
     ensure!(
         metadata.permissions().mode() & 0o077 == 0,
         "{} must be a private key file (mode 0600)",
@@ -160,12 +167,13 @@ pub(crate) fn read_seed(path: &Path) -> Result<[u8; 32]> {
         "{} is too large for a seed file",
         path.display()
     );
-    let mut contents = String::new();
-    file.take(128)
-        .read_to_string(&mut contents)
+    let mut contents = Zeroizing::new(Vec::with_capacity(129));
+    file.take(129)
+        .read_to_end(&mut contents)
         .with_context(subject)?;
-    let mut seed = [0; 32];
-    hex::decode_to_slice(contents.trim(), &mut seed).with_context(subject)?;
+    ensure!(contents.len() <= 128, "seed file exceeds 128 bytes");
+    let mut seed = Zeroizing::new([0; 32]);
+    hex::decode_to_slice(contents.trim_ascii(), seed.as_mut()).with_context(subject)?;
     Ok(seed)
 }
 
@@ -174,7 +182,9 @@ pub fn generate_seed(path: &Path, suite: Option<SignatureSuite>) -> Result<serde
     let peer = keypair.public().to_peer_id();
     let secret = keypair.try_into_ed25519()?.secret();
     let mut temporary = tempfile::NamedTempFile::new_in(output_directory(path))?;
-    writeln!(temporary, "{}", hex::encode(secret.as_ref()))?;
+    let encoded = Zeroizing::new(hex::encode(secret.as_ref()));
+    temporary.write_all(encoded.as_bytes())?;
+    temporary.write_all(b"\n")?;
     temporary.as_file().sync_all()?;
     temporary.persist_noclobber(path)?;
     std::fs::File::open(output_directory(path))?.sync_all()?;
@@ -478,7 +488,7 @@ mod identity_tests {
             let path = dir.path().join(suite.genesis_name());
             let report = generate_seed(&path, Some(suite)).unwrap();
             let seed = read_seed(&path).unwrap();
-            let public = PrivateKey::from_seed(suite, seed).public_key();
+            let public = PrivateKey::from_seed(suite, *seed).public_key();
             assert_eq!(
                 report["validator_public_key"],
                 hex::encode(public.as_bytes())
@@ -499,7 +509,7 @@ mod identity_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("network.key");
         let report = generate_seed(&path, None).unwrap();
-        let key = Keypair::ed25519_from_bytes(read_seed(&path).unwrap()).unwrap();
+        let key = Keypair::ed25519_from_bytes(*read_seed(&path).unwrap()).unwrap();
         assert_eq!(report["peer_id"], key.public().to_peer_id().to_string());
         assert!(report.get("validator_public_key").is_none());
     }
@@ -530,6 +540,26 @@ mod identity_tests {
             .unwrap()
             .write_all(hex::encode([seed; 32]).as_bytes())
             .unwrap();
+    }
+
+    #[test]
+    fn seed_files_require_private_bounded_regular_files_without_symlinks() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let path = home.path().join("seed");
+        let alias = home.path().join("alias");
+        key(&path, 3);
+        std::os::unix::fs::symlink(&path, &alias)?;
+        assert!(read_seed(&alias).is_err());
+        assert!(read_seed(home.path()).is_err());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))?;
+        assert!(read_seed(&path).is_err());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        let encoded = hex::encode([3; 32]);
+        std::fs::write(&path, format!("{encoded:128}"))?;
+        assert_eq!(*read_seed(&path)?, [3; 32]);
+        std::fs::write(&path, format!("{encoded:129}"))?;
+        assert!(read_seed(&path).is_err());
+        Ok(())
     }
 
     #[test]
@@ -569,6 +599,26 @@ mod identity_tests {
             settings.peer_tls = Some(serde_json::from_value(json!({"key":path,"peers":peers}))?);
             assert_eq!(settings.transport(&keys, &genesis).is_ok(), ok);
         }
+        // A replica has no local signing key but knows all genesis validators.
+        settings.validator_key = None;
+        let replica = settings.keys(suite)?;
+        let mut reused = peer.clone();
+        reused["pin"] = json!(hex::encode(
+            libp2p_noise::xian::Identity::from_seed(&[2; 32])?.pin()
+        ));
+        for (path, binding) in [(&tls, reused), (&validator, peer.clone())] {
+            settings.peer_tls = Some(serde_json::from_value(
+                json!({"key":path,"peers":[binding]}),
+            )?);
+            assert!(settings.transport(&replica, &genesis).is_err());
+        }
+        settings.peer_tls = Some(serde_json::from_value(json!({"key":tls,"peers":[peer]}))?);
+        settings.network_key = validator;
+        assert!(
+            settings
+                .transport(&settings.keys(suite)?, &genesis)
+                .is_err()
+        );
         settings.p2p_addr = "/ip4/127.0.0.1/udp/8001/quic-v1".parse()?;
         assert!(settings.check_endpoints().is_err());
         Ok(())

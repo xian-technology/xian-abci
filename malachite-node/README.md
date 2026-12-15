@@ -73,6 +73,16 @@ relay socket in the corresponding binding. Omitting `relay` grants consensus
 network access only. No binding grants voting rights. Check the local
 `peer_tls_pin` with `check-config`.
 
+Use separate private regular files for the network, peer TLS and validator
+seeds. Symlinks are rejected. At startup, replicas and validators check local
+seed separation against genesis and any configured signer. The roster also
+rejects pins derived from any of those ML-DSA-65 validator keys. Check later
+validator additions against every roster before activating them.
+
+The relay accepts one inbound session per authenticated peer ID, independent
+of its outbound connection. A replacement can connect once the previous
+session closes or times out.
+
 Both TCP services require mutual TLS 1.3 with raw ML-DSA-65 public keys,
 X25519MLKEM768 and AES-256-GCM. Each handshake binds the service and genesis
 domain through ALPN. There is no resumption, early data or classical

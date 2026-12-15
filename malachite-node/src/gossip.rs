@@ -49,7 +49,9 @@ where
     let snapshot = Arc::new(snapshot);
     let submit = Arc::new(submit);
     let peers: BTreeSet<_> = peers.into_iter().collect();
-    let permits = Arc::new(Semaphore::new(peers.len() + ADDITIONAL_INBOUND_CONNECTIONS));
+    let permits = Arc::new(Semaphore::new(
+        link.inbound_peers(peers.len()) + ADDITIONAL_INBOUND_CONNECTIONS,
+    ));
     let frame_budget = Arc::new(Semaphore::new(MAX_INBOUND_FRAMES));
     let snapshot_budget = Arc::new(Semaphore::new(MAX_OUTBOUND_SNAPSHOTS));
     let mut tasks = JoinSet::new();
@@ -151,7 +153,7 @@ async fn connect_peer(
 ) -> io::Result<impl AsyncReadExt + AsyncWriteExt + Unpin> {
     let stream = TcpStream::connect(peer).await?;
     stream.set_nodelay(true)?;
-    let mut stream = link.open(stream, Some(peer)).await?;
+    let mut stream = link.connect(stream, peer).await?;
     write_hello(&mut stream, link.domain).await?;
     read_hello(&mut stream, link.domain).await?;
     Ok(stream)
@@ -204,11 +206,11 @@ async fn receive_peer<F: Future<Output = ()>>(
     frame_budget: &Semaphore,
     submit: &impl Fn(Bytes) -> F,
 ) -> io::Result<()> {
-    let mut stream = timeout(HANDSHAKE_TIMEOUT, async {
-        let mut stream = link.open(stream, None).await?;
+    let (mut stream, _peer_permit) = timeout(HANDSHAKE_TIMEOUT, async {
+        let (mut stream, permit) = link.accept(stream).await?;
         read_hello(&mut stream, link.domain).await?;
         write_hello(&mut stream, link.domain).await?;
-        Ok::<_, io::Error>(stream)
+        Ok::<_, io::Error>((stream, permit))
     })
     .await??;
 

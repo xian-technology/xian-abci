@@ -138,7 +138,7 @@ async fn main() -> Result<()> {
         }
         Some(Command::PeerKeygen { output }) => {
             config::generate_seed(output, None)?;
-            let seed = zeroize::Zeroizing::new(config::read_seed(output)?);
+            let seed = config::read_seed(output)?;
             let pin = libp2p_noise::xian::Identity::from_seed(&seed)?.pin();
             println!(
                 "{}",

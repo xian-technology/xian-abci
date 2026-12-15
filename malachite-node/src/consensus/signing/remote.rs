@@ -65,7 +65,7 @@ pub fn signer_init(args: &SignerHome) -> Result<serde_json::Value> {
     let active = args.home.join(KEY);
     require_absent(&active)?;
     let staged = staged_key(&args.home, genesis.validators.suite());
-    let key = PrivateKey::from_seed(genesis.validators.suite(), read_seed(&staged)?);
+    let key = PrivateKey::from_seed(genesis.validators.suite(), *read_seed(&staged)?);
     let public = key.public_key();
     let address = Address::from_public_key(&public);
     let _fence = SigningFence::open(
@@ -110,7 +110,10 @@ pub async fn signer_serve(args: &SignerHome) -> Result<()> {
     let genesis = Genesis::read(&args.genesis)?;
     require_private_directory(&args.home)?;
     let peer = args.peer_id.to_bytes();
-    let key = PrivateKey::from_seed(genesis.validators.suite(), read_seed(&args.home.join(KEY))?);
+    let key = PrivateKey::from_seed(
+        genesis.validators.suite(),
+        *read_seed(&args.home.join(KEY))?,
+    );
     let server = Server::open(&args.home.join(JOURNAL), genesis.domain, peer, key)?;
     let path = args.home.join(SOCKET);
     let listener = bind(&path).await?;

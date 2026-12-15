@@ -12,8 +12,8 @@ use malachitebft_app_channel::app::types::Keypair;
 use multiaddr::{Multiaddr, PeerId, Protocol};
 use serde::Deserialize;
 use tokio::net::TcpStream;
+use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio_util::compat::{Compat, FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
-use zeroize::Zeroizing;
 
 use crate::{
     config::{Genesis, MAX_VALIDATORS, NodeKeys, Settings, read_seed},
@@ -50,6 +50,21 @@ pub struct Link {
 struct Relay {
     profile: Profile,
     expected: BTreeMap<SocketAddr, PeerId>,
+    inbound: BTreeMap<PeerId, Semaphore>,
+}
+
+impl Relay {
+    fn new(profile: Profile, expected: BTreeMap<SocketAddr, PeerId>) -> Self {
+        let inbound = expected
+            .values()
+            .map(|id| (*id, Semaphore::new(1)))
+            .collect();
+        Self {
+            profile,
+            expected,
+            inbound,
+        }
+    }
 }
 
 fn check_tcp(addr: &Multiaddr, secure: bool, listener: bool) -> Result<()> {
@@ -94,6 +109,14 @@ impl Settings {
     pub fn transport(&self, keys: &NodeKeys, genesis: &Genesis) -> Result<Transport> {
         self.check_endpoints()?;
         let domain = genesis.domain;
+        ensure!(
+            genesis
+                .validators
+                .validators()
+                .iter()
+                .all(|v| v.public_key != keys.network_as_validator),
+            "network and genesis validator keys must be independent"
+        );
         let Some(config) = &self.peer_tls else {
             ensure!(
                 genesis.validators.suite() == SignatureSuite::Ed25519,
@@ -105,20 +128,32 @@ impl Settings {
                 relay: Link { domain, tls: None },
             });
         };
-        let seed = Zeroizing::new(read_seed(&config.key)?);
+        let seed = read_seed(&config.key)?;
         let identity = Identity::from_seed(&seed)?;
         let local = keys.network.public().to_peer_id();
         ensure!(
             Keypair::ed25519_from_bytes(*seed)?.public().to_peer_id() != local,
             "peer TLS and network keys must be independent"
         );
-        if let Some(public) = &keys.validator_public {
+        let peer_as_validator =
+            PrivateKey::from_seed(genesis.validators.suite(), *seed).public_key();
+        let mut forbidden = BTreeSet::new();
+        for public in genesis
+            .validators
+            .validators()
+            .iter()
+            .map(|v| &v.public_key)
+            .chain(&keys.validator_public)
+        {
             ensure!(
-                *public != PrivateKey::from_seed(genesis.validators.suite(), *seed).public_key(),
+                *public != peer_as_validator,
                 "peer TLS and validator keys must be independent"
             );
+            if public.suite() == SignatureSuite::MlDsa65 {
+                forbidden.insert(identity.ml_dsa_65_pin(public.as_bytes())?);
+            }
         }
-        let (consensus, relay) = config.profiles(&identity, local, self, domain)?;
+        let (consensus, relay) = config.profiles(&identity, local, self, domain, &forbidden)?;
         Ok(Transport {
             pin: Some(hex::encode(identity.pin())),
             consensus: Some(consensus),
@@ -137,6 +172,7 @@ impl PeerTls {
         local: PeerId,
         settings: &Settings,
         domain: [u8; 32],
+        forbidden: &BTreeSet<[u8; 32]>,
     ) -> Result<(Profile, Relay)> {
         ensure!(self.peers.len() <= MAX_VALIDATORS, "too many pinned peers");
         let mut ids = BTreeSet::new();
@@ -147,6 +183,10 @@ impl PeerTls {
             let id = binding.peer_id.parse::<PeerId>()?;
             let mut pin = [0; 32];
             hex::decode_to_slice(&binding.pin, &mut pin)?;
+            ensure!(
+                !forbidden.contains(&pin),
+                "peer TLS pin belongs to a validator signing key"
+            );
             ensure!(id != local && ids.insert(id), "duplicate or local peer ID");
             ensure!(
                 pin != identity.pin() && pins.insert(pin, id).is_none(),
@@ -172,10 +212,10 @@ impl PeerTls {
         );
         Ok((
             Profile::new(identity, pins, domain, "xian-consensus-v1")?,
-            Relay {
-                profile: Profile::new(identity, relays, domain, "xian-relay-v1")?,
+            Relay::new(
+                Profile::new(identity, relays, domain, "xian-relay-v1")?,
                 expected,
-            },
+            ),
         ))
     }
 }
@@ -183,19 +223,38 @@ impl PeerTls {
 type Socket = Compat<Stream<Compat<TcpStream>>>;
 
 impl Link {
-    pub async fn open(&self, stream: TcpStream, target: Option<SocketAddr>) -> io::Result<Socket> {
+    pub fn inbound_peers(&self, fallback: usize) -> usize {
+        self.tls.as_ref().map_or(fallback, |tls| tls.inbound.len())
+    }
+
+    pub async fn accept(
+        &self,
+        stream: TcpStream,
+    ) -> io::Result<(Socket, Option<SemaphorePermit<'_>>)> {
         let stream = stream.compat();
-        let secured = match (&self.tls, target) {
-            (None, _) => futures_util::future::Either::Left(stream),
-            (Some(tls), None) => tls.profile.accept(stream).await?.1,
-            (Some(tls), Some(addr)) => {
-                let (peer, stream) = tls.profile.connect(stream).await?;
-                if tls.expected.get(&addr) != Some(&peer) {
-                    return Err(io::Error::other("unexpected relay identity"));
-                }
-                stream
-            }
+        let Some(tls) = &self.tls else {
+            return Ok((futures_util::future::Either::Left(stream).compat(), None));
         };
+        let (peer, secured) = tls.profile.accept(stream).await?;
+        let limit = tls
+            .inbound
+            .get(&peer)
+            .ok_or_else(|| io::Error::other("unexpected relay identity"))?;
+        let permit = limit
+            .try_acquire()
+            .map_err(|_| io::Error::other("duplicate relay connection"))?;
+        Ok((secured.compat(), Some(permit)))
+    }
+
+    pub async fn connect(&self, stream: TcpStream, target: SocketAddr) -> io::Result<Socket> {
+        let stream = stream.compat();
+        let Some(tls) = &self.tls else {
+            return Ok(futures_util::future::Either::Left(stream).compat());
+        };
+        let (peer, secured) = tls.profile.connect(stream).await?;
+        if tls.expected.get(&target) != Some(&peer) {
+            return Err(io::Error::other("unexpected relay identity"));
+        }
         Ok(secured.compat())
     }
 }
@@ -241,10 +300,10 @@ pub(crate) mod tests {
     pub fn relay(own: u8, other: u8, target: SocketAddr) -> Link {
         Link {
             domain: [8; 32],
-            tls: Some(Arc::new(Relay {
-                profile: profile(own, other, 8, "xian-relay-v1"),
-                expected: BTreeMap::from([(target, peer(other))]),
-            })),
+            tls: Some(Arc::new(Relay::new(
+                profile(own, other, 8, "xian-relay-v1"),
+                BTreeMap::from([(target, peer(other))]),
+            ))),
         }
     }
 
@@ -298,6 +357,24 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn relay_admits_one_inbound_connection_per_authenticated_identity() {
+        let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = socket.local_addr().unwrap();
+        let client = relay(1, 2, addr);
+        let server = relay(2, 1, addr);
+        let connect = || async {
+            let outgoing = TcpStream::connect(addr).await.unwrap();
+            let incoming = socket.accept().await.unwrap().0;
+            tokio::join!(client.connect(outgoing, addr), server.accept(incoming))
+        };
+        let (sent, received) = connect().await;
+        let first = (sent.unwrap(), received.unwrap());
+        assert!(connect().await.1.is_err());
+        drop(first);
+        assert!(connect().await.1.is_ok());
+    }
+
+    #[tokio::test]
     async fn relay_checks_expected_identity_before_sending() {
         let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = socket.local_addr().unwrap();
@@ -309,10 +386,7 @@ pub(crate) mod tests {
         let server = relay(2, 1, addr);
         let outgoing = TcpStream::connect(addr).await.unwrap();
         let incoming = socket.accept().await.unwrap().0;
-        let (sent, _) = tokio::join!(
-            client.open(outgoing, Some(addr)),
-            server.open(incoming, None)
-        );
+        let (sent, _) = tokio::join!(client.connect(outgoing, addr), server.accept(incoming));
         assert!(matches!(sent,Err(e) if e.to_string()=="unexpected relay identity"));
     }
 

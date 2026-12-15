@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use ::aws_lc_rs::signature::{ML_DSA_65_SIGNING, PqdsaKeyPair};
+use ::aws_lc_rs::signature::{KeyPair, ML_DSA_65_SIGNING, PqdsaKeyPair};
 use futures::{AsyncRead, AsyncWrite, future::Either};
 use futures_rustls::{TlsAcceptor, TlsConnector, TlsStream};
 use libp2p_identity::PeerId;
@@ -136,7 +136,10 @@ impl ClientCertVerifier for Roster {
 }
 
 #[derive(Clone)]
-pub struct Identity(Arc<CertifiedKey>);
+pub struct Identity {
+    key: Arc<CertifiedKey>,
+    header_len: usize,
+}
 
 impl Identity {
     pub fn from_seed(seed: &[u8; 32]) -> io::Result<Self> {
@@ -152,14 +155,36 @@ impl Identity {
         let spki = key
             .public_key()
             .ok_or_else(|| io::Error::other("missing peer SPKI"))?;
-        Ok(Self(Arc::new(CertifiedKey::new(
-            vec![CertificateDer::from(spki.as_ref().to_vec())],
-            key,
-        ))))
+        // Use the provider's canonical SPKI prefix for all ML-DSA-65 keys.
+        let header_len = spki
+            .as_ref()
+            .strip_suffix(pair.public_key().as_ref())
+            .ok_or_else(|| io::Error::other("unexpected ML-DSA public key encoding"))?
+            .len();
+        Ok(Self {
+            header_len,
+            key: Arc::new(CertifiedKey::new(
+                vec![CertificateDer::from(spki.as_ref().to_vec())],
+                key,
+            )),
+        })
     }
 
     pub fn pin(&self) -> Pin {
-        pin(self.0.cert[0].as_ref())
+        pin(self.key.cert[0].as_ref())
+    }
+
+    /// Convert a raw ML-DSA-65 validator key to the same pin used on the wire.
+    pub fn ml_dsa_65_pin(&self, raw: &[u8]) -> io::Result<Pin> {
+        let spki = self.key.cert[0].as_ref();
+        if raw.len() != spki.len() - self.header_len {
+            return Err(io::Error::other("wrong ML-DSA-65 public key length"));
+        }
+        Ok(Sha256::new()
+            .chain_update(&spki[..self.header_len])
+            .chain_update(raw)
+            .finalize()
+            .into())
     }
 }
 
@@ -188,7 +213,7 @@ impl Profile {
             .with_protocol_versions(&[&rustls::version::TLS13])?
             .with_client_cert_verifier(roster.clone())
             .with_cert_resolver(Arc::new(AlwaysResolvesServerRawPublicKeys::new(
-                identity.0.clone(),
+                identity.key.clone(),
             )));
         server.send_tls13_tickets = 0;
         server.session_storage = Arc::new(NoServerSessionStorage {});
@@ -198,7 +223,7 @@ impl Profile {
             .dangerous()
             .with_custom_certificate_verifier(roster.clone())
             .with_client_cert_resolver(Arc::new(AlwaysResolvesClientRawPublicKeys::new(
-                identity.0.clone(),
+                identity.key.clone(),
             )));
         client.resumption = Resumption::disabled();
         client.enable_sni = false;
@@ -213,6 +238,22 @@ impl Profile {
 
     fn authenticated<T>(&self, stream: TlsStream<T>) -> io::Result<(PeerId, Stream<T>)> {
         let session = stream.get_ref().1;
+        if session.protocol_version() != Some(rustls::ProtocolVersion::TLSv1_3)
+            || session.negotiated_cipher_suite().map(|suite| suite.suite())
+                != Some(rustls::CipherSuite::TLS13_AES_256_GCM_SHA384)
+            || session
+                .negotiated_key_exchange_group()
+                .map(|group| group.name())
+                != Some(aws_lc_rs::kx_group::X25519MLKEM768.name())
+            || !matches!(
+                session.handshake_kind(),
+                Some(
+                    rustls::HandshakeKind::Full | rustls::HandshakeKind::FullWithHelloRetryRequest
+                )
+            )
+        {
+            return Err(io::Error::other("unexpected peer TLS handshake profile"));
+        }
         if session.alpn_protocol() != Some(&self.protocol) {
             return Err(io::Error::other("peer service or genesis mismatch"));
         }
