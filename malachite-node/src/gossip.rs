@@ -12,6 +12,8 @@ use tokio::sync::{Semaphore, SemaphorePermit, broadcast};
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 
+use crate::peer_tls::Link;
+
 const PROTOCOL: &[u8; 8] = b"XIANTX01";
 const HELLO_SIZE: usize = PROTOCOL.len() + 32;
 const ADDITIONAL_INBOUND_CONNECTIONS: usize = 16;
@@ -31,7 +33,7 @@ const PERF_TARGET: &str = "xian_malachite::perf";
 pub async fn run<Snapshot, Submit, Submission>(
     listener: TcpListener,
     peers: Vec<SocketAddr>,
-    domain: [u8; 32],
+    link: Link,
     outbound: broadcast::Sender<Bytes>,
     max_tx_bytes: usize,
     snapshot: Snapshot,
@@ -54,7 +56,7 @@ where
     for peer in peers {
         tasks.spawn(relay_peer(
             peer,
-            domain,
+            link.clone(),
             outbound.clone(),
             snapshot.clone(),
             snapshot_budget.clone(),
@@ -68,11 +70,12 @@ where
                 let Ok(permit) = permits.clone().try_acquire_owned() else {
                     continue;
                 };
+                let link = link.clone();
                 let submit = submit.clone();
                 let frame_budget = frame_budget.clone();
                 tasks.spawn(async move {
                     let _permit = permit;
-                    if let Err(error) = receive_peer(stream, domain, max_tx_bytes, &frame_budget, &*submit).await {
+                    if let Err(error) = receive_peer(stream, link, max_tx_bytes, &frame_budget, &*submit).await {
                         tracing::debug!(%peer, %error, "Transaction stream ended");
                     }
                 });
@@ -88,14 +91,13 @@ where
 
 async fn relay_peer(
     peer: SocketAddr,
-    domain: [u8; 32],
+    link: Link,
     outbound: broadcast::Sender<Bytes>,
     snapshot: Arc<impl Fn() -> Vec<Bytes>>,
     snapshot_budget: Arc<Semaphore>,
 ) {
     loop {
-        if let Err(error) =
-            send_to_peer(peer, domain, &outbound, &*snapshot, &snapshot_budget).await
+        if let Err(error) = send_to_peer(peer, &link, &outbound, &*snapshot, &snapshot_budget).await
         {
             tracing::debug!(%peer, %error, "Retrying transaction stream");
         }
@@ -105,12 +107,12 @@ async fn relay_peer(
 
 async fn send_to_peer(
     peer: SocketAddr,
-    domain: [u8; 32],
+    link: &Link,
     outbound: &broadcast::Sender<Bytes>,
     snapshot: &impl Fn() -> Vec<Bytes>,
     snapshot_budget: &Semaphore,
 ) -> io::Result<()> {
-    let mut stream = timeout(HANDSHAKE_TIMEOUT, connect_peer(peer, domain)).await??;
+    let mut stream = timeout(HANDSHAKE_TIMEOUT, connect_peer(peer, link)).await??;
     // Slow peers may otherwise pin different generations of the pending
     // queue. Reserve a snapshot slot only after the handshake succeeds.
     let permit = snapshot_budget.acquire().await.map_err(io::Error::other)?;
@@ -133,24 +135,31 @@ async fn send_to_peer(
     send_live(peer, &mut stream, receiver).await
 }
 
-async fn send_snapshot(stream: &mut TcpStream, pending: Vec<Bytes>) -> io::Result<()> {
+async fn send_snapshot(
+    stream: &mut (impl AsyncWriteExt + Unpin),
+    pending: Vec<Bytes>,
+) -> io::Result<()> {
     for tx in pending {
         write_frame(stream, &tx).await?;
     }
     Ok(())
 }
 
-async fn connect_peer(peer: SocketAddr, domain: [u8; 32]) -> io::Result<TcpStream> {
-    let mut stream = TcpStream::connect(peer).await?;
+async fn connect_peer(
+    peer: SocketAddr,
+    link: &Link,
+) -> io::Result<impl AsyncReadExt + AsyncWriteExt + Unpin> {
+    let stream = TcpStream::connect(peer).await?;
     stream.set_nodelay(true)?;
-    write_hello(&mut stream, domain).await?;
-    read_hello(&mut stream, domain).await?;
+    let mut stream = link.open(stream, Some(peer)).await?;
+    write_hello(&mut stream, link.domain).await?;
+    read_hello(&mut stream, link.domain).await?;
     Ok(stream)
 }
 
 async fn send_live(
     peer: SocketAddr,
-    stream: &mut TcpStream,
+    stream: &mut (impl AsyncWriteExt + Unpin),
     mut receiver: broadcast::Receiver<Bytes>,
 ) -> io::Result<()> {
     let report_traffic = tracing::enabled!(target: PERF_TARGET, tracing::Level::DEBUG);
@@ -184,20 +193,22 @@ async fn send_live(
     }
 }
 
-async fn send_frame(stream: &mut TcpStream, tx: &[u8]) -> io::Result<()> {
+async fn send_frame(stream: &mut (impl AsyncWriteExt + Unpin), tx: &[u8]) -> io::Result<()> {
     timeout(IO_TIMEOUT, write_frame(stream, tx)).await?
 }
 
 async fn receive_peer<F: Future<Output = ()>>(
-    mut stream: TcpStream,
-    domain: [u8; 32],
+    stream: TcpStream,
+    link: Link,
     max_tx_bytes: u32,
     frame_budget: &Semaphore,
     submit: &impl Fn(Bytes) -> F,
 ) -> io::Result<()> {
-    timeout(HANDSHAKE_TIMEOUT, async {
-        read_hello(&mut stream, domain).await?;
-        write_hello(&mut stream, domain).await
+    let mut stream = timeout(HANDSHAKE_TIMEOUT, async {
+        let mut stream = link.open(stream, None).await?;
+        read_hello(&mut stream, link.domain).await?;
+        write_hello(&mut stream, link.domain).await?;
+        Ok::<_, io::Error>(stream)
     })
     .await??;
 
@@ -220,7 +231,8 @@ async fn write_hello(
     let mut hello = [0; HELLO_SIZE];
     hello[..PROTOCOL.len()].copy_from_slice(PROTOCOL);
     hello[PROTOCOL.len()..].copy_from_slice(&domain);
-    stream.write_all(&hello).await
+    stream.write_all(&hello).await?;
+    stream.flush().await
 }
 
 async fn read_hello(stream: &mut (impl AsyncReadExt + Unpin), domain: [u8; 32]) -> io::Result<()> {
@@ -242,7 +254,8 @@ async fn write_frame(stream: &mut (impl AsyncWriteExt + Unpin), tx: &[u8]) -> io
     // Let TCP write the header and body together without allocating a contiguous buffer.
     stream
         .write_all_buf(&mut Buf::chain(header.as_slice(), tx))
-        .await
+        .await?;
+    stream.flush().await
 }
 
 #[derive(Debug)]
@@ -297,7 +310,7 @@ mod tests {
             let (outbound, _) = broadcast::channel(8);
             send_to_peer(
                 peer,
-                domain,
+                &domain.into(),
                 &outbound,
                 &|| vec![Bytes::from_static(b"pending")],
                 &budget,
@@ -325,7 +338,7 @@ mod tests {
     #[tokio::test]
     async fn relay_sends_snapshot_and_new_transactions() -> io::Result<()> {
         let local = "127.0.0.1:0";
-        let domain = [8; 32];
+        use crate::peer_tls::tests::relay;
         let first = TcpListener::bind(local).await?;
         let second = TcpListener::bind(local).await?;
         let second_addr = second.local_addr()?;
@@ -335,7 +348,7 @@ mod tests {
         let second_task = tokio::spawn(run(
             second,
             vec![],
-            domain,
+            relay(2, 1, first.local_addr()?),
             second_bus,
             128,
             Vec::new,
@@ -347,7 +360,7 @@ mod tests {
         let first_task = tokio::spawn(run(
             first,
             vec![second_addr],
-            domain,
+            relay(1, 2, second_addr),
             first_bus.clone(),
             128,
             || vec![Bytes::from_static(b"pending")],
@@ -394,7 +407,7 @@ mod tests {
         };
         let task = tokio::spawn(relay_peer(
             peer,
-            domain,
+            domain.into(),
             bus,
             snapshot,
             Arc::new(Semaphore::new(1)),

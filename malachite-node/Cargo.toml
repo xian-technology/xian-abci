@@ -15,7 +15,9 @@ bytes = { version = "1", features = ["serde"] }
 bytesize = "2"
 clap = { version = "4.5", features = ["derive"] }
 curve25519-dalek-ng = "4.1"
+futures-util = "0.3"
 hex = "0.4"
+libp2p-noise = "=0.47.0"
 libcrux-ml-dsa = { version = "=0.0.12", default-features = false, features = ["mldsa65"] }
 malachitebft-app-channel = { package = "arc-malachitebft-app-channel", version = "=0.9.0" }
 malachitebft-core-types = { package = "arc-malachitebft-core-types", version = "=0.9.0", features = ["serde"] }
@@ -36,6 +38,7 @@ sha2 = "0.10"
 tempfile = "3"
 time = { version = "0.3", features = ["formatting", "parsing"] }
 tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["compat"] }
 tower-http = { version = "0.6", features = ["cors"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -47,6 +50,9 @@ prost-build = "0.13"
 protoc-bin-vendored = "3"
 
 [dev-dependencies]
-futures-util = "0.3"
+libp2p-core = "0.44"
 tokio-tungstenite = "0.29"
 tower = { version = "0.5", features = ["util"] }
+
+[patch.crates-io]
+libp2p-noise = { path = "transport" }

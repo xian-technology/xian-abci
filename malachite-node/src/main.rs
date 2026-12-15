@@ -6,6 +6,7 @@ mod consensus;
 mod gossip;
 mod host;
 mod mempool;
+mod peer_tls;
 mod recovery;
 mod rpc;
 mod signing_fence;
@@ -34,6 +35,11 @@ enum Command {
         /// Generate a validator seed for ed25519 or ml_dsa_65. Omit for networking.
         #[arg(long, value_parser = config::parse_suite)]
         suite: Option<consensus::SignatureSuite>,
+    },
+    /// Generate a dedicated ML-DSA-65 peer seed and report its SPKI pin.
+    PeerKeygen {
+        #[arg(long)]
+        output: PathBuf,
     },
     /// Stage a new validator key and report its public identity for genesis.
     SignerKeygen {
@@ -130,6 +136,16 @@ async fn main() -> Result<()> {
             println!("{}", config::generate_seed(output, *suite)?);
             return Ok(());
         }
+        Some(Command::PeerKeygen { output }) => {
+            config::generate_seed(output, None)?;
+            let seed = zeroize::Zeroizing::new(config::read_seed(output)?);
+            let pin = libp2p_noise::xian::Identity::from_seed(&seed)?.pin();
+            println!(
+                "{}",
+                serde_json::json!({"key_file":output,"peer_tls_pin":hex::encode(pin)})
+            );
+            return Ok(());
+        }
         Some(Command::SignerInit(home)) => {
             println!("{}", consensus::signer_init(home)?);
             return Ok(());
@@ -153,6 +169,7 @@ async fn main() -> Result<()> {
                 serde_json::json!({
                     "chain_id": genesis.chain_id,
                     "genesis_domain": hex::encode(genesis.domain),
+                    "peer_tls_pin": settings.transport(&keys, &genesis)?.pin,
                     "peer_id": keys.network.public().to_peer_id().to_string(),
                     "validator_address": keys.validator_address().map(|address| address.to_string()),
                     "validator_suite": suite.genesis_name(),
@@ -242,7 +259,8 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Some(
-            Command::Keygen { .. }
+            Command::PeerKeygen { .. }
+            | Command::Keygen { .. }
             | Command::SignerKeygen { .. }
             | Command::SignerInit(_)
             | Command::SignerServe(_),

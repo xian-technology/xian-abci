@@ -1,0 +1,338 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    net::SocketAddr,
+    path::PathBuf,
+    sync::Arc,
+};
+
+use anyhow::{Result, bail, ensure};
+use libp2p_noise::xian::{Identity, Profile, Stream};
+use malachitebft_app_channel::app::types::Keypair;
+use multiaddr::{Multiaddr, PeerId, Protocol};
+use serde::Deserialize;
+use tokio::net::TcpStream;
+use tokio_util::compat::{Compat, FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
+use zeroize::Zeroizing;
+
+use crate::{
+    config::{Genesis, MAX_VALIDATORS, NodeKeys, Settings, read_seed},
+    consensus::{PrivateKey, SignatureSuite},
+};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PeerTls {
+    pub key: PathBuf,
+    peers: Vec<Binding>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Binding {
+    peer_id: String,
+    pin: String,
+    relay: Option<SocketAddr>,
+}
+
+pub struct Transport {
+    pub pin: Option<String>,
+    pub consensus: Option<Profile>,
+    pub relay: Link,
+}
+
+#[derive(Clone)]
+pub struct Link {
+    pub domain: [u8; 32],
+    tls: Option<Arc<Relay>>,
+}
+
+struct Relay {
+    profile: Profile,
+    expected: BTreeMap<SocketAddr, PeerId>,
+}
+
+fn check_tcp(addr: &Multiaddr, secure: bool, listener: bool) -> Result<()> {
+    let mut parts = addr.iter();
+    let local = match parts.next() {
+        Some(Protocol::Ip4(ip)) => ip.is_loopback(),
+        Some(Protocol::Ip6(ip)) => ip.is_loopback(),
+        _ => bail!("expected a literal IP address"),
+    };
+    ensure!(secure || local, "non-loopback peers require peer_tls");
+    ensure!(
+        matches!(parts.next(), Some(Protocol::Tcp(_))),
+        "only TCP peers supported"
+    );
+    match parts.next() {
+        None if listener || !secure => (),
+        Some(Protocol::P2p(_)) if !listener && parts.next().is_none() => (),
+        _ => bail!("expected /ip.../tcp/port listener and /p2p/id peers"),
+    }
+    Ok(())
+}
+
+impl Settings {
+    pub fn check_endpoints(&self) -> Result<()> {
+        let secure = self.peer_tls.is_some();
+        for (i, addr) in std::iter::once(&self.p2p_addr)
+            .chain(&self.peers)
+            .enumerate()
+        {
+            check_tcp(addr, secure, i == 0)?;
+        }
+        ensure!(
+            secure
+                || std::iter::once(&self.mempool_addr)
+                    .chain(&self.mempool_peers)
+                    .all(|addr| addr.ip().is_loopback()),
+            "non-loopback relay requires peer_tls"
+        );
+        Ok(())
+    }
+
+    pub fn transport(&self, keys: &NodeKeys, genesis: &Genesis) -> Result<Transport> {
+        self.check_endpoints()?;
+        let domain = genesis.domain;
+        let Some(config) = &self.peer_tls else {
+            ensure!(
+                genesis.validators.suite() == SignatureSuite::Ed25519,
+                "ML-DSA networks require peer_tls even on loopback"
+            );
+            return Ok(Transport {
+                pin: None,
+                consensus: None,
+                relay: Link { domain, tls: None },
+            });
+        };
+        let seed = Zeroizing::new(read_seed(&config.key)?);
+        let identity = Identity::from_seed(&seed)?;
+        let local = keys.network.public().to_peer_id();
+        ensure!(
+            Keypair::ed25519_from_bytes(*seed)?.public().to_peer_id() != local,
+            "peer TLS and network keys must be independent"
+        );
+        if let Some(public) = &keys.validator_public {
+            ensure!(
+                *public != PrivateKey::from_seed(genesis.validators.suite(), *seed).public_key(),
+                "peer TLS and validator keys must be independent"
+            );
+        }
+        let (consensus, relay) = config.profiles(&identity, local, self, domain)?;
+        Ok(Transport {
+            pin: Some(hex::encode(identity.pin())),
+            consensus: Some(consensus),
+            relay: Link {
+                domain,
+                tls: Some(Arc::new(relay)),
+            },
+        })
+    }
+}
+
+impl PeerTls {
+    fn profiles(
+        &self,
+        identity: &Identity,
+        local: PeerId,
+        settings: &Settings,
+        domain: [u8; 32],
+    ) -> Result<(Profile, Relay)> {
+        ensure!(self.peers.len() <= MAX_VALIDATORS, "too many pinned peers");
+        let mut ids = BTreeSet::new();
+        let mut pins = BTreeMap::new();
+        let mut relays = BTreeMap::new();
+        let mut expected = BTreeMap::new();
+        for binding in &self.peers {
+            let id = binding.peer_id.parse::<PeerId>()?;
+            let mut pin = [0; 32];
+            hex::decode_to_slice(&binding.pin, &mut pin)?;
+            ensure!(id != local && ids.insert(id), "duplicate or local peer ID");
+            ensure!(
+                pin != identity.pin() && pins.insert(pin, id).is_none(),
+                "duplicate or local peer TLS pin"
+            );
+            if let Some(addr) = binding.relay {
+                ensure!(expected.insert(addr, id).is_none(), "duplicate relay");
+                relays.insert(pin, id);
+            }
+        }
+        for peer in &settings.peers {
+            ensure!(
+                matches!(peer.iter().last(),Some(Protocol::P2p(id)) if ids.contains(&id)),
+                "unpinned consensus peer"
+            );
+        }
+        ensure!(
+            settings
+                .mempool_peers
+                .iter()
+                .all(|addr| expected.contains_key(addr)),
+            "unpinned relay"
+        );
+        Ok((
+            Profile::new(identity, pins, domain, "xian-consensus-v1")?,
+            Relay {
+                profile: Profile::new(identity, relays, domain, "xian-relay-v1")?,
+                expected,
+            },
+        ))
+    }
+}
+
+type Socket = Compat<Stream<Compat<TcpStream>>>;
+
+impl Link {
+    pub async fn open(&self, stream: TcpStream, target: Option<SocketAddr>) -> io::Result<Socket> {
+        let stream = stream.compat();
+        let secured = match (&self.tls, target) {
+            (None, _) => futures_util::future::Either::Left(stream),
+            (Some(tls), None) => tls.profile.accept(stream).await?.1,
+            (Some(tls), Some(addr)) => {
+                let (peer, stream) = tls.profile.connect(stream).await?;
+                if tls.expected.get(&addr) != Some(&peer) {
+                    return Err(io::Error::other("unexpected relay identity"));
+                }
+                stream
+            }
+        };
+        Ok(secured.compat())
+    }
+}
+
+#[cfg(test)]
+impl From<[u8; 32]> for Link {
+    fn from(domain: [u8; 32]) -> Self {
+        Self { domain, tls: None }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use libp2p_core::{
+        UpgradeInfo,
+        upgrade::{InboundConnectionUpgrade, OutboundConnectionUpgrade},
+    };
+    use tokio::{
+        net::TcpListener,
+        time::{Duration, timeout},
+    };
+
+    fn peer(seed: u8) -> PeerId {
+        Keypair::ed25519_from_bytes([seed; 32])
+            .unwrap()
+            .public()
+            .to_peer_id()
+    }
+
+    fn profile(own: u8, other: u8, domain: u8, service: &'static str) -> Profile {
+        let local = Identity::from_seed(&[own; 32]).unwrap();
+        let remote = Identity::from_seed(&[other; 32]).unwrap();
+        Profile::new(
+            &local,
+            BTreeMap::from([(remote.pin(), peer(other))]),
+            [domain; 32],
+            service,
+        )
+        .unwrap()
+    }
+
+    pub fn relay(own: u8, other: u8, target: SocketAddr) -> Link {
+        Link {
+            domain: [8; 32],
+            tls: Some(Arc::new(Relay {
+                profile: profile(own, other, 8, "xian-relay-v1"),
+                expected: BTreeMap::from([(target, peer(other))]),
+            })),
+        }
+    }
+
+    #[tokio::test]
+    async fn handshake_requires_both_pins_same_genesis_and_same_service() {
+        let client = profile(1, 2, 8, "xian-consensus-v1");
+        for (server, success) in [
+            (profile(2, 1, 8, "xian-consensus-v1"), true),
+            (profile(2, 3, 8, "xian-consensus-v1"), false),
+            (profile(3, 1, 8, "xian-consensus-v1"), false),
+            (profile(2, 1, 9, "xian-consensus-v1"), false),
+            (profile(2, 1, 8, "xian-relay-v1"), false),
+        ] {
+            let (a, b) = tokio::io::duplex(64 * 1024);
+            let (outbound, inbound) = timeout(Duration::from_secs(3), async {
+                tokio::join!(client.connect(a.compat()), server.accept(b.compat()))
+            })
+            .await
+            .unwrap();
+            assert_eq!(inbound.is_ok(), success);
+            if success {
+                let (id, stream) = outbound.unwrap();
+                assert_eq!(id, peer(2));
+                assert_eq!(inbound.unwrap().0, peer(1));
+                let futures_util::future::Either::Right(tls) = stream else {
+                    panic!("cleartext")
+                };
+                let session = tls.get_ref().1;
+                assert_eq!(
+                    u16::from(session.negotiated_key_exchange_group().unwrap().name()),
+                    0x11ec
+                );
+                assert_eq!(
+                    u16::from(session.negotiated_cipher_suite().unwrap().suite()),
+                    0x1302
+                );
+                assert_eq!(u16::from(session.protocol_version().unwrap()), 0x0304);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn encrypted_relay_rejects_plaintext_hello() {
+        use tokio::io::AsyncWriteExt;
+        let server = profile(2, 1, 8, "xian-relay-v1");
+        let (mut client, incoming) = tokio::io::duplex(4096);
+        client.write_all(b"XIANTX01").await.unwrap();
+        client.write_all(&[8; 32]).await.unwrap();
+        client.shutdown().await.unwrap();
+        assert!(server.accept(incoming.compat()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn relay_checks_expected_identity_before_sending() {
+        let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = socket.local_addr().unwrap();
+        let mut client = relay(1, 2, addr);
+        Arc::get_mut(client.tls.as_mut().unwrap())
+            .unwrap()
+            .expected
+            .insert(addr, peer(3));
+        let server = relay(2, 1, addr);
+        let outgoing = TcpStream::connect(addr).await.unwrap();
+        let incoming = socket.accept().await.unwrap().0;
+        let (sent, _) = tokio::join!(
+            client.open(outgoing, Some(addr)),
+            server.open(incoming, None)
+        );
+        assert!(matches!(sent,Err(e) if e.to_string()=="unexpected relay identity"));
+    }
+
+    #[tokio::test]
+    async fn consensus_refuses_noise_id_different_from_tls_binding() {
+        // Simulate two endpoints offering the same TLS key with a different
+        // inner network identity. Both sides must independently reject it.
+        libp2p_noise::xian::install_consensus(Some(profile(1, 1, 8, "xian-consensus-v1"))).unwrap();
+        let config = libp2p_noise::Config::new(&Keypair::generate_ed25519()).unwrap();
+        let name = "/xian/tls-noise/1";
+        assert_eq!(config.protocol_info().collect::<Vec<_>>(), [name]);
+        let (a, b) = tokio::io::duplex(64 * 1024);
+        let (outbound, inbound) = tokio::join!(
+            config.clone().upgrade_outbound(a.compat(), name),
+            config.upgrade_inbound(b.compat(), name)
+        );
+        for result in [outbound, inbound] {
+            assert!(
+                matches!(result,Err(libp2p_noise::Error::Io(e)) if e.to_string().contains("Noise identity differs"))
+            );
+        }
+    }
+}

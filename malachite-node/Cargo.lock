@@ -2833,12 +2833,12 @@ dependencies = [
 [[package]]
 name = "libp2p-noise"
 version = "0.47.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7895a7bf90479291bff16ffddca81f539fc59d62c17b3cce17620cf75abaa6fd"
 dependencies = [
  "asynchronous-codec",
+ "aws-lc-rs",
  "bytes",
  "futures",
+ "futures-rustls",
  "getrandom 0.3.4",
  "libp2p-core",
  "libp2p-identity",
@@ -2846,6 +2846,8 @@ dependencies = [
  "multihash",
  "prost 0.14.6",
  "rand 0.10.4",
+ "rustls",
+ "sha2 0.10.9",
  "snow",
  "static_assertions",
  "thiserror 2.0.21",
@@ -4833,6 +4835,7 @@ checksum = "e464cf451ba96ebfc6f9b6542f17ee8b8956e33f1e40d9690624e59d7a7f8a4b"
 dependencies = [
  "bytes",
  "futures-core",
+ "futures-io",
  "futures-sink",
  "libc",
  "pin-project-lite",
@@ -5536,6 +5539,8 @@ dependencies = [
  "futures-util",
  "hex",
  "libcrux-ml-dsa",
+ "libp2p-core",
+ "libp2p-noise",
  "multiaddr",
  "postcard",
  "prost 0.13.5",
@@ -5551,6 +5556,7 @@ dependencies = [
  "time",
  "tokio",
  "tokio-tungstenite",
+ "tokio-util",
  "tower",
  "tower-http",
  "tracing",

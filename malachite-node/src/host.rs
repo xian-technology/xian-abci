@@ -88,6 +88,8 @@ impl NodeConfig for EngineConfig {
 pub async fn run(settings: Settings) -> Result<()> {
     let genesis = Genesis::read(&settings.genesis_path)?;
     let keys = settings.keys(genesis.validators.suite())?;
+    let transport = settings.transport(&keys, &genesis)?;
+    libp2p_noise::xian::install_consensus(transport.consensus)?;
     let fence_path = settings.signing_state_path();
     let validator = keys.validator_address();
     let peer = keys.network.public().to_peer_id();
@@ -199,7 +201,6 @@ pub async fn run(settings: Settings) -> Result<()> {
         .await
         .map_err(|error| anyhow!("{error:#}"))?;
 
-    let domain = genesis.domain;
     let (outbound, _) = broadcast::channel(32);
     let backend = Backend::new(
         app,
@@ -215,7 +216,7 @@ pub async fn run(settings: Settings) -> Result<()> {
     let gossip = crate::gossip::run(
         mempool_listener,
         settings.mempool_peers,
-        domain,
+        transport.relay,
         outbound,
         MAX_TX_BYTES,
         move || snapshot.candidates(MAX_PENDING_BYTES),

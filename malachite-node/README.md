@@ -47,6 +47,47 @@ Both commands create private seed files and refuse existing paths. Set
 `xian-malachite --config ./node.json check-config` to check the actual peer ID,
 validator address, chain ID and genesis domain before starting.
 
+## Peer authentication
+
+Generate an independent peer key with
+`xian-malachite peer-keygen --output ./peer-tls.key`. Keep the seed at mode
+0600. Verify the printed `peer_tls_pin` (SHA-256 of ML-DSA-65 DER SPKI) and
+the network peer ID with every operator over an independent channel. In
+`node.json`, add a binding for each trusted **remote** node, including
+replicas. Replace the placeholders below.
+
+```json
+{
+  "peer_tls": {
+    "key": "peer-tls.key",
+    "peers": [
+      {"peer_id": "<remote libp2p ID>", "pin": "<64 hex digits>", "relay": "10.0.5.1:26658"}
+    ]
+  }
+}
+```
+
+The existing `peers` and `mempool_peers` arrays select outbound destinations.
+Use literal IP/TCP multiaddresses ending in `/p2p/<peer_id>` and the exact
+relay socket in the corresponding binding. Omitting `relay` grants consensus
+network access only. No binding grants voting rights. Check the local
+`peer_tls_pin` with `check-config`.
+
+Both TCP services require mutual TLS 1.3 with raw ML-DSA-65 public keys,
+X25519MLKEM768 and AES-256-GCM. Each handshake binds the service and genesis
+domain through ALPN. There is no resumption, early data or classical
+negotiation on this profile. Consensus and sync additionally check the
+inner Noise peer ID against the authenticated pin. See the
+[transport patch](transport/README.md) for the upstream boundary.
+Only an Ed25519 development network with every peer and relay endpoint on
+loopback can omit `peer_tls`. That mode uses Noise and plaintext relay.
+
+Rosters load once at startup. Coordinate the first upgrade across all
+peers because older nodes cannot connect. For rotation or revocation,
+isolate the old host, replace the binding everywhere, review new configuration
+digests and restart affected nodes to close existing sessions. Keep private
+interfaces and firewall limits in place.
+
 ## Consensus and durable state
 
 The node waits until the scheduled genesis time before starting consensus. A

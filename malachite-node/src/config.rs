@@ -25,6 +25,7 @@ pub const MAX_VALIDATORS: usize = 256;
 pub struct Settings {
     pub genesis_path: PathBuf,
     pub data_dir: PathBuf,
+    pub peer_tls: Option<crate::peer_tls::PeerTls>,
     pub network_key: PathBuf,
     pub validator_key: Option<PathBuf>,
     pub signing_state: Option<PathBuf>,
@@ -82,6 +83,10 @@ impl Settings {
             settings.mempool_peers.len() <= MAX_VALIDATORS,
             "too many mempool peers"
         );
+        if let Some(tls) = &mut settings.peer_tls {
+            tls.key = base.join(&tls.key);
+        }
+        settings.check_endpoints()?;
         Ok(settings)
     }
 
@@ -528,6 +533,48 @@ mod identity_tests {
     }
 
     #[test]
+    fn strict_loopback_requires_tls_and_rejects_reused_keys_and_ambiguous_routes() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let path = settings(home.path());
+        let mut settings = Settings::read(&path)?;
+        key(&settings.network_key, 1);
+        let validator = home.path().join("validator.key");
+        key(&validator, 2);
+        settings.validator_key = Some(validator.clone());
+        let suite = SignatureSuite::MlDsa65;
+        let keys = settings.keys(suite)?;
+        let mut document = test_genesis_document();
+        document["consensus_params"]["validator"]["pub_key_types"] = json!([suite.genesis_name()]);
+        document["validators"][0]["pub_key"] = json!({
+            "type": suite.genesis_key_type(),
+            "value": STANDARD.encode(keys.validator_public.as_ref().unwrap().as_bytes()),
+        });
+        std::fs::write(&settings.genesis_path, document.to_string())?;
+        let genesis = Genesis::read(&settings.genesis_path)?;
+        assert!(settings.transport(&keys, &genesis).is_err());
+        let id = Keypair::generate_ed25519().public().to_peer_id();
+        let relay = "127.0.0.1:8002";
+        let peer = json!({"peer_id":id.to_string(),"pin":hex::encode([42;32]),"relay":relay});
+        let tls = home.path().join("peer-tls.key");
+        key(&tls, 3);
+        settings.peers = vec![format!("/ip4/127.0.0.1/tcp/8001/p2p/{id}").parse()?];
+        settings.mempool_peers = vec![relay.parse()?];
+        for (path, peers, ok) in [
+            (&tls, json!([peer]), true),
+            (&settings.network_key.clone(), json!([peer]), false),
+            (&validator, json!([peer]), false),
+            (&tls, json!([]), false),
+            (&tls, json!([peer, peer]), false),
+        ] {
+            settings.peer_tls = Some(serde_json::from_value(json!({"key":path,"peers":peers}))?);
+            assert_eq!(settings.transport(&keys, &genesis).is_ok(), ok);
+        }
+        settings.p2p_addr = "/ip4/127.0.0.1/udp/8001/quic-v1".parse()?;
+        assert!(settings.check_endpoints().is_err());
+        Ok(())
+    }
+
+    #[test]
     fn replica_has_a_persistent_network_identity_without_a_signer() {
         let dir = tempfile::tempdir().unwrap();
         let path = settings(dir.path());
@@ -608,5 +655,37 @@ mod identity_tests {
         document["validator_key"] = json!("validator.key");
         std::fs::write(&path, document.to_string()).unwrap();
         assert!(Settings::read(&path).is_err());
+    }
+}
+
+#[cfg(test)]
+mod transport_tests {
+    use super::*;
+    #[test]
+    fn private_interfaces_require_pinned_peer_tls() {
+        let config = tempfile::NamedTempFile::new().unwrap();
+        let mut settings = serde_json::json!({
+            "genesis_path":"genesis","network_key":"network.key","data_dir":"data",
+            "abci_addr":"app.sock","rpc_addr":"127.0.0.1:8000",
+            "p2p_addr":"/ip4/127.0.0.1/tcp/8001","mempool_addr":"127.0.0.1:8002"
+        });
+        let read = |value: &Value| {
+            std::fs::write(config.path(), value.to_string()).unwrap();
+            Settings::read(config.path())
+        };
+        assert!(read(&settings).is_ok());
+        for (field, value) in [
+            ("p2p_addr", serde_json::json!("/ip4/10.0.0.1/tcp/8001")),
+            ("mempool_addr", serde_json::json!("0.0.0.0:8002")),
+            ("mempool_peers", serde_json::json!(["10.0.0.2:8002"])),
+            ("peers", serde_json::json!(["/ip4/10.0.0.2/tcp/8001"])),
+        ] {
+            let mut external = settings.clone();
+            external[field] = value;
+            assert!(read(&external).is_err(), "{field}");
+        }
+        settings["peer_tls"] = Value::Null;
+        settings["mempool_addr"] = serde_json::json!("[::]:8002");
+        assert!(read(&settings).is_err());
     }
 }
