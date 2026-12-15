@@ -255,6 +255,42 @@ class BdsSnapshotRecoveryTests(unittest.IsolatedAsyncioTestCase):
         [balance] = await self.bds.get_state(key)
         self.assertEqual(json.loads(balance["value"]), 550)
 
+    async def test_governed_source_patch_refreshes_token_catalog_without_changing_submitter(self):
+        genesis = _chain_genesis()
+        key = "currency.__source__"
+        token = """balances = Hash(default_value=0)
+@export
+def change_metadata(key, value): pass
+@export
+def transfer(amount, to): pass
+@export
+def approve(amount, to): pass
+@export
+def transfer_from(amount, to, main_account): pass
+@export
+def balance_of(address): return balances[address]
+"""
+        genesis["abci_genesis"]["genesis"].append({"key": key, "value": token})
+        await self.bds.initialize_storage(genesis, reset=True)
+        [original] = await self.bds.get_contracts()
+        self.assertEqual(original["submitted_at"], datetime(1970, 1, 1, 1, tzinfo=UTC))
+        self.assertEqual((await self.bds.get_token_contracts())["total"], 1)
+
+        updated = "@export\ndef version(): return 2\n"
+        block = BdsBlockPayload(
+            block_meta={"height": 1, "hash": "BLOCK-1", "nanos": 1},
+            app_hash="APP-1",
+            block_time=datetime.now(UTC),
+            state_patch_hash="PATCH-1",
+            state_patches=[{"changes": [{"key": key, "value": updated}]}],
+        )
+        self.assertTrue(await self.bds.persist_block(block))
+        [state] = await self.bds.get_state(key)
+        self.assertEqual(json.loads(state["value"]), updated)
+        [current] = await self.bds.get_contracts()
+        self.assertEqual(current, original | {"source": updated, "xsc001": False})
+        self.assertEqual((await self.bds.get_token_contracts())["total"], 0)
+
     async def test_restart_rejects_replaced_allocations_even_with_the_same_chain_id(self):
         genesis = _chain_genesis()
         key = "currency.balances:alice"

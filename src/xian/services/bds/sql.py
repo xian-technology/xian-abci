@@ -440,16 +440,25 @@ def upsert_address_activity():
     """
 
 
-def upsert_contract():
-    return """
+def upsert_contract(*, preserve_submission: bool = False):
+    # Contract summaries resolve the creator through the submission transaction.
+    # A governed code change must not reassign the creator to the patch account.
+    submission = (
+        ""
+        if preserve_submission
+        else """
+        last_tx_hash = EXCLUDED.last_tx_hash,
+        submitted_at_block = EXCLUDED.submitted_at_block,
+        submitted_at = EXCLUDED.submitted_at,
+    """
+    )
+    return f"""
     INSERT INTO contracts(
         name, last_tx_hash, submitted_at_block, submitted_at, source, xsc001
     )
     VALUES ($1, $2, $3, $4, $5, $6)
     ON CONFLICT (name) DO UPDATE SET
-        last_tx_hash = EXCLUDED.last_tx_hash,
-        submitted_at_block = EXCLUDED.submitted_at_block,
-        submitted_at = EXCLUDED.submitted_at,
+        {submission}
         source = EXCLUDED.source,
         xsc001 = EXCLUDED.xsc001;
     """

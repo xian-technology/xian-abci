@@ -947,22 +947,9 @@ class BDS:
                     ],
                 )
 
-                for contract_name, record in self._collect_contract_records(genesis_state).items():
-                    display_source = record["source"]
-                    if display_source is None:
-                        continue
-                    submission_time = record["submitted_at"] or self.get_submission_time(
-                        genesis_state, contract_name
-                    )
-                    await connection.execute(
-                        sql.upsert_contract(),
-                        contract_name,
-                        GENESIS_TX_HASH,
-                        0,
-                        submission_time,
-                        postgres_text(display_source),
-                        self.is_XSC001(display_source),
-                    )
+                await self._index_contract_sources(
+                    connection, genesis_state, GENESIS_TX_HASH, 0, block_time
+                )
 
         logger.debug(f"Saved genesis block to BDS in {timer() - start_time:.3f} seconds")
 
@@ -1199,22 +1186,29 @@ class BDS:
             )
 
         if tx_result["status"] == 0:
-            for contract_name, record in self._collect_contract_records(
-                tx_result.get("state", [])
-            ).items():
-                display_source = record["source"]
-                if display_source is None:
-                    continue
-                submission_time = record["submitted_at"] or block_time
-                await connection.execute(
-                    sql.upsert_contract(),
-                    contract_name,
-                    tx_hash,
-                    block_meta["height"],
-                    submission_time,
-                    postgres_text(display_source),
-                    self.is_XSC001(display_source),
-                )
+            await self._index_contract_sources(
+                connection, tx_result["state"], tx_hash, block_meta["height"], block_time
+            )
+
+    async def _index_contract_sources(
+        self, connection, changes, tx_hash, height, block_time, *, preserve_submission=False
+    ) -> None:
+        for name, record in self._collect_contract_records(changes).items():
+            source = record["source"]
+            if source is None:
+                continue
+            submitted = record["submitted_at"]
+            if submitted is None and height == 0:
+                submitted = self.get_submission_time(changes, name)
+            await connection.execute(
+                sql.upsert_contract(preserve_submission=preserve_submission),
+                name,
+                tx_hash,
+                height,
+                submitted or block_time,
+                postgres_text(source),
+                self.is_XSC001(source),
+            )
 
     async def _persist_state_patches(
         self,
@@ -1300,6 +1294,14 @@ class BDS:
             for write_index, change in enumerate(flattened_changes)
         )
 
+        await self._index_contract_sources(
+            connection,
+            flattened_changes,
+            state_patch_hash,
+            block_meta["height"],
+            block_time,
+            preserve_submission=True,
+        )
         await connection.execute(
             sql.insert_state_patch_record(),
             state_patch_hash,
