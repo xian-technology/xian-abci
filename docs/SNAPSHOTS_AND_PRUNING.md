@@ -51,6 +51,8 @@ and signs the result with pure ML-DSA-65 and an empty FIPS 204 context.
 
 Create the publisher key offline with `python -m xian.snapshot_attestation NEW_KEY_FILE`.
 The command creates a mode-0600 file exclusively and prints its public pin.
+Keep it in a private directory. Use the regular file directly when signing.
+The publisher rejects symlinks and duplicate JSON fields.
 Distribute that pin independently to the recipients' `snapshot_signing_keys`.
 Rotate by preinstalling a second independently authenticated PQ pin, publishing
 and verifying a snapshot with that key, then removing the retired pin everywhere.

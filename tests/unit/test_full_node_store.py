@@ -909,3 +909,18 @@ def test_pq_publisher_rejects_mismatched_keys_before_returning_a_signature(tmp_p
     path.write_text(json.dumps(material))
     with pytest.raises(ValueError, match="signature self-check failed"):
         load_publisher_key(path).sign_message("snapshot")
+
+
+def test_snapshot_publisher_rejects_linked_or_ambiguous_keys(tmp_path):
+    from xian.snapshot_attestation import generate_publisher_key, load_publisher_key
+
+    path = tmp_path / "offline.key"
+    generate_publisher_key(path)
+    link = tmp_path / "alias"
+    link.symlink_to(path)
+    with pytest.raises((ValueError, OSError)):
+        load_publisher_key(link)
+    # A second field must not silently override the value the custodian reviewed.
+    path.write_text('{"format":"unexpected",' + path.read_text()[1:])
+    with pytest.raises(ValueError, match="duplicate"):
+        load_publisher_key(path)

@@ -58,17 +58,31 @@ class _PqPublisher:
         return signature.hex()
 
 
-def load_publisher_key(path: Path) -> _PqPublisher | Ed25519Account:
-    with path.open("rb") as stream:
-        if os.fstat(stream.fileno()).st_mode & 0o077:
-            raise ValueError("snapshot signing key file must be private (mode 0600)")
+def _unique_fields(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate snapshot signing key field")
+    return obj
+
+
+def _read_private_key(path: Path) -> bytes:
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as stream:
+        mode = os.fstat(fd).st_mode
+        if not stat.S_ISREG(mode) or mode & 0o077:
+            raise ValueError("snapshot signing key file must be private (mode 0600) and regular")
         data = stream.read(MAX_KEY_FILE_BYTES + 1)
     if len(data) > MAX_KEY_FILE_BYTES:
         raise ValueError("snapshot signing key file exceeds the size limit")
+    return data
+
+
+def load_publisher_key(path: Path) -> _PqPublisher | Ed25519Account:
+    data = _read_private_key(path)
     value = data.decode("ascii").strip()
     if not value.startswith("{"):
         return Ed25519Account(value)
-    key = json.loads(value)
+    key = json.loads(value, object_pairs_hook=_unique_fields)
     if set(key) != {"format", "public_key", "secret_key"} or key["format"] != PQ_KEY_FORMAT:
         raise ValueError("unsupported snapshot signing key format")
     if not is_canonical_hex(key["public_key"], 2 * PQ_PUBLIC_BYTES):
