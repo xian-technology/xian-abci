@@ -92,10 +92,6 @@ impl Settings {
     pub fn keys(&self, suite: SignatureSuite) -> Result<NodeKeys> {
         let network_seed = read_seed(&self.network_key)?;
         let validator_seed = self.validator_key.as_deref().map(read_seed).transpose()?;
-        ensure!(
-            validator_seed != Some(network_seed),
-            "network and validator keys must be independent"
-        );
         let network = Keypair::ed25519_from_bytes(network_seed)?;
         let validator = validator_seed.map(|seed| PrivateKey::from_seed(suite, seed));
         let validator_public = match &self.remote_signer {
@@ -103,8 +99,10 @@ impl Settings {
             None => validator.as_ref().map(PrivateKey::public_key),
         };
         if let Some(public) = &validator_public {
+            // The peer identity is always Ed25519. Compare in the validator's
+            // suite so reusing the seed is detectable with a remote ML-DSA key.
             ensure!(
-                public.as_bytes() != network.public().try_into_ed25519()?.to_bytes(),
+                *public != PrivateKey::from_seed(suite, network_seed).public_key(),
                 "network and validator keys must be independent"
             );
         }
@@ -562,6 +560,28 @@ mod identity_tests {
             panic!("reused key accepted")
         };
         assert!(error.to_string().contains("must be independent"));
+    }
+
+    #[test]
+    fn remote_validator_must_use_an_independent_seed_for_either_suite() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = settings(dir.path());
+        key(&dir.path().join("network.key"), 7);
+        let mut settings = Settings::read(&path).unwrap();
+        for suite in [SignatureSuite::Ed25519, SignatureSuite::MlDsa65] {
+            for seed in [7, 9] {
+                let public = PrivateKey::from_seed(suite, [seed; 32]).public_key();
+                settings.remote_signer = Some(RemoteSignerSettings {
+                    socket: dir.path().join("signer.sock"),
+                    public_key: hex::encode(public.as_bytes()),
+                });
+                assert_eq!(
+                    settings.keys(suite).is_ok(),
+                    seed != 7,
+                    "{suite:?}, seed {seed}"
+                );
+            }
+        }
     }
 
     #[test]
