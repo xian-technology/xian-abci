@@ -273,6 +273,7 @@ mod tests {
                         }),
                         committed_block_id: Vec::new(),
                         chain_id: "local".into(),
+                        time_nanos: 10,
                     })),
                 };
                 server

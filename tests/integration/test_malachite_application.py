@@ -66,6 +66,7 @@ def test_genesis_is_atomic_and_repeatable_across_application_restarts(tmp_path):
             req = init_request(genesis)
             assert not app.metrics_service.config.enabled
             assert (await app.info(RequestInfo())).last_block_app_hash == b""
+            assert (await app.malachite_info(RequestInfo())).time_nanos == 0
             first = await app.init_chain(req)
             assert first.app_hash.hex() == genesis["abci_genesis"]["hash"]
         finally:
@@ -76,6 +77,7 @@ def test_genesis_is_atomic_and_repeatable_across_application_restarts(tmp_path):
             info = await app.info(RequestInfo())
             assert info.last_block_height == 0
             assert info.last_block_app_hash == first.app_hash
+            assert (await app.malachite_info(RequestInfo())).time_nanos == req.time.ToNanoseconds()
             assert await app.init_chain(req) == first
         finally:
             await app.close()
@@ -474,6 +476,7 @@ def test_unix_application_reports_committed_state_after_process_restart(tmp_path
             )
             assert staged_read.info.last_block_height == 0
             assert staged_read.info.last_block_app_hash == parent.app_hash
+            assert staged_read.time_nanos == init.time.ToNanoseconds()
             read_writer.close()
             await read_writer.wait_closed()
 
@@ -526,6 +529,7 @@ def test_unix_application_reports_committed_state_after_process_restart(tmp_path
             await open_role(reader, writer, native.ROLE_CONSENSUS)
             status = await call(reader, writer, native.Request(info=RequestInfo()), "info")
             assert status.chain_id == genesis["chain_id"]
+            assert status.time_nanos == time.ToNanoseconds()
             assert status.info.last_block_height == 1
             assert status.info.last_block_app_hash == finalized.app_hash
             assert status.committed_block_id == block.hash

@@ -45,37 +45,8 @@ pub async fn recover(
     verifier: &XianVerifier,
 ) -> Result<ChainState> {
     let status = app.chain_info(&genesis.chain_id).await?;
-    let info = status.info.as_ref().context("missing application info")?;
     let Some(state) = store.state()? else {
-        ensure!(
-            info.last_block_height == 0 && status.committed_block_id.is_empty(),
-            "missing Rust chain store for existing application state"
-        );
-        let initialized = app.init_chain(genesis.init_request()?).await?;
-        ensure!(
-            initialized.app_hash == genesis.expected_app_hash,
-            "application uses a different genesis state"
-        );
-        let approved =
-            crate::consensus::ValidatorSet::new(read_validator_updates(&initialized.validators)?)?;
-        ensure!(
-            approved == genesis.validators,
-            "application and Rust genesis validator sets disagree"
-        );
-        let state = ChainState {
-            domain: genesis.domain,
-            height: 0,
-            time_nanos: genesis.time_nanos,
-            hash: None,
-            app_hash: initialized.app_hash,
-            earliest: None,
-            last_validators: None,
-            certificate: Bytes::new(),
-            current_validators: approved.clone(),
-            next_validators: approved,
-        };
-        block_in_place(|| store.init(&state))?;
-        return Ok(state);
+        return initialize(app, store, genesis, &status).await;
     };
 
     ensure!(
@@ -84,15 +55,13 @@ pub async fn recover(
     );
     if let Some(decision) = store.pending()? {
         let mut commit = BlockCommit::new(store, &state, verifier, genesis);
-        return commit
-            .recover_pending(app, info, &status.committed_block_id, &decision)
-            .await;
+        return commit.recover_pending(app, &status, &decision).await;
     }
     ensure!(
         same_app_point(
-            info,
-            &status.committed_block_id,
+            &status,
             state.height,
+            state.time_nanos,
             &state.app_hash,
             state.hash
         ),
@@ -101,20 +70,63 @@ pub async fn recover(
     Ok(state)
 }
 
+async fn initialize(
+    app: &mut Application,
+    store: &Store,
+    genesis: &Genesis,
+    status: &native::ApplicationInfo,
+) -> Result<ChainState> {
+    let info = status.info.as_ref().context("missing application info")?;
+    ensure!(
+        info.last_block_height == 0 && status.committed_block_id.is_empty(),
+        "missing Rust chain store for existing application state"
+    );
+    let initialized = app.init_chain(genesis.init_request()?).await?;
+    ensure!(
+        initialized.app_hash == genesis.expected_app_hash,
+        "application uses a different genesis state"
+    );
+    let approved =
+        crate::consensus::ValidatorSet::new(read_validator_updates(&initialized.validators)?)?;
+    ensure!(
+        approved == genesis.validators,
+        "application and Rust genesis validator sets disagree"
+    );
+    let state = ChainState {
+        domain: genesis.domain,
+        height: 0,
+        time_nanos: genesis.time_nanos,
+        hash: None,
+        app_hash: initialized.app_hash,
+        earliest: None,
+        last_validators: None,
+        certificate: Bytes::new(),
+        current_validators: approved.clone(),
+        next_validators: approved,
+    };
+    block_in_place(|| store.init(&state))?;
+    Ok(state)
+}
+
 fn same_app_point(
-    info: &wire::ResponseInfo,
-    block_id: &[u8],
+    status: &native::ApplicationInfo,
     height: u64,
+    time_nanos: u64,
     hash: &[u8],
     expected_id: Option<[u8; 32]>,
 ) -> bool {
     // Genesis has no decision. Later blocks can share a state root, so
     // recovery must match the ID recorded alongside the application writes.
+    let Some(info) = &status.info else {
+        return false;
+    };
+    let block_id = status.committed_block_id.as_slice();
     let same_block = match expected_id {
         Some(id) => block_id == id,
         None => height == 0 && block_id.is_empty(),
     };
     same_block
+        && status.time_nanos == time_nanos
         && u64::try_from(info.last_block_height) == Ok(height)
         && info.last_block_app_hash == hash
 }
@@ -377,8 +389,7 @@ impl<'a> BlockCommit<'a> {
     async fn recover_pending(
         &mut self,
         app: &mut Application,
-        info: &wire::ResponseInfo,
-        block_id: &[u8],
+        status: &native::ApplicationInfo,
         decision: &Decision,
     ) -> Result<ChainState> {
         // The application may already have committed this block. Authenticate
@@ -386,9 +397,9 @@ impl<'a> BlockCommit<'a> {
         let (value, _) = self.certified_value(decision).await?;
         let saved = self.pending_response(decision, &value)?;
         if same_app_point(
-            info,
-            block_id,
+            status,
             self.state.height,
+            self.state.time_nanos,
             &self.state.app_hash,
             self.state.hash,
         ) {
@@ -401,9 +412,9 @@ impl<'a> BlockCommit<'a> {
         } else {
             ensure!(
                 same_app_point(
-                    info,
-                    block_id,
+                    status,
                     decision.height,
+                    decision.time_nanos,
                     &decision.app_hash,
                     Some(decision.hash)
                 ),

@@ -78,8 +78,10 @@ startup the node either replays the journal against the parent or publishes the
 records already committed by the application. An unfinished decision requires a
 runtime that understands its pending checkpoint format. Startup and offline
 pruning require the running application to report the chain ID from the
-node's genesis. From height one, startup also requires the committed application
-block ID as well as its height and root. If any of these are missing or
+node's genesis. Startup matches the committed height, time and application
+root, plus the block ID from height one. Before replaying or publishing an
+unfinished decision the node rechecks its certificate, parent, timestamp
+and validator updates. If any of these are missing or
 disagree, verify that both processes use the same release and genesis and
 recover the matching stores.
 

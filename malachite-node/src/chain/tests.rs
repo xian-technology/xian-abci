@@ -174,14 +174,21 @@ async fn refuses_to_promote_when_the_local_block_id_disagrees() {
 
 #[test]
 fn only_genesis_can_match_a_checkpoint_without_a_block_id() {
-    let mut info = wire::ResponseInfo {
-        last_block_app_hash: vec![8; 32],
+    let mut status = native::ApplicationInfo {
+        info: Some(wire::ResponseInfo {
+            last_block_app_hash: vec![8; 32],
+            ..Default::default()
+        }),
+        time_nanos: 10,
         ..Default::default()
     };
-    assert!(same_app_point(&info, &[], 0, &[8; 32], None));
-    assert!(!same_app_point(&info, &[1; 32], 0, &[8; 32], None));
-    info.last_block_height = 1;
-    assert!(!same_app_point(&info, &[], 1, &[8; 32], None));
+    assert!(same_app_point(&status, 0, 10, &[8; 32], None));
+    assert!(!same_app_point(&status, 0, 11, &[8; 32], None));
+    status.committed_block_id = vec![1; 32];
+    assert!(!same_app_point(&status, 0, 10, &[8; 32], None));
+    status.committed_block_id.clear();
+    status.info.as_mut().unwrap().last_block_height = 1;
+    assert!(!same_app_point(&status, 1, 10, &[8; 32], None));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -207,11 +214,22 @@ async fn refuses_a_matching_head_on_another_application_chain() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn refuses_a_matching_block_with_a_different_application_time() {
+    for pending in [true, false] {
+        assert_recovery_rejected(pending, "application head disagrees", |status, _| {
+            status.time_nanos += 1;
+        })
+        .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rejects_changed_pending_bytes_before_replay_or_publication() {
     for committed in [false, true] {
         assert_recovery_rejected(true, "commit certificate", |status, decision| {
             if !committed {
                 status.committed_block_id.clear();
+                status.time_nanos = 10;
                 status.info = Some(wire::ResponseInfo {
                     last_block_app_hash: vec![0; 32],
                     ..Default::default()
@@ -257,6 +275,7 @@ async fn assert_recovery_rejected(
             ..Default::default()
         }),
         committed_block_id: decision.hash.to_vec(),
+        time_nanos: decision.time_nanos,
         chain_id: genesis.chain_id.clone(),
     };
     change(&mut info, &mut decision);
@@ -409,6 +428,11 @@ async fn recover_with_pending(already_committed: bool, expected_error: Option<&s
             ..Default::default()
         }),
         committed_block_id: block_id,
+        time_nanos: if already_committed {
+            decision.time_nanos
+        } else {
+            prior.time_nanos
+        },
         chain_id: genesis.chain_id.clone(),
     };
     if !already_committed && expected_error.is_some() {

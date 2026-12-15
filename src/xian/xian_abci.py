@@ -492,6 +492,7 @@ class Xian:
                 info=await info.info(self, req),
                 committed_block_id=malachite_application.committed_block_id(self.client.raw_driver),
                 chain_id=self.chain_id,
+                time_nanos=self.committed_block_meta()["nanos"],
             )
 
     async def init_chain(self, req):

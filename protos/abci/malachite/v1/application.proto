@@ -23,6 +23,7 @@ message ApplicationInfo {
   tendermint.abci.ResponseInfo info = 1;
   bytes committed_block_id = 2;
   string chain_id = 3;
+  uint64 time_nanos = 4;
 }
 
 message FinalizeBlock {
