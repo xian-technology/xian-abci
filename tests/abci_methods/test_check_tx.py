@@ -184,6 +184,24 @@ class TestCheckTx(unittest.IsolatedAsyncioTestCase):
                     actual = await self.app.check_tx(raw, recheck=recheck)
                     self.assertEqual(actual, expected)
 
+    async def test_fee_coverage_compares_decimal_balances_exactly_at_valid_rates(self):
+        driver = self.app.client.raw_driver
+        for balance, rate, accepted in (
+            ("2", 10**61 - 1, True),
+            ("33.333333333333333333333333333333", 3, False),
+            ("33.333333333333333333333333333334", 3, True),
+            ("0.5", 200, True),
+        ):
+            with self.subTest(balance=balance, rate=rate):
+                driver.set(f"currency.balances:{SENDER}", ContractingDecimal(balance))
+                driver.set("chi_cost.S:value", rate)
+                driver.commit()
+                checked = await self.app.check_tx(VALID_TX_BYTES)
+                with patch.object(self.app, "transaction_admission_cache", None):
+                    uncached = await self.app.check_tx(VALID_TX_BYTES)
+                self.assertEqual(checked, uncached)
+                self.assertEqual(checked.code == self.constants.OkCode, accepted, checked.log)
+
     async def test_check_tx_rejects_runtime_invalid_submission_names(self):
         for name in ("con_Uppercase", "con_" + "a" * 61, None, 123):
             with self.subTest(name=name):

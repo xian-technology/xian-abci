@@ -3,6 +3,7 @@ import json
 from copy import deepcopy
 
 import xian_vm_core
+from xian_runtime_types.decimal import ContractingDecimal, fix_precision
 from xian_runtime_types.encoding import encode_wire
 from xian_vm_core import decode_and_validate_transaction
 
@@ -75,8 +76,13 @@ def create_transaction_admission_cache(chain_id: str):
     )
 
 
-def check_enough_chi(balance: object, chi_per_tau: object, chi_supplied: object):
+def check_enough_chi(balance: int | ContractingDecimal, chi_per_tau: int, chi_supplied: int):
     """Cover the fee reservation. Execution checks the contract's spending."""
+    if isinstance(balance, ContractingDecimal):
+        # Match the VM's exact comparison even when balance * rate would
+        # exceed the range of a ContractingDecimal.
+        balance, denominator = fix_precision(balance).as_integer_ratio()
+        chi_supplied *= denominator
     if balance * chi_per_tau < chi_supplied:
         raise TransactionException(INSUFFICIENT_FEE_BALANCE)
 
