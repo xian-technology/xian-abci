@@ -26,6 +26,7 @@ if (refused.finalized || refused.receipt || (refused.admission !== "rejected" &&
   throw new Error("the JavaScript stale transaction did not receive a definitive refusal");
 }
 const amount = await client.getState(contract, "saved_amount");
+const memo = await client.getState(contract, "memo");
 const receiptResult = receipt.execution.result;
 const echoed = await client.sendTx({
   sender: signer.address,
@@ -54,7 +55,8 @@ console.log(encodeRuntime({
     wire: prepareTransaction(receipt.transaction).txHash,
     result: receiptResult
   },
-  memo: await client.getState(contract, "memo"),
+  memo,
+  byMemo: await client.getState(contract, "by_memo", [memo]),
   amount,
   echoed: echoed.receipt.execution.result,
   balance: await client.getBalance(owner, { contract }),

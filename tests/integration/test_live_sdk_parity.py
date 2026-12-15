@@ -18,11 +18,13 @@ pytestmark = pytest.mark.skipif(not RPC, reason="set XIAN_LIVE_SDK_RPC to a disp
 
 SOURCE = """memo = Variable()
 saved_amount = Variable()
+by_memo = Hash()
 
 @export
 def store(text: str, amount: decimal):
     memo.set(text)
     saved_amount.set(amount)
+    by_memo[text] = amount
     return [amount, str(amount)]
 
 @export
@@ -36,7 +38,7 @@ def balance_of(address: str):
     return decimal('7')
 """
 AMOUNT = "1.000000000000000000000000000001"
-MEMO = "\ufeffe\u0301 / 雪 / 😀"
+MEMO = '\ufeffe\u0301 / 雪 / 😀 // "literal\\n"/'
 PRIVATE_KEY = "01" * 32
 OWNER = "02" * 32
 
@@ -85,6 +87,7 @@ def test_sdk_contract_values_and_receipts():
                     "result": receipt.execution["result"],
                 },
                 "memo": await client.get_state(contract, "memo"),
+                "byMemo": await client.get_state(contract, "by_memo", MEMO),
                 "amount": amount,
                 "echoed": echoed.receipt.execution["result"],
                 "balance": await client.get_balance(OWNER, contract),
@@ -95,7 +98,7 @@ def test_sdk_contract_values_and_receipts():
     python = json.loads(encode_wire(asyncio.run(exercise())))
     tag = {"__fixed__": AMOUNT}
     assert python["memo"] == MEMO
-    assert python["amount"] == tag
+    assert python["amount"] == python["byMemo"] == tag
     assert python["echoed"] == python["receipt"]["result"] == [tag, AMOUNT]
     assert python["receipt"]["wire"] == python["receipt"]["hash"]
 

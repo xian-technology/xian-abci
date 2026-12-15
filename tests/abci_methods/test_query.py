@@ -475,6 +475,15 @@ class TestQuery(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(response.query.value, b"123.45")
 
+    async def test_get_uses_the_entire_state_key_including_slashes(self):
+        key = f"currency.balances:{ACCOUNT}/savings//2026/"
+        self.app.client.raw_driver.set(key, 17)
+        self.app.client.raw_driver.commit()
+        response = await self.process_request(Request(query=RequestQuery(path=f"/get/{key}")))
+        self.assertEqual(response.query.code, self.constants.OkCode)
+        self.assertEqual(response.query.value, b"17")
+        self.assertEqual(response.query.key, key.encode())
+
     async def test_query_height_uses_durable_marker_not_mirror_or_pending_block(self):
         driver = self.app.client.raw_driver
         stage_latest_block(driver, block_hash=b"\x11" * 32, height=12, nanos=1200)

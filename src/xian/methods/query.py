@@ -85,6 +85,14 @@ class QueryContractFailure(ValueError):
     """A bounded query cannot return a complete or valid contract result."""
 
 
+def _query_path_parts(path: str) -> list[str]:
+    # /get takes a single opaque storage key, which can itself contain slashes.
+    path = path.lstrip("/")
+    if path.startswith("get/"):
+        return path.split("/", 1)
+    return [part for part in path.split("/") if part]
+
+
 def _query_params(path_parts: list[str]) -> dict[str, str]:
     params: dict[str, str] = {}
     for path in path_parts:
@@ -1224,7 +1232,7 @@ async def _query_locked_state(self, req) -> ResponseQuery | tuple[int, str, str,
         )
 
     logger.debug("Processing ABCI query")
-    path_parts = [part for part in req.path.split("/") if part]
+    path_parts = _query_path_parts(req.path)
     route = path_parts[0] if path_parts else ""
     key = path_parts[1] if len(path_parts) > 1 else ""
     ctx = QueryContext(
