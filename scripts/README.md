@@ -17,6 +17,8 @@ importable runtime code.
   CometBFT transaction index enabled and once with `tx_index.indexer = "null"`
   to exercise both receipt paths.
 - `benchmark_state_root.py`: manual state-root performance benchmark
+- `check_malachite_patches.py` checks whether any of the node's
+  [dependency patches](../malachite-node/patches/README.md) can be retired.
 
 ## Notes
 

@@ -18,6 +18,30 @@ the netlink examples and their development dependency. In the Hax sources
 replace the diagnostics crate path and mark the changed files. Hax is a
 formal extraction configuration outside the node runtime.
 
+## Check for retirement candidates
+
+From the xian-abci root, run `python3 scripts/check_malachite_patches.py`
+with Python 3.11+, Cargo and cargo-audit (tested with 0.23.0). The check
+needs network access to refresh registry and advisory data. It removes one
+compatibility patch at a time in a temporary copy, resolves a fresh lockfile
+and audits it without compiling packages or editing the checkout. The local
+`libp2p-noise` transport must remain the only Noise source.
+
+The first trial keeps the manifest pins. If it finds no clean candidate,
+a second trial allows a newer Malachite or libcrux release. Both trials can
+change transitive versions. Neither trial changes the shipped lockfile.
+
+- `KEEP` means the original unmaintained dependency still appears.
+- `REVIEW` means the resolution passed the audit. Review the version changes
+  and API compatibility before proposing removal.
+- `BLOCKED` means another advisory or warning requires investigation.
+- `ERROR` means the trial could not complete. Both errors and blocked
+  trials produce a nonzero exit status.
+
+For a candidate, remove only that patch and its directory on a review branch,
+apply any required parent upgrade, and regenerate the lockfile. Check the
+Stack image build context if the last compatibility patch goes away.
+
 When updating these dependencies, check `cargo tree --locked --target all`
 and `cargo audit --deny warnings`, run the node validation suite and build
 the Linux image. Compare the source with the checksum-verified crate archive.

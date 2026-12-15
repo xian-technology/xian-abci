@@ -93,6 +93,7 @@ jobs:
       - name: Audit pinned Rust runtime dependencies
         run: |
           cargo install cargo-audit --version 0.23.0 --locked
+          cargo audit --deny warnings --file xian-abci/malachite-node/Cargo.lock
           for crate in xian-compiler-core xian-vm-core; do
             cargo audit --deny unsound --deny yanked --file "xian-contracting/packages/$crate/Cargo.lock"
           done
