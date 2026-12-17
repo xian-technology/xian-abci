@@ -21,12 +21,12 @@ runs:
       uses: actions/checkout@v7
       with:
         repository: xian-technology/xian-contracts
-        ref: 51a980abc945363f16a146dac2ce723cfb609009
+        ref: 381194d30ea153ba80c41a3fcc17275629b4781c
         path: xian-contracts
 
     - name: Check out xian-stack
       uses: actions/checkout@v7
       with:
         repository: xian-technology/xian-stack
-        ref: 885dca4f3e1560f207d1118ca93250755e8a42b8
+        ref: fe9f7a63e9ffaf8dc7b8ac09804e2630c1c309a6
         path: xian-stack
