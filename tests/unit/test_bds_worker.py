@@ -83,7 +83,7 @@ class BdsWorkerTests(unittest.IsolatedAsyncioTestCase):
     async def test_native_follower_waits_for_published_block_after_the_application_commits(self):
         bds = BDS(
             BdsConfig(
-                rpc_url="http://localhost:26657", catchup_enabled=False, catchup_poll_seconds=0.01
+                rpc_url="http://localhost:26657", catchup_enabled=False, catchup_poll_seconds=10.0
             )
         )
         bds.initialize_storage = AsyncMock()
@@ -110,10 +110,52 @@ class BdsWorkerTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(indexed.is_set())
             self.assertEqual(bds._indexed_height, 4)
             published = 5
-            await asyncio.wait_for(indexed.wait(), 1)
+            await asyncio.wait_for(indexed.wait(), 0.5)
             self.assertEqual(bds._indexed_height, 5)
         finally:
             await bds.close()
+
+    async def test_graphql_probe_requires_a_live_reader_in_the_verified_database(self):
+        with TemporaryDirectory() as spool_dir:
+            bds = _RecordingBDS(spool_dir, indexed_height=9)
+            bds.follow_chain_start({"chain_id": "local"})
+            bds._history_checked = True
+            bds._catchup_task = asyncio.current_task()
+            bds.db.fetchrow = AsyncMock(
+                return_value={
+                    "indexed_height": 9,
+                    "indexed_block_hash": "B" * 64,
+                    "indexed_app_hash": "A" * 64,
+                }
+            )
+            bds.db.fetchval = AsyncMock(return_value=True)
+            probe = "d" * 32
+
+            async def check(height=9):
+                return await bds.graphql_readiness(probe=probe, current_block_height=height)
+
+            data = await check()
+            self.assertTrue(data["ready"])
+            self.assertEqual(data["height"], 9)
+            self.assertEqual(data["probe"], probe)
+            self.assertEqual(data["block_hash"], "B" * 64)
+            self.assertEqual(data["chain_id"], "local")
+            self.assertEqual(data["schema_version"], sql.SCHEMA_VERSION)
+            bds.db.fetchrow.assert_awaited_once_with(sql.select_indexed_tip())
+            self.assertIn("xian-graphql-" + probe, bds.db.fetchval.await_args.args[1])
+            for height in (8, 10, None):
+                self.assertEqual(await check(height), {"ready": False})
+            bds.db.fetchval.return_value = False
+            self.assertEqual(await check(), {"ready": False})
+            bds.db.fetchval.return_value = True
+            bds._indexing_error = "catch-up failure"
+            self.assertEqual(await check(), {"ready": False})
+            bds._indexing_error = None
+            bds._history_checked = False
+            self.assertEqual(await check(), {"ready": False})
+            bds._history_checked = True
+            bds._catchup_task = None
+            self.assertEqual(await check(), {"ready": False})
 
     async def test_monitoring_reads_only_the_tip_and_reports_pruned_history(self):
         with TemporaryDirectory() as spool_dir:

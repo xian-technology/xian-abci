@@ -139,6 +139,21 @@ Operational BDS queries:
 
 - `/bds_status`
 - `/bds_spool`
+- `/bds_readiness/<probe>` for the public GraphQL proxy
+
+For a readiness check, the proxy holds a PostgreSQL reader session with
+`application_name=xian-graphql-<probe>` and supplies a fresh 32-character
+lowercase hex value. BDS checks the session in its own database, schema
+version, execution policy, genesis digest, follower health and exact
+committed height. Success includes the probe, chain ID, genesis digest,
+schema version, height and indexed block hash. The proxy also compares
+these with the node's RPC status. A false result, query error, missing
+field or timeout closes the public route.
+
+The probe uses the follower's verified history and an indexed tip lookup.
+Use `/bds_status` for full history checks. The session check detects
+misconfiguration and assumes a trusted RPC and direct database connections.
+It does not authenticate callers.
 
 Event and contract-summary queries:
 

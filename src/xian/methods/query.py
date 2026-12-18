@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from binascii import unhexlify
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
@@ -835,6 +836,16 @@ async def _handle_bds_status(ctx: QueryContext) -> QueryResult:
     )
 
 
+async def _handle_bds_readiness(ctx: QueryContext) -> QueryResult:
+    if len(ctx.path_parts) != 2 or not re.fullmatch("[0-9a-f]{32}", ctx.path_parts[1]):
+        raise QueryContractFailure("Expected a 32-character lowercase hex probe")
+    return QueryResult(
+        result=await _require_bds(ctx).graphql_readiness(
+            probe=ctx.path_parts[1], current_block_height=ctx.bds_block_height
+        )
+    )
+
+
 async def _handle_bds_spool(ctx: QueryContext) -> QueryResult:
     options = _offset_pagination(ctx.params)
     return QueryResult(
@@ -1100,6 +1111,7 @@ CORE_QUERY_HANDLERS = {
 BDS_QUERY_HANDLERS = {
     "blocks": _handle_blocks,
     "bds_status": _handle_bds_status,
+    "bds_readiness": _handle_bds_readiness,
     "bds_spool": _handle_bds_spool,
     "block": _handle_block,
     "block_by_hash": _handle_block_by_hash,
@@ -1136,7 +1148,7 @@ async def _execute_query(ctx: QueryContext) -> QueryResult:
     if ctx.app.bds_enabled:
         handler = BDS_QUERY_HANDLERS.get(ctx.route)
         if handler is not None:
-            if ctx.route == "bds_status":
+            if ctx.route in {"bds_status", "bds_readiness"}:
                 ctx = replace(ctx, bds_block_height=ctx.app.committed_block_meta()["height"])
 
             async def run_indexer_query():

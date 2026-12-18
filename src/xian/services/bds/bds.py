@@ -233,6 +233,7 @@ async def _verify_indexed_genesis(reader, genesis: dict) -> None:
 
 class BDS:
     CATCHUP_RETRY_DELAY_SECONDS = 2.0
+    PUBLICATION_RETRY_SECONDS = 0.025
     SPOOL_COMPACTION_BATCH_SIZE = 1_000
 
     def __init__(self, config: BdsConfig, *, profiler=None):
@@ -248,6 +249,8 @@ class BDS:
         # later for a chain restarted from a recovery genesis.
         self.first_height = 1
         self._genesis_app_hash = ""
+        self._chain_id = ""
+        self._genesis_sha256 = ""
         self._indexing_error: str | None = None
         self._block_source = None
         self._reindexer = None
@@ -296,6 +299,8 @@ class BDS:
 
     def follow_chain_start(self, cometbft_genesis: dict) -> None:
         self.first_height = initial_block_height(cometbft_genesis)
+        self._chain_id = cometbft_genesis.get("chain_id", "")
+        self._genesis_sha256 = genesis_sha256(cometbft_genesis)
         self._genesis_app_hash = cometbft_genesis.get("abci_genesis", {}).get("hash", "").upper()
 
     def start(
@@ -465,6 +470,34 @@ class BDS:
 
     async def get_status(self, *, current_block_height: int | None = None) -> dict[str, Any]:
         return await self._get_status(current_block_height, verify_history=True)
+
+    async def graphql_readiness(self, *, probe: str, current_block_height: int | None) -> dict:
+        """Check the verified follower and its live reader without rescanning history."""
+        if not self._chain_id or not self.index_ready or current_block_height is None:
+            return {"ready": False}
+        status = await self._get_status(current_block_height, verify_history=False)
+        if not status["worker_running"] or status["alerts"] or status["index_height_delta"] != 0:
+            return {"ready": False}
+        reader_matches = await self.db.fetchval(
+            sql.verify_graphql_reader(),
+            (
+                "xian-graphql-" + probe,
+                self._genesis_sha256,
+                str(sql.SCHEMA_VERSION),
+                json.dumps(current_execution_policy(), sort_keys=True),
+            ),
+        )
+        if reader_matches is not True or not self.index_ready:
+            return {"ready": False}
+        return {
+            "ready": True,
+            "probe": probe,
+            "height": current_block_height,
+            "block_hash": status["indexed"]["indexed_block_hash"],
+            "chain_id": self._chain_id,
+            "genesis_sha256": self._genesis_sha256,
+            "schema_version": sql.SCHEMA_VERSION,
+        }
 
     async def get_monitoring_status(
         self, *, current_block_height: int, current_block_nanos: int | None = None
@@ -728,6 +761,7 @@ class BDS:
         native: bool = False,
     ) -> None:
         initialized = False
+        publication_delay = self.PUBLICATION_RETRY_SECONDS
         while True:
             try:
                 if not initialized:
@@ -745,9 +779,17 @@ class BDS:
                     indexable_height = min(local_height, await self._block_source.latest_height())
                 await self._catch_up_once(indexable_height)
                 self._indexing_error = None
-                await self._wait_for_catchup(
-                    block_committed, publication_pending=indexable_height < local_height
-                )
+                # Application commit often precedes Rust publication by milliseconds.
+                # Waiting an entire idle poll here can keep the index a block behind.
+                poll = self.config.catchup_poll_seconds
+                if indexable_height < local_height:
+                    delay = min(publication_delay, poll)
+                    publication_delay = min(delay * 2, poll)
+                else:
+                    delay = poll if self.config.catchup_enabled else None
+                    publication_delay = self.PUBLICATION_RETRY_SECONDS
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(block_committed.wait(), timeout=delay)
             except Exception as exc:
                 self._indexing_error = (
                     str(exc)
@@ -763,18 +805,6 @@ class BDS:
                 if not initialized:
                     await self.db.close_pool()
                 await asyncio.sleep(self.CATCHUP_RETRY_DELAY_SECONDS)
-
-    async def _wait_for_catchup(
-        self, block_committed: asyncio.Event, *, publication_pending: bool
-    ) -> None:
-        # A Rust publication has no corresponding application commit notification.
-        poll = (
-            self.config.catchup_poll_seconds
-            if publication_pending or self.config.catchup_enabled
-            else None
-        )
-        with suppress(TimeoutError):
-            await asyncio.wait_for(block_committed.wait(), timeout=poll)
 
     async def _catch_up_once(self, committed_height: int) -> None:
         for height in range(self._next_expected_height(), committed_height + 1):

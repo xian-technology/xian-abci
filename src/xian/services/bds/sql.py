@@ -654,6 +654,20 @@ def select_index_status():
     """
 
 
+def verify_graphql_reader():
+    # The proxy holds a fresh, randomly named connection throughout the probe.
+    # A stale replica with the same genesis and height cannot satisfy this check.
+    return """
+    SELECT EXISTS (
+        SELECT 1 FROM pg_stat_activity
+        WHERE datname = current_database() AND application_name = $1
+    )
+    AND (SELECT value FROM bds_meta WHERE key = 'genesis_sha256') = $2
+    AND (SELECT value FROM bds_meta WHERE key = 'schema_version') = $3
+    AND (SELECT value FROM bds_meta WHERE key = 'execution_policy')::jsonb = $4::jsonb;
+    """
+
+
 def select_indexed_tip():
     return """
     SELECT height AS indexed_height,

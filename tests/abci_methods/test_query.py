@@ -1272,6 +1272,30 @@ def fallback(value: list[int]):
         self.assertEqual(result[0]["hash"], "PATCH-1")
         self.assertEqual(result[0]["block_height"], 12)
 
+    async def test_graphql_readiness_uses_committed_height_and_validates_probe(self):
+        self.app.bds_enabled = True
+        self.app.bds = _FakeBDS()
+        self.app.bds.graphql_readiness = AsyncMock(return_value={"ready": False})
+        self.app.current_block_meta = {"height": 13, "nanos": 0}
+        driver = self.app.client.raw_driver
+        stage_latest_block(driver, block_hash=b"1" * 32, height=12, nanos=1)
+        driver.commit()
+        for suffix in ("", "/bad", "/" + "f" * 33, "/" + "G" * 32, "/" + "d" * 32 + "/extra"):
+            response = await self.process_request(
+                Request(query=RequestQuery(path="/bds_readiness" + suffix))
+            )
+            self.assertEqual(response.query.code, self.constants.ErrorCode)
+        self.app.bds.graphql_readiness.assert_not_awaited()
+        probe = "d" * 32
+        response = await self.process_request(
+            Request(query=RequestQuery(path="/bds_readiness/" + probe))
+        )
+        self.assertEqual(response.query.code, self.constants.OkCode)
+        self.assertEqual(json.loads(response.query.value), {"ready": False})
+        self.app.bds.graphql_readiness.assert_awaited_once_with(
+            probe=probe, current_block_height=12
+        )
+
     async def test_bds_status_and_spool_queries_use_bds(self):
         self.app.bds_enabled = True
         self.app.bds = _FakeBDS()
