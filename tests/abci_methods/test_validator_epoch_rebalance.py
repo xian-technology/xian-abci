@@ -40,12 +40,14 @@ class ValidatorEpochRebalanceTests(unittest.IsolatedAsyncioTestCase):
             "chi_cost": {"initial_rate": 20},
             "rewards": None,
             "dao": None,
+            "validator_penalties": None,
         }
         for contract_file in [
             "currency.s.py",
             "dao.s.py",
             "rewards.s.py",
             "chi_cost.s.py",
+            "validator_penalties.s.py",
         ]:
             path = contracts_dir / contract_file
             code = path.read_text(encoding="utf-8")

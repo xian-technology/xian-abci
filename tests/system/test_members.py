@@ -70,6 +70,7 @@ class TestMembersContract(unittest.TestCase):
                 constructor_args={
                     "genesis_nodes": [NODE1, NODE2, NODE3],
                     "genesis_registration_fee": 1000,
+                    "power_mode": "requested",
                     # Selection mechanics in a three-validator set: every
                     # newcomer would exceed the newcomer power cap (tested
                     # in xian-configs), so it is lifted here.

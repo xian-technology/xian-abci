@@ -147,6 +147,7 @@ class MyTestCase(unittest.TestCase):
             name="validators",
             constructor_args={
                 "genesis_registration_fee": 100000,
+                "max_validators": 6,
                 "genesis_nodes": [
                     node_1,
                     node_2,

@@ -14,7 +14,7 @@ runs:
       uses: actions/checkout@v7
       with:
         repository: xian-technology/xian-configs
-        ref: c210d08a4a59554daf4072fdcd03232ab70d6fa8
+        ref: d2000fd6ca75adcf4cb455e8335830938b4e3b2a
         path: xian-configs
 
     - name: Check out xian-contracts
