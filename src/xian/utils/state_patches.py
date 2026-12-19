@@ -21,7 +21,14 @@ from xian.account_registry import (
 )
 from xian.evidence_policy import EVIDENCE_POLICY_KEY, UNBONDING_PERIOD_KEY, validated_unbonding_days
 from xian.execution_policy import EXECUTION_POLICY_KEY, VM_EXECUTION_MODE
-from xian.fee_policy import CHI_RATE_KEY, FEE_POLICY_KEY, TxFeePolicy, validated_chi_rate
+from xian.fee_policy import (
+    CHI_MINIMUMS_KEY,
+    CHI_RATE_KEY,
+    FEE_POLICY_KEY,
+    ChiMinimums,
+    TxFeePolicy,
+    validated_chi_rate,
+)
 from xian.runtime_features import require_runtime_feature_support, runtime_feature_change
 from xian.utils.encoding import hash_bytes
 
@@ -125,6 +132,8 @@ def _validate_patch_value(bundle_file: Path, key: str, value: Any) -> None:
             validated_unbonding_days(value)
         elif key == FEE_POLICY_KEY:
             TxFeePolicy.from_state(value)
+        elif key == CHI_MINIMUMS_KEY:
+            ChiMinimums.from_state(value)
         elif key == CHI_RATE_KEY:
             validated_chi_rate(value)
         elif key.startswith(RUNTIME_FEATURE_STATE_PREFIX):
@@ -133,7 +142,19 @@ def _validate_patch_value(bundle_file: Path, key: str, value: Any) -> None:
         raise ValueError(f"{bundle_file}: {exc}") from exc
 
 
+def _validate_fee_changes(changes, read_value):
+    """Check the combined policy, including any cap changed in this same bundle."""
+    if changes.keys().isdisjoint((FEE_POLICY_KEY, CHI_MINIMUMS_KEY)):
+        return
+
+    def effective(key):
+        return changes[key] if key in changes else read_value(key)
+
+    TxFeePolicy.from_chain_state(effective(FEE_POLICY_KEY), effective(CHI_MINIMUMS_KEY))
+
+
 def _validate_authority_changes(read_var, changes, read_value=None):
+    _validate_fee_changes(changes, read_value)
     zk_key = f"{RUNTIME_FEATURE_STATE_PREFIX}zk"
     treasury_changes = any(key.startswith("currency.__") for key in changes)
     if (treasury_changes or FEE_POLICY_KEY in changes) and read_var(

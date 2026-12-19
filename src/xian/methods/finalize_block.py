@@ -226,7 +226,7 @@ def _decode_block_transactions(self, req, *, height: int, block_hash: str):
                 continue
 
             try:
-                self.tx_fee_policy.validate_tx(tx)
+                self.tx_fee_policy.validate_tx(tx, wire_bytes=len(tx_bytes))
                 next_block_chi_supplied = block_chi_supplied + self.tx_fee_policy.tx_chi_supplied(
                     tx
                 )

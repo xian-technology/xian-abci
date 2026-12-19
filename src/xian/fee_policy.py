@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache
 
 from xian_vm_core import runtime_info, validated_chi_rate
@@ -26,9 +26,10 @@ MAX_BLOCK_CHI_LIMIT = 10_000_000
 
 SUPPORTED_TX_FEE_MODES = frozenset({PAID_METERED, FREE_METERED})
 
-# Consensus state key holding the chain's fee policy. Genesis writes it; every
-# validator reads it from state, so nodes cannot disagree through local config.
+# Consensus records. Keep the three-field cap record stable for clients that
+# validate its schema. Both records are rooted, and governed together.
 FEE_POLICY_KEY = "__fee_policy"
+CHI_MINIMUMS_KEY = "__chi_minimums"
 FEE_POLICY_FIELDS = ("tx_fee_mode", "max_tx_chi", "max_block_chi")
 
 
@@ -92,6 +93,32 @@ def fee_policy_state(settings: Mapping[str, object] | None = None) -> dict[str, 
 
 
 @dataclass(frozen=True, slots=True)
+class ChiMinimums:
+    """Minimum metered chi, including the complete signed wire envelope."""
+
+    min_tx_chi: int = 250
+    bytes_per_chi: int = 16
+
+    def __post_init__(self):
+        _positive_int(self.min_tx_chi, name="min_tx_chi")
+        _positive_int(self.bytes_per_chi, name="bytes_per_chi")
+        if self.min_tx_chi > vm_max_tx_chi() or self.bytes_per_chi > 8 * 1024 * 1024:
+            raise ValueError("chi minimums exceed the VM or block byte ceiling")
+
+    @classmethod
+    def from_state(cls, value: object) -> "ChiMinimums":
+        if not isinstance(value, Mapping) or set(value) != {"min_tx_chi", "bytes_per_chi"}:
+            raise ValueError("invalid chain chi minimums (__chi_minimums)")
+        return cls(**value)
+
+    def to_state(self) -> dict[str, int]:
+        return {"min_tx_chi": self.min_tx_chi, "bytes_per_chi": self.bytes_per_chi}
+
+    def required(self, wire_bytes: int) -> int:
+        return max(self.min_tx_chi, (wire_bytes + self.bytes_per_chi - 1) // self.bytes_per_chi)
+
+
+@dataclass(frozen=True, slots=True)
 class TxFeePolicy:
     mode: str
     meter_execution: bool
@@ -101,10 +128,21 @@ class TxFeePolicy:
     # Set exactly for metered (chain) policies; system work is unmetered.
     max_tx_chi: int | None = None
     max_block_chi: int | None = None
+    # Cap-only policies are used to parse __fee_policy and for standalone VM calls.
+    minimums: ChiMinimums | None = None
 
     def __post_init__(self) -> None:
         if self.meter_execution:
             _validate_chi_caps(self.max_tx_chi, self.max_block_chi)
+            if self.minimums and self.minimums.min_tx_chi > self.max_tx_chi:
+                raise ValueError("min_tx_chi exceeds max_tx_chi")
+
+    @classmethod
+    def from_chain_state(cls, fees: object, minimums: object) -> "TxFeePolicy":
+        return replace(cls.from_state(fees), minimums=ChiMinimums.from_state(minimums))
+
+    def minimum_chi(self, wire_bytes: int) -> int:
+        return self.minimums.required(wire_bytes) if self.meter_execution and self.minimums else 0
 
     @classmethod
     def from_settings(cls, settings: Mapping[str, object] | None) -> "TxFeePolicy":
@@ -189,7 +227,7 @@ class TxFeePolicy:
             raise TransactionException("Transaction chi_supplied is invalid")
         return chi_supplied
 
-    def validate_tx(self, tx: dict) -> None:
+    def validate_tx(self, tx: dict, *, wire_bytes: int = 0) -> None:
         chi_supplied = self.tx_chi_supplied(tx)
         # Metered user transactions must supply an explicit positive budget;
         # internal system transactions use a separate unmetered policy.
@@ -197,6 +235,11 @@ class TxFeePolicy:
             return
         if chi_supplied <= 0:
             raise TransactionException("Transaction chi_supplied must be greater than zero")
+        minimum = self.minimum_chi(wire_bytes)
+        if chi_supplied < minimum:
+            raise TransactionException(
+                f"Transaction chi_supplied {chi_supplied} is below the minimum of {minimum} chi"
+            )
         if chi_supplied > self.max_tx_chi:
             raise TransactionException(
                 f"Transaction chi_supplied {chi_supplied} exceeds the chain's "
@@ -214,17 +257,23 @@ class TxFeePolicy:
             )
 
 
-def resolve_chain_fee_policy(*, committed_value: object, genesis: Mapping | None) -> TxFeePolicy:
-    """Fee policy from committed state, or from genesis before InitChain ran."""
+def resolve_chain_fee_policy(
+    *, committed_value: object, genesis: Mapping | None, committed_minimums: object = None
+) -> TxFeePolicy:
+    """Read both governed records from the same source, including before InitChain."""
     if committed_value is not None:
-        return TxFeePolicy.from_state(committed_value)
+        return TxFeePolicy.from_chain_state(committed_value, committed_minimums)
     abci_genesis = (genesis or {}).get("abci_genesis", genesis) or {}
     entries = abci_genesis.get("genesis", []) if isinstance(abci_genesis, Mapping) else []
-    values = [
-        entry.get("value")
-        for entry in entries
-        if isinstance(entry, Mapping) and entry.get("key") == FEE_POLICY_KEY
-    ]
-    if len(values) != 1:
-        raise ValueError("genesis must contain exactly one fee policy (__fee_policy)")
-    return TxFeePolicy.from_state(values[0])
+
+    def unique(key):
+        values = [
+            entry.get("value")
+            for entry in entries
+            if isinstance(entry, Mapping) and entry.get("key") == key
+        ]
+        if len(values) != 1:
+            raise ValueError(f"genesis must contain exactly one fee policy entry ({key})")
+        return values[0]
+
+    return TxFeePolicy.from_chain_state(unique(FEE_POLICY_KEY), unique(CHI_MINIMUMS_KEY))

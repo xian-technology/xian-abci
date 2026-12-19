@@ -17,7 +17,7 @@ from tendermint.abci.types_pb2 import (
     RequestQuery,
     Response,
 )
-from xian.fee_policy import FEE_POLICY_KEY, TxFeePolicy
+from xian.fee_policy import CHI_MINIMUMS_KEY, FEE_POLICY_KEY, ChiMinimums, TxFeePolicy
 from xian.utils.state_patches import resolve_state_patch_dir
 from xian.xian_abci import Xian
 
@@ -91,7 +91,6 @@ class GovernedStatePatchTests(unittest.IsolatedAsyncioTestCase):
         self.app.client.submit(TARGET_CONTRACT, name="con_patch_target")
 
         self.governance = self.app.client.get_contract_proxy("governance")
-
 
     def create_finalize_block_request(self, height: int) -> Request:
         timestamp = Timestamp()
@@ -214,16 +213,27 @@ class GovernedStatePatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(patched.get_value(), "hello")
 
     def node_fee_state(self, app) -> tuple:
-        return (app.tx_fee_policy, app.enable_tx_fee, app.simulator.charge_fees, app.simulator.max_chi)
+        return (
+            app.tx_fee_policy,
+            app.enable_tx_fee,
+            app.simulator.charge_fees,
+            app.simulator.max_chi,
+        )
 
     async def test_patched_fee_policy_applies_from_the_next_block_on_every_node(self):
-        patched = TxFeePolicy.free_metered(max_tx_chi=100_000, max_block_chi=300_000)
+        patched = TxFeePolicy.from_chain_state(
+            TxFeePolicy.free_metered(max_tx_chi=100_000, max_block_chi=300_000).to_state(),
+            ChiMinimums(400, 8).to_state(),
+        )
         self.write_bundle(
             {
                 "version": 1,
                 "patch_id": "patch-fee-policy",
                 "activation_height": 12,
-                "changes": [{"key": FEE_POLICY_KEY, "value": patched.to_state()}],
+                "changes": [
+                    {"key": FEE_POLICY_KEY, "value": patched.to_state()},
+                    {"key": CHI_MINIMUMS_KEY, "value": patched.minimums.to_state()},
+                ],
             }
         )
         await self.approve_patch(patch_id="patch-fee-policy", activation_height=12)
@@ -234,7 +244,9 @@ class GovernedStatePatchTests(unittest.IsolatedAsyncioTestCase):
         # The activation block's transactions were admitted and run under the
         # old policy; its Commit hands the new one to every later stage.
         await self.finalize_block(12)
-        self.assertEqual(self.app.client.raw_driver.value_from_disk(FEE_POLICY_KEY), patched.to_state())
+        self.assertEqual(
+            self.app.client.raw_driver.value_from_disk(FEE_POLICY_KEY), patched.to_state()
+        )
         running = self.node_fee_state(self.app)
         self.assertEqual(running, (patched, False, False, 100_000))
 

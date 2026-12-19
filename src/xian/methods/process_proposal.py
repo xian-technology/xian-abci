@@ -25,7 +25,7 @@ async def process_proposal(self, req) -> ResponseProcessProposal:
                 admission_cache=self.transaction_admission_cache,
                 account_registry=account_registry,
             )
-            self.tx_fee_policy.validate_tx(tx)
+            self.tx_fee_policy.validate_tx(tx, wire_bytes=len(raw_tx))
             next_block_chi_supplied = block_chi_supplied + self.tx_fee_policy.tx_chi_supplied(tx)
             self.tx_fee_policy.validate_block_total(next_block_chi_supplied)
             nonce_tracker.validate_and_advance(tx)

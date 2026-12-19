@@ -19,7 +19,7 @@ from xian_runtime_types.encoding import encode
 from xian_runtime_types.time import Datetime, Timedelta
 
 from xian.execution_policy import EXECUTION_POLICY_KEY
-from xian.fee_policy import FEE_POLICY_KEY
+from xian.fee_policy import CHI_MINIMUMS_KEY, FEE_POLICY_KEY
 from xian.state_root import StateRootCache, stored_bytes
 
 NONCE_PREFIX = f"__n{contracting_constants.INDEX_SEPARATOR}"
@@ -161,6 +161,7 @@ def test_only_consensus_keys_are_hashed(tmp_path):
     values = {
         f"{NONCE_PREFIX}alice:": 7,
         EXECUTION_POLICY_KEY: {"revision": 13},
+        CHI_MINIMUMS_KEY: {"min_tx_chi": 250, "bytes_per_chi": 16},
         FEE_POLICY_KEY: {"max_tx_chi": 200000},
         f"{RUNTIME_FEATURE_STATE_PREFIX}zk": True,
         "__local.cache": 1,
@@ -170,7 +171,7 @@ def test_only_consensus_keys_are_hashed(tmp_path):
         "con_t.a": 1,
     }
     cache = assert_reference_root(committed(tmp_path, values))
-    assert cache.leaf_count == 6
+    assert cache.leaf_count == 7
 
 
 def test_long_and_unicode_keys_order_like_python(tmp_path):

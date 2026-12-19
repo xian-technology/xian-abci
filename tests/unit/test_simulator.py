@@ -709,13 +709,20 @@ def test_a_supply_that_never_pays_for_itself_reports_the_chi_its_last_run_used()
 
 
 def test_the_estimated_envelope_carries_the_nonce_and_chi_supplied():
-    size = _estimated_transaction_size(PAYLOAD, chain_id="x", nonce=0, chi_supplied=1)
-    assert _estimated_transaction_size(PAYLOAD, chain_id="x", nonce=12, chi_supplied=1) == size + 1
-    assert _estimated_transaction_size(PAYLOAD, chain_id="x", nonce=0, chi_supplied=999) == size + 2
+    size, wire = _estimated_transaction_size(PAYLOAD, chain_id="x", nonce=0, chi_supplied=1)
+    assert _estimated_transaction_size(PAYLOAD, chain_id="x", nonce=12, chi_supplied=1) == (
+        size + 1,
+        wire + 2,
+    )
+    assert _estimated_transaction_size(PAYLOAD, chain_id="x", nonce=0, chi_supplied=999) == (
+        size + 2,
+        wire + 4,
+    )
     # A request's nonce is not counted twice.
     with_nonce = {**PAYLOAD, "nonce": 12}
-    assert (
-        _estimated_transaction_size(with_nonce, chain_id="x", nonce=12, chi_supplied=1) == size + 1
+    assert _estimated_transaction_size(with_nonce, chain_id="x", nonce=12, chi_supplied=1) == (
+        size + 1,
+        wire + 2,
     )
 
 
@@ -733,3 +740,24 @@ def test_without_a_nonce_the_sender_s_next_committed_nonce_sizes_the_envelope():
     assert simulator.envelope_nonce(PAYLOAD) == 42
     assert simulator.envelope_nonce({**PAYLOAD, "sender": "bob"}) == 0
     assert simulator.envelope_nonce({**PAYLOAD, "nonce": 3}) == 3
+
+
+def test_simulation_applies_committed_minimums_to_signed_wire(chain):
+    from xian.fee_policy import CHI_MINIMUMS_KEY, ChiMinimums
+    from xian.utils.tx import transaction_bytes
+
+    driver = chain.raw_driver
+    driver.set_contract_from_source("con_probe", SUBMIT_PROBE)
+    payload = dict(PAYLOAD, contract="con_probe", function="ping")
+    for minimums in (ChiMinimums(), ChiMinimums(1, 1)):
+        driver.set(CHI_MINIMUMS_KEY, minimums.to_state())
+        driver.commit()
+        estimate = _simulate(chain, payload)
+        assert estimate["status"] == 0
+        signed = {
+            "payload": dict(
+                payload, chain_id="test-chain", nonce=0, chi_supplied=estimate["chi_used"]
+            ),
+            "metadata": {"signature": "0" * 128},
+        }
+        assert estimate["chi_used"] == minimums.required(len(transaction_bytes(signed)))

@@ -457,6 +457,28 @@ class TestProposalValidation(unittest.IsolatedAsyncioTestCase):
             ResponseProcessProposal.ProposalStatus.REJECT,
         )
 
+    async def test_signed_wire_minimum_at_every_proposal_stage(self):
+        from xian.fee_policy import ChiMinimums
+
+        for minimums in (ChiMinimums(), ChiMinimums(1, 2)):
+            self.app.tx_fee_policy = TxFeePolicy.from_chain_state(
+                self.app.tx_fee_policy.to_state(), minimums.to_state()
+            )
+            low = make_signed_tx_bytes(nonce=0, chi_supplied=249)
+            valid = make_signed_tx_bytes(nonce=0, chi_supplied=minimums.required(len(low)))
+            self.assertNotEqual((await self.app.check_tx(low)).code, 0)
+            prepared = await self.app.prepare_proposal(
+                RequestPrepareProposal(max_tx_bytes=10000, txs=[low, valid])
+            )
+            self.assertEqual(list(prepared.txs), [valid])
+            result = await self.app.process_proposal(RequestProcessProposal(txs=[low]))
+            self.assertEqual(result.status, ResponseProcessProposal.REJECT)
+
+        with patch.object(self.app.tx_processor, "process_block") as process:
+            result = await self.app.finalize_block(RequestFinalizeBlock(txs=[low], height=1))
+        process.assert_not_called()
+        self.assertIn("minimum", json.loads(result.tx_results[0].data)["error"])
+
     async def test_genesis_paid_policy_caps_bound_every_proposal_stage(self):
         # The fixture genesis carries the default paid policy (200k/500k).
         self.assertEqual(self.app.tx_fee_policy.mode, "paid_metered")

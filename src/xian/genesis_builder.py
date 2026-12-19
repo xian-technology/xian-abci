@@ -48,7 +48,15 @@ from xian.execution_policy import (
     current_execution_policy,
     validate_execution_policy,
 )
-from xian.fee_policy import CHI_RATE_KEY, FEE_POLICY_KEY, fee_policy_state, validated_chi_rate
+from xian.fee_policy import (
+    CHI_MINIMUMS_KEY,
+    CHI_RATE_KEY,
+    FEE_POLICY_KEY,
+    ChiMinimums,
+    TxFeePolicy,
+    fee_policy_state,
+    validated_chi_rate,
+)
 from xian.runtime_features import (
     RuntimeFeatureResolution,
     genesis_runtime_feature_entries,
@@ -305,7 +313,10 @@ def deploy_bundle_contracts(
 
     for entry in genesis_runtime_feature_entries(resolved_runtime_features):
         driver.set(entry["key"], entry["value"])
+    minimums = ChiMinimums().to_state()
+    TxFeePolicy.from_chain_state(resolved_fee_policy, minimums)
     driver.set(FEE_POLICY_KEY, resolved_fee_policy)
+    driver.set(CHI_MINIMUMS_KEY, minimums)
     _require_chi_rate(driver)
 
 

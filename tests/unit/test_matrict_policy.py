@@ -117,4 +117,4 @@ def test_strict_simulation_charges_exact_physical_compact_bytes():
     wire = COMPACT_TAG + bytes(AUTH_BYTES) + canonical_json_text(signed_payload).encode()
     assert _estimated_transaction_size(
         payload, chain_id="local", nonce=12, chi_supplied=80000, envelope=_SpendEnvelope.COMPACT
-    ) == len(wire)
+    ) == (len(wire), len(wire))

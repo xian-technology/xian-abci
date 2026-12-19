@@ -119,6 +119,11 @@ reads them, so bundles may not write them freely:
   compare before the vote and is never applied. The new policy governs admission, proposals, execution and
   simulation from the block after the activation block, on running and
   restarted nodes alike.
+- `__chi_minimums` holds both positive integers, initially
+  `{"min_tx_chi":250,"bytes_per_chi":16}`. The higher of the flat minimum and
+  the rounded-up signed wire size divided by `bytes_per_chi` bounds metered
+  transactions from below. Keep `min_tx_chi` within `max_tx_chi` and
+  `bytes_per_chi` within 8,388,608. Bundle related changes together.
 - `chi_cost.S:value`, the chain's chi rate, may change, but only to a rate
   the node prices fees with: an integer `0 < rate <= 10**61 - 1` (the largest
   `ContractingDecimal` the fee arithmetic represents). Other values and

@@ -18,7 +18,7 @@ from xian_runtime_types.encoding import encode
 
 from xian.evidence_policy import EVIDENCE_POLICY_KEY
 from xian.execution_policy import EXECUTION_POLICY_KEY
-from xian.fee_policy import FEE_POLICY_KEY
+from xian.fee_policy import CHI_MINIMUMS_KEY, FEE_POLICY_KEY
 
 VERSION = "xian-state-root-v3"
 EMPTY = hashlib.sha256(f"{VERSION}:empty".encode()).digest()
@@ -34,7 +34,7 @@ def is_hashed(key: str) -> bool:
         or key == EXECUTION_POLICY_KEY
         or not key.startswith("__")
         or key.startswith(f"__n{contracting_constants.INDEX_SEPARATOR}")
-        or key == FEE_POLICY_KEY
+        or key in (FEE_POLICY_KEY, CHI_MINIMUMS_KEY)
         or key.startswith(RUNTIME_FEATURE_STATE_PREFIX)
     )
 

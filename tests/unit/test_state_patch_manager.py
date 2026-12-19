@@ -388,8 +388,17 @@ class StatePatchManagerTests(unittest.TestCase):
                 self.assertFalse(self.manager.loaded)
                 bundle.unlink()
 
+    def test_minimums_must_be_complete_positive_integers_at_bundle_load(self):
+        for value in (None, {}, {"bytes_per_chi": 16}, {"bytes_per_chi": 0, "min_tx_chi": 250}):
+            with self.subTest(value=value):
+                bundle = self.runtime_feature_bundle("__chi_minimums", value)
+                with self.assertRaisesRegex(ValueError, "runtime-feature.json"):
+                    self.manager.load_patches(self.test_dir)
+                bundle.unlink()
+
     def test_bundle_may_change_the_fee_policy_to_a_valid_one(self):
         value = {"tx_fee_mode": "free_metered", "max_tx_chi": 100_000, "max_block_chi": 300_000}
+        self.driver.set("__chi_minimums", {"min_tx_chi": 250, "bytes_per_chi": 16})
         self.fee_policy_bundle(value)
         self.manager.load_patches(self.test_dir)
         bundle = self.manager.local_bundles["fee-policy-patch"]

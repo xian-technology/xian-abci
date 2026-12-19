@@ -160,3 +160,20 @@ def test_filling_a_block_by_supplied_chi_costs_half_of_the_block(tmp_path):
         assert charged >= (DEFAULT_MAX_BLOCK_CHI - 3 * 100) // 2
     finally:
         driver.close()
+
+
+@pytest.mark.parametrize("function, status", [("touch", 0), ("fail", 1)])
+def test_floor_is_rewarded_before_unused_budget_charge(processor, function, status):
+    from dataclasses import replace
+
+    from xian.fee_policy import ChiMinimums
+
+    policy = replace(TxFeePolicy.paid_metered(), minimums=ChiMinimums())
+    before = supply(processor.client.raw_driver)
+    result = process(
+        processor, tx(contract="con_waste", function=function, budget=252), policy=policy
+    )["tx_result"]
+    assert result["status"] == status
+    assert result["chi_used"] == 251
+    assert result["rewards"]["validator_reward"] == {"validator": ContractingDecimal("2.5")}
+    assert before - supply(processor.client.raw_driver) == ContractingDecimal("0.01")

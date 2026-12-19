@@ -189,12 +189,18 @@ class TxFeePolicyTests(unittest.TestCase):
                 "genesis": [
                     {"key": "con_x.value", "value": 1},
                     {"key": FEE_POLICY_KEY, "value": free},
+                    {"key": "__chi_minimums", "value": {"min_tx_chi": 250, "bytes_per_chi": 16}},
                 ]
             }
         }
         paid = fee_policy_state({"tx_fee_mode": "paid_metered"})
         self.assertEqual(
-            resolve_chain_fee_policy(committed_value=paid, genesis=genesis).mode, "paid_metered"
+            resolve_chain_fee_policy(
+                committed_value=paid,
+                committed_minimums={"min_tx_chi": 500, "bytes_per_chi": 8},
+                genesis=genesis,
+            ).mode,
+            "paid_metered",
         )
         self.assertEqual(
             resolve_chain_fee_policy(committed_value=None, genesis=genesis).mode, "free_metered"
@@ -211,3 +217,45 @@ class TxFeePolicyTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_governed_minimum_uses_signed_wire_size_and_rejects_underfunding():
+    import pytest
+
+    from xian.fee_policy import CHI_MINIMUMS_KEY, ChiMinimums
+    from xian.utils.state_patches import _validate_authority_changes
+
+    assert is_consensus_state_key(CHI_MINIMUMS_KEY)
+    with pytest.raises(ValueError, match="__chi_minimums"):
+        resolve_chain_fee_policy(committed_value=fee_policy_state(), genesis=None)
+    for floor, size in ((0, 1), (1, -1), (1, True), (vm_max_tx_chi() + 1, 16), (250, 8388609)):
+        with pytest.raises(ValueError):
+            ChiMinimums(floor, size)
+    assert ChiMinimums(vm_max_tx_chi(), 8388608).required(1) == vm_max_tx_chi()
+    minimums = ChiMinimums()
+    assert [minimums.required(n) for n in (1, 4000, 4001, 4016, 4017)] == [250, 250, 251, 251, 252]
+    fees = fee_policy_state()
+    for invalid in [
+        None,
+        {},
+        {"min_tx_chi": True, "bytes_per_chi": 1},
+        {"min_tx_chi": 1, "bytes_per_chi": 0},
+        minimums.to_state() | {"extra": 1},
+    ]:
+        with pytest.raises(ValueError):
+            ChiMinimums.from_state(invalid)
+    policy = TxFeePolicy.from_chain_state(fees, minimums.to_state())
+    policy.validate_tx(_tx(250), wire_bytes=4000)
+    with pytest.raises(TransactionException, match="minimum of 251"):
+        policy.validate_tx(_tx(250), wire_bytes=4001)
+    stored = {CHI_MINIMUMS_KEY: minimums.to_state(), FEE_POLICY_KEY: fees}
+
+    def validate(changes):
+        _validate_authority_changes(lambda *_: None, changes, stored.get)
+
+    reduced = {FEE_POLICY_KEY: fees | {"max_tx_chi": 100}}
+    with pytest.raises(ValueError, match="min_tx_chi"):
+        validate(reduced)
+    with pytest.raises(ValueError, match="min_tx_chi"):
+        validate({CHI_MINIMUMS_KEY: ChiMinimums(200001, 8).to_state()})
+    validate(reduced | {CHI_MINIMUMS_KEY: ChiMinimums(100, 8).to_state()})

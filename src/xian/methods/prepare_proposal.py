@@ -36,7 +36,7 @@ def _admit(
             proposal_chi_remaining=chi_remaining,
         )
         if tx is not None:
-            self.tx_fee_policy.validate_tx(tx)
+            self.tx_fee_policy.validate_tx(tx, wire_bytes=len(raw_tx))
     except Exception:
         return "skipped_invalid", block_chi_supplied
     if tx is None:

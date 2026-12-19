@@ -93,11 +93,12 @@ def validate_transaction_after_static(
     tx,
     *,
     fee_policy=None,
+    wire_bytes=0,
 ):
     payload = tx["payload"]
     validate_nonce(payload["nonce"], nonce_storage.get_nonce(payload["sender"]))
     if fee_policy is not None:
-        fee_policy.validate_tx(tx)
+        fee_policy.validate_tx(tx, wire_bytes=wire_bytes)
         if not fee_policy.require_chi_balance:
             return
 

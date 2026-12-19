@@ -6,7 +6,7 @@ from xian_vm_core import BlockExecutor, native_error_result
 from xian.account_registry import POLICY_KEY, RegistryPolicy, is_registry_transaction
 from xian.app_logging import build_log_fields
 from xian.execution_policy import EXECUTION_POLICY_KEY
-from xian.fee_policy import TxFeePolicy
+from xian.fee_policy import CHI_MINIMUMS_KEY, TxFeePolicy
 from xian.perf import NoopPerfTracker
 from xian.utils.encoding import normalize_contract_result
 from xian.utils.tx import transaction_bytes, tx_hash_from_tx
@@ -95,7 +95,7 @@ class TxProcessor:
             meter_execution=fee_policy.meter_execution,
             charge_fees=fee_policy.charge_fees,
             distribute_fee_rewards=fee_policy.distribute_fee_rewards,
-            protected_keys=[EXECUTION_POLICY_KEY],
+            protected_keys=[EXECUTION_POLICY_KEY, CHI_MINIMUMS_KEY],
             zk_enabled_without_state=runtime_feature_without_state(
                 self.client.raw_driver, RUNTIME_FEATURE_ZK
             ),
@@ -103,13 +103,14 @@ class TxProcessor:
         )
         transition_chi = None
         for tx, raw in zip(txs, raw_txs, strict=True):
+            minimum = fee_policy.minimum_chi(len(raw))
             if is_registry_transaction(tx):
                 if transition_chi is None:
                     policy = self.client.raw_driver.value_from_disk(POLICY_KEY)
                     transition_chi = RegistryPolicy.parse(policy).transition_chi
-                executor.add_account_transition(raw, transition_chi)
+                executor.add_account_transition(raw, transition_chi, minimum_chi=minimum)
             else:
-                executor.add(raw)
+                executor.add(raw, minimum_chi=minimum)
         return executor
 
     def _native_response(

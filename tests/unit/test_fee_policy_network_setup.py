@@ -7,7 +7,7 @@ from xian_accounts import Ed25519Account
 from xian_runtime_types.decimal import ContractingDecimal
 
 from xian.constants import Constants
-from xian.fee_policy import FEE_POLICY_KEY, TxFeePolicy
+from xian.fee_policy import CHI_MINIMUMS_KEY, FEE_POLICY_KEY, ChiMinimums, TxFeePolicy
 from xian.genesis_builder import build_single_validator_genesis
 from xian.node_setup import (
     NodeConfigOptions,
@@ -100,6 +100,9 @@ class FeePolicyFreshNetworkSetupTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     genesis_entries[FEE_POLICY_KEY]["tx_fee_mode"],
                     case["mode"],
+                )
+                self.assertEqual(
+                    genesis_entries[CHI_MINIMUMS_KEY], {"min_tx_chi": 250, "bytes_per_chi": 16}
                 )
                 configs = render_node_configs(
                     options=NodeConfigOptions(moniker=f"validator-{index}")
@@ -224,7 +227,10 @@ class FeePolicyFreshNetworkSetupTests(unittest.IsolatedAsyncioTestCase):
                 driver = app.client.raw_driver
                 await store_genesis_block(app.client, app.genesis["abci_genesis"])
                 # A governed state change takes effect once it is committed.
-                free = TxFeePolicy.free_metered(max_tx_chi=7, max_block_chi=70)
+                free = TxFeePolicy.from_chain_state(
+                    TxFeePolicy.free_metered(max_tx_chi=700, max_block_chi=7000).to_state(),
+                    ChiMinimums().to_state(),
+                )
                 driver.set(FEE_POLICY_KEY, free.to_state())
                 self.assertEqual(app.refresh_tx_fee_policy().mode, "paid_metered")
                 driver.commit()
@@ -232,7 +238,7 @@ class FeePolicyFreshNetworkSetupTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(app.enable_tx_fee)
                 self.assertFalse(app.simulator.charge_fees)
                 # A lower committed tx cap lowers the simulation budget with it.
-                self.assertEqual(app.simulator.max_chi, 7)
+                self.assertEqual(app.simulator.max_chi, 700)
             finally:
                 await app.close()
 

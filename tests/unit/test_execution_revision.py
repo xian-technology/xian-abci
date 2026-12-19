@@ -20,12 +20,12 @@ def policy_state(value=None):
 def test_policy_requires_exact_current_identifiers():
     expected = {
         "account_authorization_revision": "xian-account-authorization-2",
-        "execution_revision": "xvm-execution-20",
+        "execution_revision": "xvm-execution-21",
         "gas_schedule": "xvm-gas-8",
         "bytecode_version": "xvm-2",
         "set_codec": "xian-set-1",
         "compiler_admission_revision": "xian-admission-9",
-        "tx_admission_revision": "xian-fastpath-admission-4",
+        "tx_admission_revision": "xian-fastpath-admission-5",
     }
     assert policy.current_execution_policy() == expected
     policy.validate_execution_policy(expected)
@@ -187,7 +187,7 @@ def test_fresh_bootstrap_accepts_existing_empty_database(tmp_path):
     assert policy.validate_persisted_execution_policy(tmp_path)
 
 
-@pytest.fixture(params=[f"xvm-execution-{version}" for version in range(2, 20)])
+@pytest.fixture(params=[f"xvm-execution-{version}" for version in range(2, 21)])
 def previous_policy(request):
     return policy.current_execution_policy() | {"execution_revision": request.param}
 
@@ -266,7 +266,7 @@ def test_startup_fences_compiler_and_transaction_admission_revisions():
     current_compiler = compiler("xian-admission-9")
     current_runtime = {
         "compiler_admission_revision": "xian-admission-9",
-        "tx_admission_revision": "xian-fastpath-admission-4",
+        "tx_admission_revision": "xian-fastpath-admission-5",
     }
     execution_engine.validate_admission_runtimes(current_runtime, compiler=current_compiler)
     for previous in (
@@ -300,5 +300,5 @@ def test_installed_native_runtimes_match_the_node_policy():
     from xian.execution_engine import build_vm_runtime
 
     runtime = build_vm_runtime()
-    assert runtime.runtime_info["execution_revision"] == "xvm-execution-20"
+    assert runtime.runtime_info["execution_revision"] == "xvm-execution-21"
     assert runtime.runtime_info["compiler_admission_revision"] == "xian-admission-9"

@@ -13,6 +13,7 @@ from xian_vm_core import verify_account_components
 
 from xian.evidence_policy import evidence_checkpoint_height
 from xian.exceptions import TransactionException
+from xian.fee_policy import CHI_MINIMUMS_KEY, FEE_POLICY_KEY
 from xian.utils.encoding import canonical_json_text
 
 POLICY_KEY = "_accounts.policy"
@@ -52,7 +53,8 @@ class RegistryPolicy:
 
 def _account_setting(key):
     return isinstance(key, str) and (
-        key.startswith("_accounts.") or key in {"__runtime_features.zk", "__fee_policy"}
+        key.startswith("_accounts.")
+        or key in {"__runtime_features.zk", FEE_POLICY_KEY, CHI_MINIMUMS_KEY}
     )
 
 
@@ -99,7 +101,7 @@ def validate_account_genesis(state, *, checkpoint=False):
 def _validated_records(entries, policy):
     records = set()
     for key, value in entries.items():
-        if key in {POLICY_KEY, "__runtime_features.zk", "__fee_policy"}:
+        if key in {POLICY_KEY, "__runtime_features.zk", FEE_POLICY_KEY, CHI_MINIMUMS_KEY}:
             continue
         address = key.removeprefix(RECORD_PREFIX)
         if (

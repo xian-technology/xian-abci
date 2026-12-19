@@ -80,6 +80,7 @@ from xian.execution_policy import (
     validate_persisted_execution_policy,
 )
 from xian.fee_policy import (
+    CHI_MINIMUMS_KEY,
     FEE_POLICY_KEY,
     TxFeePolicy,
     resolve_chain_fee_policy,
@@ -247,6 +248,7 @@ class Xian:
         try:
             self.tx_fee_policy = resolve_chain_fee_policy(
                 committed_value=self.client.raw_driver.value_from_disk(FEE_POLICY_KEY),
+                committed_minimums=self.client.raw_driver.value_from_disk(CHI_MINIMUMS_KEY),
                 genesis=self.genesis,
             )
         except ValueError as exc:
@@ -412,7 +414,9 @@ class Xian:
         """Adopt the fee policy in committed state, e.g. after a governed patch."""
         committed_value = self.client.raw_driver.value_from_disk(FEE_POLICY_KEY)
         if committed_value is not None:
-            self.tx_fee_policy = TxFeePolicy.from_state(committed_value)
+            self.tx_fee_policy = TxFeePolicy.from_chain_state(
+                committed_value, self.client.raw_driver.value_from_disk(CHI_MINIMUMS_KEY)
+            )
             self.enable_tx_fee = self.tx_fee_policy.charge_fees
             self.simulator.charge_fees = self.tx_fee_policy.charge_fees
             self.simulator.max_chi = self.simulation_chi_budget()

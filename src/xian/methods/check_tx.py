@@ -43,7 +43,7 @@ def report_check_tx_rejections(self, *, height: int) -> None:
     ).info("Rejected transactions during CheckTx")
 
 
-def _validate_live(self, tx):
+def _validate_live(self, tx, raw_tx):
     with (
         self.profiler.scope("check_tx_live_admission"),
         self.client.raw_driver.discarding_changes(),
@@ -53,6 +53,7 @@ def _validate_live(self, tx):
             self.nonce_storage,
             tx,
             fee_policy=self.tx_fee_policy,
+            wire_bytes=len(raw_tx),
         )
 
 
@@ -63,6 +64,7 @@ def _check_compact(self, raw_tx, cache, storage):
             raw_tx,
             *storage,
             max_chi=self.tx_fee_policy.max_tx_chi,
+            min_chi=self.tx_fee_policy.minimum_chi(len(raw_tx)),
             require_balance=self.tx_fee_policy.require_chi_balance,
         ):
             return
@@ -73,7 +75,7 @@ def _check_compact(self, raw_tx, cache, storage):
             chain_id=self.chain_id,
             account_registry=registry,
         )
-    _validate_live(self, tx)
+    _validate_live(self, tx, raw_tx)
     # A writable driver overlay is never an alternate source of authority.
     # The memo retains exactly the committed bytes used by the verifier.
     cache.remember_account(raw_tx, *registry.committed_authority(tx["payload"]["sender"]))
@@ -97,6 +99,7 @@ def _admit_or_decode(self, raw_tx):
                         raw_tx,
                         *storage,
                         max_chi=self.tx_fee_policy.max_tx_chi,
+                        min_chi=self.tx_fee_policy.minimum_chi(len(raw_tx)),
                         require_balance=self.tx_fee_policy.require_chi_balance,
                     )
                 if tx is not None:
@@ -120,7 +123,7 @@ async def check_tx(self, raw_tx) -> ResponseCheckTx:
         tx = _admit_or_decode(self, raw_tx)
         if tx is None:
             return ResponseCheckTx(code=c.OkCode)
-        _validate_live(self, tx)
+        _validate_live(self, tx, raw_tx)
         return ResponseCheckTx(code=c.OkCode)
     except Exception as e:
         return _rejected_check_tx(self, error=e, raw_tx=raw_tx)

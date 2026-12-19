@@ -20,7 +20,7 @@ from tendermint.abci.types_pb2 import (
     RequestProcessProposal,
 )
 from xian.account_registry import POLICY_KEY, RECORD_PREFIX, AccountRegistry
-from xian.fee_policy import TxFeePolicy
+from xian.fee_policy import ChiMinimums, TxFeePolicy
 from xian.services.bds.reindex import BdsReindexer
 from xian.simulator import TransactionSimulator
 from xian.state_export import export_state, import_state, load_exported_state
@@ -122,12 +122,17 @@ class TestAccountRegistry(unittest.IsolatedAsyncioTestCase):
         recovery=None,
         current=None,
         authority=None,
+        *,
+        budget=1000,
     ):
         candidate = candidate or self.current
         active, recovery = active or self.active, recovery or self.recovery
         payload = self.payload(nonce)
         payload.update(
-            contract="_accounts", function=operation, kwargs={"record": candidate.to_dict()}
+            chi_supplied=budget,
+            contract="_accounts",
+            function=operation,
+            kwargs={"record": candidate.to_dict()},
         )
         message = canonical_json_text(payload).encode()
         if operation == "enroll":
@@ -214,6 +219,20 @@ class TestAccountRegistry(unittest.IsolatedAsyncioTestCase):
         response = await self.finalize(txs)
         self.assertEqual([r.code for r in response.tx_results], [0, 1, 1])
         self.assertEqual(self.app.nonce_storage.get_nonce(self.sender), 4)
+
+    async def test_governed_size_minimum_covers_full_account_proofs(self):
+        self.app.tx_fee_policy = TxFeePolicy.from_chain_state(
+            TxFeePolicy.free_metered().to_state(), ChiMinimums().to_state()
+        )
+        self.assertIn("minimum", (await self.app.check_tx(wire(self.transition()))).log)
+        enrollment = self.transition(budget=4096)
+        self.assertEqual((await self.finalize([enrollment])).tx_results[0].code, 0)
+        candidate, active, recovery = record(1)
+        for operation in ("rotate", "recover"):
+            tx = self.transition(operation, 5, candidate, active, recovery, budget=4096)
+            raw = wire(tx)
+            self.assertGreater(len(raw), 16 * 1000)
+            self.assertEqual((await self.app.check_tx(raw)).code, 0)
 
     async def test_recovery_rotation_and_replay(self):
         await self.enroll()
@@ -549,6 +568,10 @@ def transfer(to: str, amount: int):
             self.assertNotEqual((await self.app.check_tx(raw, recheck=True)).code, 0)
             self.driver.set("chi_cost.S:value", 20)
             self.driver.commit()
+            self.app.tx_fee_policy = TxFeePolicy.from_chain_state(
+                TxFeePolicy.paid_metered().to_state(), ChiMinimums(250, 2).to_state()
+            )
+            self.assertNotEqual((await self.app.check_tx(raw, recheck=True)).code, 0)
             self.app.tx_fee_policy = TxFeePolicy.paid_metered(max_tx_chi=999)
             self.assertNotEqual((await self.app.check_tx(raw, recheck=True)).code, 0)
             self.app.tx_fee_policy = TxFeePolicy.paid_metered()
@@ -569,15 +592,25 @@ def transfer(to: str, amount: int):
         self.assertNotEqual((await self.app.check_tx(raw, recheck=True)).code, 0)
 
     async def test_strict_chain_uses_key_commitment_for_new_accounts(self):
-        self.driver.set(POLICY_KEY, {"version": 2, "transition_chi": 1000})
+        from xian.fee_policy import CHI_MINIMUMS_KEY
+
+        self.app.tx_fee_policy = TxFeePolicy.from_chain_state(
+            TxFeePolicy.free_metered().to_state(), ChiMinimums().to_state()
+        )
+        self.driver.set(CHI_MINIMUMS_KEY, ChiMinimums().to_state())
+        self.driver.set(POLICY_KEY, {"version": 2, "transition_chi": 4096})
         self.driver.commit()
+        self.app.state_root_cache.rebuild_from_driver(self.driver)
         old_sender = self.sender
         self.assertEqual((await self.app.check_tx(wire(self.legacy()))).code, 1)
         self.assertEqual((await self.app.check_tx(wire(self.transition()))).code, 1)
         self.sender = hybrid.account_address(self.current)
         payload = self.payload()
         payload.update(
-            contract="_accounts", function="create", kwargs={"record": self.current.to_dict()}
+            chi_supplied=4096,
+            contract="_accounts",
+            function="create",
+            kwargs={"record": self.current.to_dict()},
         )
         message = canonical_json_text(payload).encode()
         create = {

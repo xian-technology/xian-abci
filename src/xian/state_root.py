@@ -11,13 +11,14 @@ from xian_vm_core import StateRootTree, state_root_leaf_hash, stored_value_bytes
 from xian.constants import Constants
 from xian.evidence_policy import EVIDENCE_POLICY_KEY
 from xian.execution_policy import EXECUTION_POLICY_KEY
-from xian.fee_policy import FEE_POLICY_KEY
+from xian.fee_policy import CHI_MINIMUMS_KEY, FEE_POLICY_KEY
 
 # The fee policy and runtime features change execution results, so they are
 # hashed like contract state; other double-underscore keys are node-local.
 HASHED_NODE_KEYS = (
     EXECUTION_POLICY_KEY,
     FEE_POLICY_KEY,
+    CHI_MINIMUMS_KEY,
     EVIDENCE_POLICY_KEY,
     Constants.MATRICT_POOL_ID_KEY,
 )

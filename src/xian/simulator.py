@@ -27,6 +27,7 @@ from xian.execution_engine import (
     vm_call_context,
 )
 from xian.execution_policy import EXECUTION_POLICY_KEY
+from xian.fee_policy import CHI_MINIMUMS_KEY, ChiMinimums
 from xian.node_defaults import RUNTIME_DEFAULTS
 from xian.utils.block import (
     get_latest_block_nanos,
@@ -104,17 +105,18 @@ def _estimated_transaction_size(
     nonce: int,
     chi_supplied: int,
     envelope: _SpendEnvelope = _SpendEnvelope.LEGACY,
-) -> int:
-    """The canonical size of the signed transaction a simulation estimates:
+) -> tuple[int, int]:
+    """VM bytes and physical wire bytes of the signed transaction a simulation estimates:
     its arguments, the sender's nonce and ``chi_supplied`` in the real
     envelope (the signature's length is fixed)."""
     call = dict(payload, chain_id=chain_id or "", nonce=nonce, chi_supplied=chi_supplied)
     if envelope is _SpendEnvelope.COMPACT:
-        return (
+        size = (
             len(hybrid.COMPACT_TAG)
             + hybrid.AUTH_BYTES
             + len(canonical_json_text(call).encode("utf-8"))
         )
+        return size, size
     if envelope is _SpendEnvelope.REGISTERED:
         metadata = {
             "tx_format": hybrid.TX_FORMAT,
@@ -122,7 +124,11 @@ def _estimated_transaction_size(
         }
     else:
         metadata = {"signature": "0" * 128}
-    return canonical_transaction_size_bytes({"metadata": metadata, "payload": call})
+    document = {"metadata": metadata, "payload": call}
+    # Legacy and registered transactions transport hex-encoded canonical UTF-8.
+    return canonical_transaction_size_bytes(document), 2 * len(
+        canonical_json_text(document).encode()
+    )
 
 
 Estimate = TypeVar("Estimate")
@@ -320,6 +326,12 @@ class TransactionSimulator:
         if zk_without_state is None:
             zk_without_state = runtime_feature_without_state(driver, RUNTIME_FEATURE_ZK)
         envelope = _spend_envelope(storage, payload)
+        raw_minimums = storage.get(CHI_MINIMUMS_KEY.encode())
+        minimums = (
+            ChiMinimums.from_state(loads_wire_json(raw_minimums))
+            if raw_minimums is not None
+            else None
+        )
         chi_supplied, run = estimate_chi_supply(
             lambda chi_supplied: self._run_in_rust(
                 storage,
@@ -332,6 +344,7 @@ class TransactionSimulator:
                 chi_supplied=chi_supplied,
                 zk_without_state=zk_without_state,
                 envelope=envelope,
+                minimums=minimums,
             ),
             lambda run: run.chi_used,
         )
@@ -352,9 +365,17 @@ class TransactionSimulator:
         chi_supplied,
         zk_without_state,
         envelope,
+        minimums,
     ):
         """A dry run of the transaction supplying ``chi_supplied`` (its
         envelope size and fee reservation), metered up to the simulation cap."""
+        vm_bytes, wire_bytes = _estimated_transaction_size(
+            payload,
+            chain_id=environment.get("chain_id"),
+            nonce=nonce,
+            chi_supplied=chi_supplied,
+            envelope=envelope,
+        )
         return execute_tx(
             storage,
             pending.snapshot(),
@@ -372,14 +393,9 @@ class TransactionSimulator:
             meter=True,
             charge_fees=self.charge_fees,
             chi_budget=self._budget(max_chi),
-            transaction_size_bytes=_estimated_transaction_size(
-                payload,
-                chain_id=environment.get("chain_id"),
-                nonce=nonce,
-                chi_supplied=chi_supplied,
-                envelope=envelope,
-            ),
-            protected_keys=(EXECUTION_POLICY_KEY,),
+            transaction_size_bytes=vm_bytes,
+            minimum_chi=minimums.required(wire_bytes) if minimums else 0,
+            protected_keys=(EXECUTION_POLICY_KEY, CHI_MINIMUMS_KEY),
             zk_enabled_without_state=zk_without_state,
             estimate_chi_supplied=chi_supplied,
         )
