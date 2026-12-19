@@ -32,7 +32,7 @@ This file records the runtime properties that must hold before an
   rules require validators to upgrade together.
 - Every chain fee mode carries hard chi caps in the hashed genesis entry
   `__fee_policy` (`tx_fee_mode`, `max_tx_chi`, `max_block_chi`; defaults
-  200,000 and 1,500,000 chi). Chi is the only deterministic bound on execution
+  200,000 and 3,000,000 chi). Chi is the only deterministic bound on execution
   time, so these caps bound how long one transaction, and one block, can delay
   every later transaction. CheckTx rejects a transaction whose `chi_supplied`
   exceeds `max_tx_chi`; PrepareProposal packs transactions only while the sum

@@ -487,11 +487,13 @@ class TestProposalValidation(unittest.IsolatedAsyncioTestCase):
             (self.app.tx_fee_policy.max_tx_chi, self.app.tx_fee_policy.max_block_chi),
             (tx_cap, block_cap),
         )
-        # Seven full reservations leave 100,000 chi. Skip a transaction
-        # one chi over that remainder and admit the exact fit at the same nonce.
-        full = [make_signed_tx_bytes(nonce=n, chi_supplied=tx_cap) for n in range(7)]
-        too_big_for_block = make_signed_tx_bytes(nonce=7, chi_supplied=100_001)
-        fills_block = make_signed_tx_bytes(nonce=7, chi_supplied=100_000)
+        # Leave half a transaction for the final nonce. Reject an offer one
+        # chi over the remainder and accept an exact fit at the same nonce.
+        full_count, remainder = divmod(block_cap - tx_cap // 2, tx_cap)
+        full = [make_signed_tx_bytes(nonce=n, chi_supplied=tx_cap) for n in range(full_count)]
+        full.append(make_signed_tx_bytes(nonce=full_count, chi_supplied=remainder))
+        too_big_for_block = make_signed_tx_bytes(nonce=len(full), chi_supplied=tx_cap // 2 + 1)
+        fills_block = make_signed_tx_bytes(nonce=len(full), chi_supplied=tx_cap // 2)
         over_tx_cap = make_signed_tx_bytes(nonce=0, chi_supplied=tx_cap + 1)
 
         prepared = await self.process_request(

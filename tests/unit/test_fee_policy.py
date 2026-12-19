@@ -35,7 +35,7 @@ class TxFeePolicyTests(unittest.TestCase):
         self.assertEqual(
             (policy.max_tx_chi, policy.max_block_chi), (DEFAULT_MAX_TX_CHI, DEFAULT_MAX_BLOCK_CHI)
         )
-        self.assertEqual((DEFAULT_MAX_TX_CHI, DEFAULT_MAX_BLOCK_CHI), (200_000, 1_500_000))
+        self.assertEqual((DEFAULT_MAX_TX_CHI, DEFAULT_MAX_BLOCK_CHI), (200_000, 3_000_000))
 
     def test_free_metered_policy_uses_the_same_default_caps(self):
         policy = TxFeePolicy.from_settings({"tx_fee_mode": "free_metered"})

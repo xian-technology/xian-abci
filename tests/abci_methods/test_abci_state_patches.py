@@ -223,7 +223,7 @@ class GovernedStatePatchTests(unittest.IsolatedAsyncioTestCase):
     async def test_governance_can_change_only_the_block_cap(self):
         driver = self.app.client.raw_driver
         original = self.app.tx_fee_policy
-        self.assertEqual(original.max_block_chi, 1_500_000)
+        self.assertEqual(original.max_block_chi, 3_000_000)
         driver.set(FEE_POLICY_KEY, original.to_state())
         driver.set(CHI_MINIMUMS_KEY, original.minimums.to_state())
         driver.commit()
@@ -239,7 +239,7 @@ class GovernedStatePatchTests(unittest.IsolatedAsyncioTestCase):
         )
         await self.approve_patch(patch_id="reduce-block-cap", activation_height=12)
         await self.finalize_block(11)
-        self.assertTrue(self.app.tx_fee_policy.fits_block(1_500_000))
+        self.assertTrue(self.app.tx_fee_policy.fits_block(3_000_000))
         await self.handler.process("finalize_block", self.create_finalize_block_request(12))
         self.assertEqual(self.app.tx_fee_policy, original)
         await self.handler.process("commit", Request(commit=RequestCommit()))

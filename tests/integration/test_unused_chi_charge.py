@@ -136,11 +136,11 @@ def test_free_execution_charges_nothing_for_unused_chi(processor):
 
 
 def test_filling_a_block_by_supplied_chi_costs_half_of_the_block(tmp_path):
-    """Fill the default block with ten equally sized reservations."""
+    """Fill the default block with twenty equally sized reservations."""
     processor = make_processor(tmp_path, balance=10_000, rate=RATE)
     driver = processor.client.raw_driver
     driver.set_contract_from_source("con_waste", PROBE)
-    senders = [f"sender{i}" for i in range(10)]
+    senders = [f"sender{i}" for i in range(20)]
     for sender in senders:
         driver.set(f"currency.balances:{sender}", 10_000)
     driver.commit()
