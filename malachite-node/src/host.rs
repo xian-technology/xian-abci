@@ -728,13 +728,18 @@ impl Host {
             "stored decision value does not match certificate"
         );
         let value = BlockValue::decode(&bytes)?;
-        let mut app = self.backend.app("decide").await;
+        // The parent is fixed for this decision. Check the certificate and
+        // evidence and build the request before excluding CheckTx.
         let mut commit = self.block_commit();
-        let next = commit.persist(&mut app, certificate, bytes, &value).await?;
+        let request = commit.finalize_request(&value, id).await?;
+        let mut app = self.backend.app("decide").await;
+        let (next, indexed) = commit
+            .persist(&mut app, certificate, bytes, &value, request)
+            .await?;
         if next.next_validators != self.state.next_validators {
             transport.enforce(&next.next_validators)?;
         }
-        self.backend.finish_block(&value.txs);
+        self.backend.finish_block(&value.txs, indexed);
         self.backend.recheck(&mut app, &next).await?;
         drop(app);
         self.backend.set_catching_up(synced);

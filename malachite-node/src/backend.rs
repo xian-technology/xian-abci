@@ -24,7 +24,7 @@ use crate::rpc::{
     TxReceipt,
 };
 use crate::rpc::{project_block_meta, project_header};
-use crate::store::{ChainState, Decision, Store, tx_hash};
+use crate::store::{ChainState, Decision, Store, TransactionIndex, tx_hash};
 
 pub const MAX_PENDING_BYTES: usize = 64 * 1024 * 1024;
 const MAX_PENDING_AGE: Duration = Duration::from_secs(300);
@@ -37,7 +37,38 @@ const MAX_READY_BLOCK_AGE: Duration = Duration::from_secs(30);
 #[derive(Clone)]
 pub struct Backend(Arc<Inner>);
 
+/// One outstanding application request per relayed wire hash. The frame
+/// permits bound this set, and dropping a cancelled future frees the claim.
+#[derive(Default)]
+struct Inflight(std::sync::Mutex<std::collections::HashSet<[u8; 32]>>);
+
+struct Claim<'a> {
+    inflight: &'a Inflight,
+    hash: [u8; 32],
+}
+
+impl Inflight {
+    fn claim(&self, hash: [u8; 32]) -> Option<Claim<'_>> {
+        let inserted = self.0.lock().expect("relay claims").insert(hash);
+        inserted.then(|| Claim {
+            inflight: self,
+            hash,
+        })
+    }
+}
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        self.inflight
+            .0
+            .lock()
+            .expect("relay claims")
+            .remove(&self.hash);
+    }
+}
+
 struct Inner {
+    relays: Inflight,
     app: Mutex<Application>,
     reader: ReadApplication,
     pub store: Store,
@@ -63,6 +94,7 @@ impl Backend {
     ) -> Self {
         let (address, node_id, moniker) = identity;
         Self(Arc::new(Inner {
+            relays: Inflight::default(),
             reader: app.reader(),
             app: Mutex::new(app),
             store,
@@ -116,9 +148,9 @@ impl Backend {
         pool.candidates(max_bytes)
     }
 
-    pub fn finish_block(&self, txs: &[Vec<u8>]) {
+    pub fn finish_block(&self, txs: &[Vec<u8>], index: TransactionIndex) {
         let mut pool = self.0.pool.write().expect("mempool lock");
-        pool.remove_committed(txs);
+        pool.remove_committed(txs, index);
         pool.expire(Instant::now());
     }
 
@@ -158,21 +190,29 @@ impl Backend {
     }
 
     pub async fn admit_peer(&self, tx: RelayTx) {
+        let hash = tx_hash(&tx.raw);
+        let Some(_claim) = self.0.relays.claim(hash) else {
+            return;
+        };
         {
             let mut pool = self.0.pool.write().expect("mempool lock");
             pool.expire(Instant::now());
-            if pool.contains(&tx.raw) {
+            if pool.contains(&tx.raw) || pool.recently_committed(&hash) {
                 return;
             }
         }
         // The relay's inbound frame permit bounds outstanding work. The
         // later check under the application lock covers concurrent inserts.
-        if let Err(error) = self.check_and_enqueue(tx).await {
+        if let Err(error) = self.check_and_enqueue(tx, Some(hash)).await {
             tracing::warn!(%error, "relay transaction admission failed");
         }
     }
 
-    async fn check_and_enqueue(&self, tx: RelayTx) -> Result<ExecutionResult> {
+    async fn check_and_enqueue(
+        &self,
+        tx: RelayTx,
+        relay_hash: Option<[u8; 32]>,
+    ) -> Result<ExecutionResult> {
         let raw = &tx.raw;
         if raw.is_empty() || raw.len() > MAX_TX_BYTES.min(self.0.genesis.block_bytes) {
             return Ok(reject(
@@ -183,6 +223,10 @@ impl Backend {
         {
             let mut pool = self.0.pool.write().expect("mempool lock");
             pool.expire(Instant::now());
+            // The block may have committed while this peer waited for ABCI.
+            if relay_hash.is_some_and(|hash| pool.recently_committed(&hash)) {
+                return Ok(reject("transaction already committed"));
+            }
             if pool.contains(raw) {
                 return Ok(reject("tx already exists in mempool"));
             }
@@ -403,7 +447,7 @@ impl RpcBackend for Backend {
         // disconnects. Dropping the exchange could leave an unread reply.
         tokio::spawn(async move {
             let _permit = permit;
-            this.check_and_enqueue(Bytes::from(tx).into()).await
+            this.check_and_enqueue(Bytes::from(tx).into(), None).await
         })
         .await
         .map_err(internal)?
@@ -734,6 +778,16 @@ async fn wait_for_read_publication(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn peer_admission_claims_are_exclusive_and_released_on_drop() {
+        let inflight = Inflight::default();
+        let first = inflight.claim([1; 32]).unwrap();
+        assert!(inflight.claim([1; 32]).is_none());
+        let _other = inflight.claim([2; 32]).unwrap();
+        drop(first);
+        assert!(inflight.claim([1; 32]).is_some());
+    }
 
     #[test]
     fn pending_view_preserves_fifo_totals_and_requested_payloads() {

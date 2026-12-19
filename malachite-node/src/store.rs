@@ -99,6 +99,35 @@ impl PendingBlock {
     }
 }
 
+/// Index in storage key order. Preserve the earliest position for duplicate
+/// bytes and reuse these keys to recognize delayed relay frames after commit.
+#[derive(Default)]
+pub struct TransactionIndex(Vec<([u8; 32], u32)>);
+
+impl TransactionIndex {
+    pub fn new(txs: &[Vec<u8>]) -> Self {
+        // Block decoding limits the count to MAX_BLOCK_TXS.
+        let mut keys: Vec<_> = (0u32..).zip(txs).map(|(i, tx)| (tx_hash(tx), i)).collect();
+        keys.sort_unstable();
+        keys.dedup_by_key(|(hash, _)| *hash);
+        Self(keys)
+    }
+
+    pub fn contains(&self, hash: &[u8; 32]) -> bool {
+        self.0.binary_search_by_key(hash, |(key, _)| *key).is_ok()
+    }
+
+    fn write(&self, write: &WriteTransaction, height: u64) -> Result<()> {
+        let mut index = write.open_table(TXS)?;
+        for (key, position) in &self.0 {
+            if index.get(key)?.is_none() {
+                index.insert(key, (height, *position))?;
+            }
+        }
+        Ok(())
+    }
+}
+
 pub struct Store(Database, watch::Sender<u64>);
 
 #[derive(Clone, Copy)]
@@ -236,9 +265,10 @@ impl Store {
         self.insert_record(CHAIN, genesis)
     }
 
-    pub fn stage(&self, decision: &Decision, txs: &[Vec<u8>]) -> Result<()> {
+    pub fn stage(&self, decision: &Decision, txs: &[Vec<u8>]) -> Result<TransactionIndex> {
         let pending = PendingBlock::for_decision(decision)?.encode()?;
-        let record = postcard::to_allocvec(decision)?;
+        let size = postcard::experimental::serialized_size(decision)?;
+        let indexed = TransactionIndex::new(txs);
         let write = self.0.begin_write()?;
         {
             let mut meta = write.open_table(STATE)?;
@@ -248,12 +278,18 @@ impl Store {
                 blocks.get(decision.height)?.is_none(),
                 "block height already exists in Rust chain store"
             );
-            blocks.insert(decision.height, record.as_slice())?;
-            index_transactions(&write, decision.height, txs)?;
+            // Serialize large decisions straight into the transaction's pages.
+            // Any encoding failure aborts the same atomic write as the index.
+            {
+                let mut record = blocks.insert_reserve(decision.height, size.try_into()?)?;
+                let encoded = postcard::to_slice(decision, record.as_mut())?;
+                ensure!(encoded.len() == size, "staged decision size changed");
+            }
+            indexed.write(&write, decision.height)?;
             meta.insert(PENDING, pending.as_slice())?;
         }
         write.commit()?;
-        Ok(())
+        Ok(indexed)
     }
 
     fn insert_record<T: Serialize>(&self, key: &str, data: &T) -> Result<()> {
@@ -529,18 +565,7 @@ fn finish_pending(
         "publication does not match legacy journal"
     );
     write.open_table(BLOCKS)?.insert(decision.height, record)?;
-    index_transactions(write, decision.height, txs)
-}
-
-fn index_transactions(write: &WriteTransaction, height: u64, txs: &[Vec<u8>]) -> Result<()> {
-    let mut index = write.open_table(TXS)?;
-    for (position, tx) in txs.iter().enumerate() {
-        let key = tx_hash(tx);
-        if index.get(&key)?.is_none() {
-            index.insert(&key, (height, position.try_into()?))?;
-        }
-    }
-    Ok(())
+    TransactionIndex::new(txs).write(write, decision.height)
 }
 
 fn remove_proposal_inputs(write: &WriteTransaction, height: u64) -> Result<()> {
@@ -740,6 +765,28 @@ mod tests {
                 .to_string()
                 .contains("missing historical validator roster")
         );
+    }
+
+    #[test]
+    fn large_staged_block_keeps_wire_bytes_and_first_transaction_positions() {
+        let path = tempfile::tempdir().unwrap();
+        let store = Store::open(path.path()).unwrap();
+        store.init(&genesis()).unwrap();
+        let mut decision = sample_decision();
+        decision.value = Bytes::from(vec![37; 4_531_724]);
+        let txs = [b"z".to_vec(), b"a".to_vec(), b"z".to_vec()];
+        let indexed = store.stage(&decision, &txs).unwrap();
+        assert!(indexed.contains(&tx_hash(b"a")));
+        assert!(!indexed.contains(&tx_hash(b"x")));
+        let read = store.0.begin_read().unwrap();
+        let blocks = read.open_table(BLOCKS).unwrap();
+        assert_eq!(
+            blocks.get(decision.height).unwrap().unwrap().value(),
+            postcard::to_allocvec(&decision).unwrap()
+        );
+        let index = read.open_table(TXS).unwrap();
+        assert_eq!(index.get(&tx_hash(b"z")).unwrap().unwrap().value(), (1, 0));
+        assert_eq!(index.get(&tx_hash(b"a")).unwrap().unwrap().value(), (1, 1));
     }
 
     #[test]

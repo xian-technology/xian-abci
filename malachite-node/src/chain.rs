@@ -16,7 +16,7 @@ use tokio::task::block_in_place;
 use crate::abci::{Application, native, wire};
 use crate::config::{Genesis, MAX_TX_BYTES, MAX_VALIDATORS, read_validator_updates, timestamp};
 use crate::consensus::{BlockId, BlockValue, XianCodec, XianContext, XianVerifier};
-use crate::store::{ChainState, Decision, Store};
+use crate::store::{ChainState, Decision, Store, TransactionIndex};
 
 pub type Certificate = CommitCertificate<XianContext>;
 pub type ExtendedCertificate = ExtendedCommitCertificate<XianContext>;
@@ -282,31 +282,37 @@ impl<'a> BlockCommit<'a> {
         Ok(verdict.status == wire::response_process_proposal::ProposalStatus::Accept as i32)
     }
 
-    async fn execute(
-        &mut self,
-        app: &mut Application,
+    pub async fn finalize_request(
+        &self,
         value: &BlockValue,
         id: BlockId,
-    ) -> Result<wire::ResponseFinalizeBlock> {
+    ) -> Result<native::FinalizeBlock> {
         let verified = self.check(value).await?;
-        let result = app
-            .finalize_block(native::FinalizeBlock {
-                parent: Some(native::Checkpoint {
-                    height: self.state.height,
-                    app_hash: self.state.app_hash.clone(),
-                }),
-                block: Some(wire::RequestFinalizeBlock {
-                    txs: value.txs.clone(),
-                    decided_last_commit: verified.previous_votes,
-                    misbehavior: verified.evidence,
-                    hash: id.0.to_vec(),
-                    height: value.height.try_into()?,
-                    time: Some(timestamp(value.time_nanos)),
-                    proposer_address: value.proposer.0.to_vec(),
-                    ..Default::default()
-                }),
-            })
-            .await?;
+        Ok(native::FinalizeBlock {
+            parent: Some(native::Checkpoint {
+                height: self.state.height,
+                app_hash: self.state.app_hash.clone(),
+            }),
+            block: Some(wire::RequestFinalizeBlock {
+                txs: value.txs.clone(),
+                decided_last_commit: verified.previous_votes,
+                misbehavior: verified.evidence,
+                hash: id.0.to_vec(),
+                height: value.height.try_into()?,
+                time: Some(timestamp(value.time_nanos)),
+                proposer_address: value.proposer.0.to_vec(),
+                ..Default::default()
+            }),
+        })
+    }
+
+    async fn execute(
+        &self,
+        app: &mut Application,
+        value: &BlockValue,
+        request: native::FinalizeBlock,
+    ) -> Result<wire::ResponseFinalizeBlock> {
+        let result = app.finalize_block(request).await?;
         ensure!(
             result.app_hash.len() == 32 && result.tx_results.len() == value.txs.len(),
             "application returned an invalid finalized block"
@@ -320,9 +326,10 @@ impl<'a> BlockCommit<'a> {
         certificate: ExtendedCertificate,
         value_bytes: Bytes,
         value: &BlockValue,
-    ) -> Result<ChainState> {
+        request: native::FinalizeBlock,
+    ) -> Result<(ChainState, TransactionIndex)> {
         let decision = self
-            .prepare_decision(app, certificate, value_bytes, value)
+            .prepare_decision(app, certificate, value_bytes, value, request)
             .await?;
         self.commit_decision(app, &decision, value).await
     }
@@ -403,7 +410,10 @@ impl<'a> BlockCommit<'a> {
             &self.state.app_hash,
             self.state.hash,
         ) {
-            let restored = self.execute(app, &value, BlockId(decision.hash)).await?;
+            let request = self
+                .finalize_request(&value, BlockId(decision.hash))
+                .await?;
+            let restored = self.execute(app, &value, request).await?;
             ensure!(
                 restored == saved,
                 "replay produced a different finalize response"
@@ -439,14 +449,17 @@ impl<'a> BlockCommit<'a> {
             self.process(app, &value, id, verified).await?,
             "application rejected archived proposal"
         );
+        let request = self.finalize_request(&value, id).await?;
         let decision = self
-            .prepare_decision(app, certificate, archived.value.clone(), &value)
+            .prepare_decision(app, certificate, archived.value.clone(), &value, request)
             .await?;
         ensure!(
             &decision == archived,
             "replayed application decision differs from archived history"
         );
-        self.commit_decision(app, &decision, &value).await
+        self.commit_decision(app, &decision, &value)
+            .await
+            .map(|(state, _)| state)
     }
 
     async fn prepare_decision(
@@ -455,8 +468,9 @@ impl<'a> BlockCommit<'a> {
         certificate: ExtendedCertificate,
         value_bytes: Bytes,
         value: &BlockValue,
+        request: native::FinalizeBlock,
     ) -> Result<Decision> {
-        let result = self.execute(app, value, certificate.value_id).await?;
+        let result = self.execute(app, value, request).await?;
         let upcoming_validators = self
             .state
             .next_validators
@@ -484,9 +498,9 @@ impl<'a> BlockCommit<'a> {
         app: &mut Application,
         decision: &Decision,
         value: &BlockValue,
-    ) -> Result<ChainState> {
+    ) -> Result<(ChainState, TransactionIndex)> {
         let stage_started = Instant::now();
-        block_in_place(|| self.store.stage(decision, &value.txs))?;
+        let indexed = block_in_place(|| self.store.stage(decision, &value.txs))?;
         tracing::trace!(height = decision.height, elapsed = ?stage_started.elapsed(), "stage application decision");
         commit_application(app, decision).await?;
         let publish_started = Instant::now();
@@ -495,7 +509,7 @@ impl<'a> BlockCommit<'a> {
                 .complete(self.state, decision, &value.txs, &value.evidence)
         })?;
         tracing::trace!(height = decision.height, elapsed = ?publish_started.elapsed(), "publish application decision");
-        Ok(state)
+        Ok((state, indexed))
     }
 }
 

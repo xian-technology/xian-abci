@@ -51,6 +51,14 @@ Public application reads use independent, bounded read sessions and the RPC
 checks their height against the Rust publication head. Read sessions can
 close independently of the consensus session.
 
+The consensus host checks parent votes and evidence and prepares the
+finalization request before acquiring exclusive application access.
+Finalization, durable staging, commit, publication and mempool reconciliation
+stay serialized. The journal writes the decision directly into reserved
+database space and indexes the earliest position for each transaction hash.
+The relay reuses the last two committed indexes to drop late peer copies.
+In-flight peer requests for the same hash share one admission attempt.
+
 Genesis state and its height-zero application root are written in one LMDB
 transaction. For later blocks, `FinalizeBlock` confirms the agreed parent
 height and root, stages writes and returns receipts, the new application root

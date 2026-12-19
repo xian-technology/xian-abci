@@ -4,6 +4,8 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 
+use crate::store::TransactionIndex;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Insert {
     Accepted,
@@ -27,6 +29,7 @@ pub struct Pool {
     bytes: usize,
     max_count: usize,
     max_bytes: usize,
+    recent: [TransactionIndex; 2],
     ttl: Duration,
 }
 
@@ -39,6 +42,7 @@ impl Pool {
             rechecked_through: None,
             bytes: 0,
             max_count,
+            recent: Default::default(),
             max_bytes,
             ttl,
         }
@@ -124,7 +128,15 @@ impl Pool {
         }
     }
 
-    pub fn remove_committed(&mut self, txs: &[Vec<u8>]) {
+    /// Only relay admission consults this window. RPC submissions still
+    /// receive the application's live result, including nonce errors.
+    pub fn recently_committed(&self, hash: &[u8; 32]) -> bool {
+        self.recent.iter().any(|block| block.contains(hash))
+    }
+
+    pub fn remove_committed(&mut self, txs: &[Vec<u8>], index: TransactionIndex) {
+        self.recent.rotate_right(1);
+        self.recent[0] = index;
         for tx in txs {
             self.remove(tx);
         }
@@ -147,6 +159,25 @@ impl Pool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn finish(pool: &mut Pool, txs: &[Vec<u8>]) {
+        pool.remove_committed(txs, TransactionIndex::new(txs));
+    }
+
+    #[test]
+    fn delayed_relays_are_filtered_even_for_transactions_missing_locally() {
+        let mut pool = Pool::new(4, 1024, Duration::from_secs(10));
+        let hash = crate::store::tx_hash(b"prior");
+        assert!(!pool.recently_committed(&hash));
+        finish(&mut pool, &[b"prior".to_vec()]);
+        assert!(pool.recently_committed(&hash));
+        assert!(!pool.recently_committed(&crate::store::tx_hash(b"other")));
+        assert!(!pool.contains(b"prior"));
+        finish(&mut pool, &[]);
+        assert!(pool.recently_committed(&hash));
+        finish(&mut pool, &[]);
+        assert!(!pool.recently_committed(&hash));
+    }
 
     #[test]
     fn queue_is_bounded_and_preserves_arrival_order() {
@@ -175,7 +206,7 @@ mod tests {
         );
         assert_eq!(pool.len(), 2);
         assert_eq!(pool.bytes(), 5);
-        pool.remove_committed(&[b"ab".to_vec()]);
+        finish(&mut pool, &[b"ab".to_vec()]);
         assert!(!pool.contains(b"ab"));
         assert_eq!(pool.insert(Bytes::from_static(b"f"), now), Insert::Accepted);
         pool.expire(now + Duration::from_secs(10));
@@ -229,7 +260,7 @@ mod tests {
             pool.insert(Bytes::from_static(b"a"), now + ttl),
             Insert::Accepted
         );
-        pool.remove_committed(&[b"z".to_vec()]);
+        finish(&mut pool, &[b"z".to_vec()]);
         assert_eq!(
             pool.candidates(2),
             [Bytes::from_static(b"b"), Bytes::from_static(b"a")]
@@ -270,7 +301,7 @@ mod tests {
             assert_eq!(pool.insert(tx.clone(), now), Insert::Accepted);
         }
         assert_eq!(pool.recheck_candidates(2), [a.clone(), b.clone()]);
-        pool.remove_committed(&[b.to_vec()]);
+        finish(&mut pool, &[b.to_vec()]);
         assert_eq!(pool.insert(d.clone(), now), Insert::Accepted);
         assert_eq!(pool.insert(e.clone(), now), Insert::Full);
         assert_eq!(pool.recheck_candidates(2), [c.clone(), d.clone()]);
