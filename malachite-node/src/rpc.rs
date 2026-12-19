@@ -4,6 +4,7 @@ use std::future::{Future, ready};
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::body::HttpBody;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, FromRequest, Path, Query, Request, State};
 use axum::http::{Method, StatusCode, header};
@@ -629,7 +630,10 @@ async fn http_rpc<B: RpcBackend>(
     Path(method): Path<String>,
     request: Request,
 ) -> RpcReply {
+    let mode = BroadcastMode::parse(&method);
+    // A bodyless POST from aiohttp can carry this MIME type on a URL query.
     if request.method() == Method::POST
+        && (mode.is_some() || !request.body().is_end_stream())
         && request
             .headers()
             .get(header::CONTENT_TYPE)
@@ -638,7 +642,7 @@ async fn http_rpc<B: RpcBackend>(
                     .eq_ignore_ascii_case(b"application/octet-stream")
             })
     {
-        let Some(mode) = BroadcastMode::parse(&method) else {
+        let Some(mode) = mode else {
             return RpcError::unknown(&method).reply(Value::Null);
         };
         if request.uri().query().is_some() {

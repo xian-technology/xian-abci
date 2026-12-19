@@ -868,6 +868,20 @@ async fn synchronous_submission_wait_queue_has_a_count_limit() {
 }
 
 #[tokio::test]
+async fn empty_octet_stream_post_keeps_wallet_query_parameters() {
+    // aiohttp sends this content type even when a POST has no body.
+    let request = Request::post("/abci_query?path=%22/matrict/status%22")
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .body(Body::empty())
+        .unwrap();
+    let result = call(request).await;
+    assert_eq!(
+        result["result"]["response"]["value"],
+        BASE64.encode("/matrict/status")
+    );
+}
+
+#[tokio::test]
 async fn binary_broadcast_preserves_exact_bytes_and_json_rpc_results() {
     for mode in ["sync", "async", "commit"] {
         let method = format!("broadcast_tx_{mode}");
