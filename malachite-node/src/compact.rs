@@ -2,10 +2,8 @@
 use crate::backend::MAX_PENDING_BYTES;
 use crate::consensus::{BlockId, BlockValue, MAX_BLOCK_TXS};
 use crate::store::tx_hash;
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use bytes::Bytes;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{Notify, mpsc};
@@ -228,47 +226,6 @@ impl Cache {
     }
 }
 
-// XMP1 pay v1. Keep the signed envelope and its original length fields verbatim.
-const RECORD: usize = 97241;
-const TEXT: usize = RECORD.div_ceil(3) * 4;
-const MAGIC: &[u8] = b"XMP1\x02";
-
-pub fn pack(tx: &[u8]) -> Option<Vec<u8>> {
-    let max = tx.len().checked_sub(TEXT)?;
-    let offset = tx[..max + 6].windows(6).position(|s| s == b"WE1QMQ")?;
-    let text = &tx[offset..offset + TEXT];
-    let record = STANDARD.decode(text).ok()?;
-    if record.len() != RECORD
-        || !record.starts_with(MAGIC)
-        || STANDARD.encode(&record).as_bytes() != text
-    {
-        return None;
-    }
-    let mut packed = Vec::with_capacity(tx.len() - TEXT + RECORD + 4);
-    packed.extend_from_slice(&u32::try_from(offset).ok()?.to_be_bytes());
-    packed.extend_from_slice(&tx[..offset]);
-    packed.extend_from_slice(&record);
-    packed.extend_from_slice(&tx[offset + TEXT..]);
-    Some(packed)
-}
-
-pub fn unpack(data: &[u8], limit: usize) -> io::Result<Bytes> {
-    let error = || io::Error::new(io::ErrorKind::InvalidData, "invalid packed payment");
-    let offset = u32::from_be_bytes(data.get(..4).ok_or_else(error)?.try_into().unwrap()) as usize;
-    let body = &data[4..];
-    let record = body
-        .get(offset..offset.checked_add(RECORD).ok_or_else(error)?)
-        .ok_or_else(error)?;
-    let size = body.len() - RECORD + TEXT;
-    if size > limit || !record.starts_with(MAGIC) {
-        return Err(error());
-    }
-    let mut tx = Vec::with_capacity(size);
-    tx.extend_from_slice(&body[..offset]);
-    tx.extend_from_slice(STANDARD.encode(record).as_bytes());
-    tx.extend_from_slice(&body[offset + RECORD..]);
-    Ok(tx.into())
-}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -360,21 +317,5 @@ mod tests {
         let mut data = wire[..HEADER].to_vec();
         data.extend_from_slice(&swapped.encode().unwrap());
         assert!(cache.expand(&data, id, 85000).await.is_none());
-    }
-    #[test]
-    fn reversible_binary_payment() {
-        let mut record = vec![42; 97241];
-        record[..5].copy_from_slice(b"XMP1\x02");
-        let tx = format!(":{}.end", STANDARD.encode(&record));
-        let packed = pack(tx.as_bytes()).unwrap();
-        assert!(packed.len() < 100_000);
-        assert_eq!(unpack(&packed, tx.len()).unwrap(), tx.as_bytes());
-        assert!(unpack(&packed, tx.len() - 1).is_err());
-        assert!(unpack(&packed[..8], tx.len()).is_err());
-        let mut wrong = packed;
-        wrong[5] ^= 1;
-        assert!(unpack(&wrong, tx.len()).is_err());
-        assert!(pack(b"short").is_none());
-        assert!(pack(&[0; 140000]).is_none());
     }
 }

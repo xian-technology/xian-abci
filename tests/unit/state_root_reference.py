@@ -16,6 +16,7 @@ from contracting import constants as contracting_constants
 from contracting.runtime_features import RUNTIME_FEATURE_STATE_PREFIX
 from xian_runtime_types.encoding import encode
 
+from xian.constants import Constants
 from xian.evidence_policy import EVIDENCE_POLICY_KEY
 from xian.execution_policy import EXECUTION_POLICY_KEY
 from xian.fee_policy import CHI_MINIMUMS_KEY, FEE_POLICY_KEY
@@ -34,7 +35,7 @@ def is_hashed(key: str) -> bool:
         or key == EXECUTION_POLICY_KEY
         or not key.startswith("__")
         or key.startswith(f"__n{contracting_constants.INDEX_SEPARATOR}")
-        or key in (FEE_POLICY_KEY, CHI_MINIMUMS_KEY)
+        or key in (FEE_POLICY_KEY, CHI_MINIMUMS_KEY, Constants.MATRICT_POOL_ID_KEY)
         or key.startswith(RUNTIME_FEATURE_STATE_PREFIX)
     )
 

@@ -114,7 +114,7 @@ def _estimated_transaction_size(
         size = (
             len(hybrid.COMPACT_TAG)
             + hybrid.AUTH_BYTES
-            + len(canonical_json_text(call).encode("utf-8"))
+            + len(hybrid.compact_body(canonical_json_text(call).encode("utf-8")))
         )
         return size, size
     if envelope is _SpendEnvelope.REGISTERED:

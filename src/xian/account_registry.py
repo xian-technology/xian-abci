@@ -306,7 +306,12 @@ def _verify_spend(payload, auth, current, compact_wire):
         # The native decoder already verified the frame and canonical payload.
         start = len(COMPACT_PREFIX)
         end = start + hybrid.AUTH_BYTES
-        signature, message = compact_wire[start:end], compact_wire[end:]
+        signature = compact_wire[start:end]
+        message = (
+            hybrid.signed_payload(compact_wire[end:])
+            if compact_wire.startswith(hybrid.PAY_MAGIC, end)
+            else compact_wire[end:]
+        )
     if not hybrid.verify(
         current.active, current.epoch, message, signature, verifier=verify_account_components
     ):

@@ -866,3 +866,43 @@ async fn synchronous_submission_wait_queue_has_a_count_limit() {
     drop(working);
     assert_eq!(waiter.await.unwrap().unwrap()["code"], 0);
 }
+
+#[tokio::test]
+async fn binary_broadcast_preserves_exact_bytes_and_json_rpc_results() {
+    for mode in ["sync", "async", "commit"] {
+        let method = format!("broadcast_tx_{mode}");
+        // The test backend has a committed receipt for 7b7d only.
+        let bytes: &'static [u8] = if mode == "commit" {
+            b"7b7d"
+        } else {
+            b"XIAN\x01\x00\xff"
+        };
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(format!("/{method}"))
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .body(axum::body::Body::from(bytes))
+            .unwrap();
+        let binary = call(request).await;
+        let json = call(json_request(json!({"jsonrpc":"2.0","id":1,"method":method,
+            "params":{"tx":BASE64.encode(bytes)}})))
+        .await;
+        assert_eq!(binary["result"]["hash"], hash_hex(hash_bytes(bytes)));
+        assert_eq!(binary["result"], json["result"]);
+    }
+}
+
+#[tokio::test]
+async fn binary_broadcast_rejects_empty_or_ambiguous_submissions() {
+    for (url, body) in [
+        ("/broadcast_tx_sync", ""),
+        ("/broadcast_tx_sync?tx=bad", "bytes"),
+        ("/status", "bytes"),
+    ] {
+        let request = Request::post(url)
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .body(Body::from(body))
+            .unwrap();
+        assert!(call(request).await["error"].is_object());
+    }
+}

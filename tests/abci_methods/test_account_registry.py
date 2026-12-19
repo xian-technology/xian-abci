@@ -543,6 +543,35 @@ def transfer(to: str, amount: int):
         self.assertEqual(response.code, 0)
         self.assertEqual(json.loads(response.value), self.current.to_dict())
 
+    async def test_binary_payment_binds_record_and_header_before_admission(self):
+        self.driver.set(POLICY_KEY, {"version": 2, "transition_chi": 1000})
+        self.driver.set(RECORD_PREFIX + self.sender, self.current.to_dict())
+        self.driver.commit()
+        # Admission verifies the fee payer. The record is only a structural
+        # fixture, since the proof itself is checked at execution.
+        record_bytes = b"XMP1\x02" + bytes(97236)
+        payload = dict(
+            self.payload(),
+            contract="con_native_shielded_pool",
+            function="pay",
+            chi_supplied=44000,
+            kwargs={"record": base64.b64encode(record_bytes).decode()},
+        )
+        message = canonical_json_text(payload).encode()
+        sig = bytes.fromhex(proof(self.current.active, 0, message, self.active))
+        raw = hybrid.compact_transaction(message, sig)
+        self.assertEqual((await self.app.check_tx(raw)).code, 0)
+        changed = bytearray(raw)
+        changed[len(hybrid.COMPACT_TAG) + hybrid.AUTH_BYTES + 100] ^= 1
+        for bad in (
+            bytes(changed),
+            raw.replace(b'"chi_supplied":44000', b'"chi_supplied":44001'),
+            hybrid.COMPACT_TAG + sig + message,
+        ):
+            self.assertNotEqual((await self.app.check_tx(bad)).code, 0)
+            proposal = await self.app.process_proposal(RequestProcessProposal(txs=[bad]))
+            self.assertEqual(proposal.status, 2)
+
     async def test_proposer_orders_adjacent_compact_spends_after_relay_inversion(self):
         self.driver.set(POLICY_KEY, {"version": 2, "transition_chi": 1000})
         self.driver.set(RECORD_PREFIX + self.sender, self.current.to_dict())

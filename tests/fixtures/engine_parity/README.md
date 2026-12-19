@@ -46,6 +46,11 @@ adds.
 
 ## Approved changes since the corpora were frozen
 
+`xian-fastpath-admission-6` requires binary native pay records in strict
+account transactions. The rooted genesis policy changes nine application
+hashes and the same hashes in the serialized responses in
+`system_blocks.json`. All other corpus bytes match.
+
 `xian-admission-9` reports end-of-file parse errors as a point at the end of
 the authored source. The failed-deployment receipt test checks that point.
 The revision changes nine application roots and their copies in

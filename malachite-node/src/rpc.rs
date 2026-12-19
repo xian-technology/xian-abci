@@ -215,13 +215,14 @@ impl<B: RpcBackend> Rpc<B> {
                 .await
                 .map(|response| json!({"response": response})),
             "abci_query" => self.query(params, encoding).await,
-            "broadcast_tx_async" => self.broadcast(params, encoding, BroadcastMode::Async).await,
-            "broadcast_tx_sync" => self.broadcast(params, encoding, BroadcastMode::Sync).await,
-            "broadcast_tx_commit" => {
-                self.broadcast(params, encoding, BroadcastMode::Commit)
-                    .await
-            }
-            _ => self.read(method, params, encoding).await,
+            _ => match BroadcastMode::parse(method) {
+                Some(mode) => {
+                    let tx =
+                        text_param(params, "tx")?.ok_or_else(|| RpcError::invalid("missing tx"))?;
+                    self.broadcast(encoding.decode_tx(&tx)?, mode).await
+                }
+                None => self.read(method, params, encoding).await,
+            },
         }
     }
 
@@ -355,14 +356,7 @@ impl<B: RpcBackend> Rpc<B> {
         Ok(json!({"last_height": latest.to_string(), "block_metas": metas}))
     }
 
-    async fn broadcast(
-        &self,
-        params: &Params,
-        encoding: Encoding,
-        mode: BroadcastMode,
-    ) -> Result<Value, RpcError> {
-        let tx = text_param(params, "tx")?.ok_or_else(|| RpcError::invalid("missing tx"))?;
-        let tx = encoding.decode_tx(&tx)?;
+    async fn broadcast(&self, tx: Vec<u8>, mode: BroadcastMode) -> Result<Value, RpcError> {
         if tx.is_empty() {
             return Err(RpcError::invalid("empty tx"));
         }
@@ -472,6 +466,17 @@ enum BroadcastMode {
     Async,
     Sync,
     Commit,
+}
+
+impl BroadcastMode {
+    fn parse(method: &str) -> Option<Self> {
+        match method {
+            "broadcast_tx_async" => Some(Self::Async),
+            "broadcast_tx_sync" => Some(Self::Sync),
+            "broadcast_tx_commit" => Some(Self::Commit),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -624,6 +629,28 @@ async fn http_rpc<B: RpcBackend>(
     Path(method): Path<String>,
     request: Request,
 ) -> RpcReply {
+    if request.method() == Method::POST
+        && request
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .is_some_and(|v| {
+                v.as_bytes()
+                    .eq_ignore_ascii_case(b"application/octet-stream")
+            })
+    {
+        let Some(mode) = BroadcastMode::parse(&method) else {
+            return RpcError::unknown(&method).reply(Value::Null);
+        };
+        if request.uri().query().is_some() {
+            return RpcError::invalid("binary broadcast does not take query parameters")
+                .reply(Value::Null);
+        }
+        let result = match axum::body::Bytes::from_request(request, &()).await {
+            Ok(bytes) => rpc.broadcast(bytes.to_vec(), mode).await,
+            Err(error) => Err(RpcError::invalid(error.body_text())),
+        };
+        return reply(Value::Null, result);
+    }
     let result = match http_params(request).await {
         Ok(params) => rpc.dispatch(&method, &params, Encoding::Url).await,
         Err(error) => Err(error),

@@ -25,7 +25,7 @@ def test_policy_requires_exact_current_identifiers():
         "bytecode_version": "xvm-2",
         "set_codec": "xian-set-1",
         "compiler_admission_revision": "xian-admission-9",
-        "tx_admission_revision": "xian-fastpath-admission-5",
+        "tx_admission_revision": "xian-fastpath-admission-6",
     }
     assert policy.current_execution_policy() == expected
     policy.validate_execution_policy(expected)
@@ -38,6 +38,7 @@ def test_policy_requires_exact_current_identifiers():
         {},
         expected | {"gas_schedule": "xvm-gas-1"},
         expected | {"compiler_admission_revision": "xian-admission-6"},
+        expected | {"tx_admission_revision": "xian-fastpath-admission-5"},
         expected | {"extra": 1},
     ):
         with pytest.raises(ValueError, match="execution policy"):
@@ -266,7 +267,7 @@ def test_startup_fences_compiler_and_transaction_admission_revisions():
     current_compiler = compiler("xian-admission-9")
     current_runtime = {
         "compiler_admission_revision": "xian-admission-9",
-        "tx_admission_revision": "xian-fastpath-admission-5",
+        "tx_admission_revision": "xian-fastpath-admission-6",
     }
     execution_engine.validate_admission_runtimes(current_runtime, compiler=current_compiler)
     for previous in (
@@ -283,7 +284,13 @@ def test_startup_fences_compiler_and_transaction_admission_revisions():
             execution_engine.validate_admission_runtimes(
                 current_runtime, compiler=compiler(previous)
             )
-    for revision in ("xian-fastpath-admission-2", "xian-fastpath-admission-3", None):
+    for revision in (
+        "xian-fastpath-admission-2",
+        "xian-fastpath-admission-3",
+        "xian-fastpath-admission-4",
+        "xian-fastpath-admission-5",
+        None,
+    ):
         with pytest.raises(ValueError, match="transaction admission"):
             execution_engine.validate_admission_runtimes(
                 current_runtime | {"tx_admission_revision": revision}, compiler=current_compiler

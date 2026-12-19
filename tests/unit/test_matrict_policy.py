@@ -102,6 +102,8 @@ def test_ledger_pages_have_one_committed_anchor_and_never_query_wallet_identifie
 
 
 def test_strict_simulation_charges_exact_physical_compact_bytes():
+    from base64 import b64encode
+
     from xian_accounts.hybrid import AUTH_BYTES, COMPACT_TAG
 
     from xian.simulator import _estimated_transaction_size, _SpendEnvelope
@@ -111,10 +113,17 @@ def test_strict_simulation_charges_exact_physical_compact_bytes():
         "contract": "con_native_shielded_pool",
         "sender": "ab" * 32,
         "function": "pay",
-        "kwargs": {"record": "A" * 129584},
+        "kwargs": {"record": b64encode(b"XMP1\x02" + bytes(97236)).decode()},
     }
     signed_payload = {**payload, "chain_id": "local", "nonce": 12, "chi_supplied": 80000}
-    wire = COMPACT_TAG + bytes(AUTH_BYTES) + canonical_json_text(signed_payload).encode()
+    header = dict(signed_payload, kwargs={"record": ""})
+    wire = (
+        COMPACT_TAG
+        + bytes(AUTH_BYTES)
+        + b"XMP1\x02"
+        + bytes(97236)
+        + canonical_json_text(header).encode()
+    )
     assert _estimated_transaction_size(
         payload, chain_id="local", nonce=12, chi_supplied=80000, envelope=_SpendEnvelope.COMPACT
     ) == (len(wire), len(wire))

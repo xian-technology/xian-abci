@@ -12,11 +12,10 @@ use tokio::sync::{Semaphore, SemaphorePermit, broadcast};
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 
-use crate::compact::{Cache, Key, MIN_BODY, pack, unpack};
+use crate::compact::{Cache, Key, MIN_BODY};
 use crate::peer_tls::Link;
 use crate::store::tx_hash;
 const ANNOUNCE: u32 = u32::MAX;
-const PACKED: u32 = 1 << 31;
 
 #[derive(Clone)]
 pub struct Relay {
@@ -424,12 +423,7 @@ async fn offer(stream: &mut (impl AsyncWriteExt + Unpin), tx: &[u8]) -> io::Resu
 }
 
 async fn send_body(stream: &mut (impl AsyncWriteExt + Unpin), tx: &[u8]) -> io::Result<()> {
-    if let Some(data) = pack(tx) {
-        stream.write_u32(PACKED | data.len() as u32).await?;
-        stream.write_all(&data).await?;
-    } else {
-        write_frame(stream, tx).await?;
-    }
+    write_frame(stream, tx).await?;
     stream.flush().await
 }
 
@@ -447,13 +441,6 @@ struct InboundFrame<'a> {
     _permit: SemaphorePermit<'a>,
 }
 
-fn frame_kind(header: u32) -> (u32, bool, bool) {
-    if header == ANNOUNCE {
-        (32, true, false)
-    } else {
-        (header & !PACKED, false, header & PACKED != 0)
-    }
-}
 impl InboundFrame<'_> {
     fn announcement(&self) -> Option<Key> {
         self.announcement
@@ -466,7 +453,8 @@ async fn read_frame<'a>(
     frame_budget: &'a Semaphore,
 ) -> io::Result<Option<InboundFrame<'a>>> {
     let header = stream.read_u32().await?;
-    let (len, announcement, packed) = frame_kind(header);
+    let announcement = header == ANNOUNCE;
+    let len = if announcement { 32 } else { header };
     if header == 0 {
         return Ok(None);
     }
@@ -483,11 +471,7 @@ async fn read_frame<'a>(
     stream.read_exact(&mut tx).await?;
     Ok(Some(InboundFrame {
         announcement,
-        tx: if packed {
-            unpack(&tx, max_tx_bytes as usize)?
-        } else {
-            Bytes::from(tx)
-        },
+        tx: Bytes::from(tx),
         _permit: permit,
     }))
 }
@@ -587,10 +571,9 @@ mod tests {
                 .unwrap(),
             Some(Bytes::from_static(b"new")),
         );
-        use base64::{Engine as _, engine::general_purpose::STANDARD};
         let mut raw = vec![42; 97_241];
         raw[..5].copy_from_slice(b"XMP1\x02");
-        let body = Bytes::from(format!("prefix:{}:suffix", STANDARD.encode(raw)));
+        let body = Bytes::from(raw);
         store.remember(body.clone());
         for _ in 0..2 {
             first_bus.send(body.clone().into()).unwrap();
