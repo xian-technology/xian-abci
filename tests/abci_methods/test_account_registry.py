@@ -612,6 +612,21 @@ def transfer(to: str, amount: int):
             with patch.object(self.app, "transaction_admission_cache", cache):
                 self.assertIsNone(check_executing_parent(self.app, raw, storage))
 
+    async def test_contract_blocks_do_not_compete_with_admission(self):
+        from xian.methods.finalize_block import _run_transactions
+
+        self.app.malachite = True
+        transfer = {"tx": {"payload": self.payload()}}
+        swap = {"tx": {"payload": dict(self.payload(), contract="con_dex", function="swap")}}
+        for entries in ([swap], [transfer, swap], [transfer, {"error": {}}]):
+            with patch(
+                "xian.methods.finalize_block._execute_block_transactions",
+                side_effect=lambda *a, **k: threading.get_ident(),
+            ):
+                worker = await _run_transactions(self.app, entries, height=2, block_hash="aa")
+                self.assertEqual(worker, threading.get_ident())
+                self.assertIsNone(self.app._admission_parent)
+
     async def test_compact_admission_uses_committed_parent_during_execution(self):
         self.driver.set(POLICY_KEY, {"version": 2, "transition_chi": 1000})
         self.driver.set(RECORD_PREFIX + self.sender, self.current.to_dict())

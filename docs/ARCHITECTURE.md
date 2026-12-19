@@ -48,8 +48,10 @@ The Rust node and application negotiate a versioned protobuf protocol over a
 private Unix socket. The node owns consensus and the transaction queue. One
 consensus session drives proposal validation, block execution and rechecks.
 A single separate CheckTx session serves new submissions and peer relays.
-While the worker executes a block, compact spends can read committed LMDB
-with an empty overlay on the event loop. Requests requiring the live driver
+For blocks containing only valid currency transfer entries, a worker runs
+the VM while the event loop checks compact spends against committed LMDB
+with an empty overlay. Mixed and other contract blocks run on the event
+loop to avoid competing with admission for CPU. Requests requiring the live driver
 wait for the transition lock. Application profiling keeps execution on the
 event loop so the profiler sees one ordered sequence of scopes.
 Public application reads use independent, bounded read sessions and the RPC

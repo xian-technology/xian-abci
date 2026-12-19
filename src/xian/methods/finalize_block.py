@@ -274,10 +274,22 @@ def _decode_block_transactions(self, req, *, height: int, block_hash: str):
     return decoded_entries, decoded_txs
 
 
+def _transfer_block(entries):
+    # Overlap helps when admission limits throughput. Leave the CPU to the
+    # VM for contract-heavy and mixed blocks. This only selects scheduling.
+    for entry in entries:
+        if "tx" not in entry:
+            return False
+        payload = entry["tx"]["payload"]
+        if payload["contract"] != "currency" or payload["function"] != "transfer":
+            return False
+    return bool(entries)
+
+
 async def _run_transactions(self, entries, *, height, block_hash):
     # The worker owns the entire VM run, including creation and disposal of
     # the thread-local executor. The event loop only reads committed LMDB.
-    if not entries or not self.malachite or self.profiler.enabled:
+    if not self.malachite or self.profiler.enabled or not _transfer_block(entries):
         return _execute_block_transactions(self, entries, height=height, block_hash=block_hash)
     environment, _ = self.client.raw_driver.committed_storage()
     work = asyncio.get_running_loop().run_in_executor(
