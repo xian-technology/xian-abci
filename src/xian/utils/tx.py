@@ -146,7 +146,12 @@ def decode_and_validate_transaction_static_bytes(
         if raw_tx.startswith(ACCOUNT_PREFIXES):
             if account_registry is None:
                 raise TransactionException("Hybrid transactions require trusted account state")
-            tx = xian_vm_core.decode_account_candidate(raw_tx, chain_id)
+            tx = None
+            lookup = getattr(admission_cache, "account_document", None)
+            if lookup is not None and admission_cache.chain_id == chain_id:
+                tx = lookup(raw_tx)
+            if tx is None:
+                tx = xian_vm_core.decode_account_candidate(raw_tx, chain_id)
             if (
                 proposal_chi_remaining is not None
                 and tx["payload"]["chi_supplied"] > proposal_chi_remaining

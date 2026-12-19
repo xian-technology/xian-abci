@@ -554,10 +554,25 @@ def transfer(to: str, amount: int):
         # 1,000 chi at 20 chi/XIAN leaves zero spendable after fee reservation.
         self.driver.set(f"currency.balances:{self.sender}", 50)
         self.driver.commit()
-        self.assertEqual((await self.app.check_tx(raw)).code, 0)
+        with patch(
+            "xian.methods.check_tx._validate_live", side_effect=AssertionError("cold fallback")
+        ):
+            self.assertEqual((await self.app.check_tx(raw)).code, 0)
         with patch(
             "xian_vm_core.decode_account_candidate", side_effect=AssertionError("redundant decode")
         ):
+            proposal = await self.app.prepare_proposal(
+                RequestPrepareProposal(txs=[raw], max_tx_bytes=len(raw))
+            )
+            self.assertEqual(list(proposal.txs), [raw])
+            self.driver.set(RECORD_PREFIX + self.sender, None)
+            self.driver.commit()
+            proposal = await self.app.prepare_proposal(
+                RequestPrepareProposal(txs=[raw], max_tx_bytes=len(raw))
+            )
+            self.assertEqual(list(proposal.txs), [])
+            self.driver.set(RECORD_PREFIX + self.sender, self.current.to_dict())
+            self.driver.commit()
             self.assertEqual((await self.app.check_tx(raw, recheck=True)).code, 0)
             self.driver.set(f"currency.balances:{self.sender}", 0)
             self.driver.commit()

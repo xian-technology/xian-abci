@@ -59,15 +59,20 @@ def _validate_live(self, tx, raw_tx):
 
 def _check_compact(self, raw_tx, cache, storage):
     validate_raw_tx_size(raw_tx, self.max_tx_bytes)
-    with self.profiler.scope("check_tx_compact_live"):
-        if cache.check_account_live(
-            raw_tx,
-            *storage,
-            max_chi=self.tx_fee_policy.max_tx_chi,
-            min_chi=self.tx_fee_policy.minimum_chi(len(raw_tx)),
-            require_balance=self.tx_fee_policy.require_chi_balance,
-        ):
-            return
+
+    def live(**kwargs):
+        with self.profiler.scope("check_tx_compact_live"):
+            return cache.check_account_live(
+                raw_tx,
+                *storage,
+                max_chi=self.tx_fee_policy.max_tx_chi,
+                min_chi=self.tx_fee_policy.minimum_chi(len(raw_tx)),
+                require_balance=self.tx_fee_policy.require_chi_balance,
+                **kwargs,
+            )
+
+    if live():
+        return
     registry = registry_for_app(self)
     with self.profiler.scope("check_tx_static_admission"):
         tx = decode_and_validate_transaction_static_bytes(
@@ -75,10 +80,11 @@ def _check_compact(self, raw_tx, cache, storage):
             chain_id=self.chain_id,
             account_registry=registry,
         )
-    _validate_live(self, tx, raw_tx)
-    # A writable driver overlay is never an alternate source of authority.
-    # The memo retains exactly the committed bytes used by the verifier.
-    cache.remember_account(raw_tx, *registry.committed_authority(tx["payload"]["sender"]))
+    # The native snapshot must match exactly the authority used by the verifier.
+    authority = registry.committed_authority(tx["payload"]["sender"])
+    if not hasattr(cache, "account_document") or not live(authority=authority):
+        _validate_live(self, tx, raw_tx)
+        cache.remember_account(raw_tx, *authority)
 
 
 def _admit_or_decode(self, raw_tx):
