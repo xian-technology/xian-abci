@@ -541,6 +541,50 @@ def transfer(to: str, amount: int):
         self.assertEqual(response.code, 0)
         self.assertEqual(json.loads(response.value), self.current.to_dict())
 
+    async def test_proposer_orders_adjacent_compact_spends_after_relay_inversion(self):
+        self.driver.set(POLICY_KEY, {"version": 2, "transition_chi": 1000})
+        self.driver.set(RECORD_PREFIX + self.sender, self.current.to_dict())
+        self.driver.commit()
+
+        def compact(nonce):
+            tx = self.hybrid_tx(nonce)
+            return hybrid.compact_transaction(
+                canonical_json_text(tx["payload"]).encode(),
+                bytes.fromhex(tx["metadata"]["auth"]["signature"]),
+            )
+
+        stale, low, middle, high = map(compact, (3, 4, 5, 7))
+        for raw in (middle, high, low):
+            self.assertEqual((await self.app.check_tx(raw)).code, 0)
+        limit = len(low) + len(middle) + len(high)
+        prepared = await self.app.prepare_proposal(
+            RequestPrepareProposal(txs=[middle, stale, middle, high, low], max_tx_bytes=limit)
+        )
+        self.assertEqual(list(prepared.txs), [low, middle, high])
+        accepted = await self.app.process_proposal(RequestProcessProposal(txs=prepared.txs))
+        self.assertEqual(accepted.status, 1)
+        rejected = await self.app.process_proposal(RequestProcessProposal(txs=[middle, low]))
+        self.assertEqual(rejected.status, 2)
+
+        # The proposer may not move the low spend across a different sender.
+        other = "ab" * 32
+        self.driver.set(RECORD_PREFIX + other, self.current.to_dict())
+        self.driver.commit()
+        with patch.object(self, "sender", other):
+            unrelated = compact(1)
+        prepared = await self.app.prepare_proposal(
+            RequestPrepareProposal(txs=[high, low, unrelated, middle], max_tx_bytes=100000)
+        )
+        self.assertEqual(list(prepared.txs), [low, high, unrelated])
+
+        # An authorized key change remains a barrier even for a lower nonce.
+        candidate, active, recovery = record(1)
+        change = wire(self.transition("recover", 8, candidate, active, recovery))
+        prepared = await self.app.prepare_proposal(
+            RequestPrepareProposal(txs=[high, middle, change, low], max_tx_bytes=100000)
+        )
+        self.assertEqual(list(prepared.txs), [middle, high, change])
+
     async def test_strict_recheck_reuses_authentication_and_reads_live_state(self):
         self.app.tx_fee_policy = TxFeePolicy.paid_metered()
         self.driver.set(POLICY_KEY, {"version": 2, "transition_chi": 1000})

@@ -3,13 +3,55 @@ from collections import Counter
 from loguru import logger
 
 from tendermint.abci.types_pb2 import ResponsePrepareProposal
-from xian.account_registry import registry_for_app
+from xian.account_registry import COMPACT_PREFIX, registry_for_app
 from xian.app_logging import build_log_fields
 from xian.exceptions import TransactionException
-from xian.nonce import BlockNonceTracker
+from xian.nonce import validate_nonce
 from xian.utils.tx import (
     decode_and_validate_transaction_static_bytes,
 )
+
+
+class _ProposalOrder:
+    """Keep admission priority, but order adjacent compact spends by nonce.
+
+    Different relay paths can deliver a sender's later spend first. Committing
+    it first would permanently invalidate the earlier one. Never move a spend
+    across another sender or a registry transition.
+    """
+
+    def __init__(self, get_nonce):
+        self._get_nonce = get_nonce
+        self._latest = {}
+        self._sender = None
+        self._spends = {}
+        self.txs = []
+
+    def flush(self):
+        if self._spends:
+            ordered = sorted(self._spends)
+            self.txs.extend(self._spends[n] for n in ordered)
+            self._latest[self._sender] = ordered[-1]
+            self._spends.clear()
+            self._sender = None
+
+    def include(self, tx, raw):
+        sender = tx["payload"]["sender"]
+        nonce = tx["payload"]["nonce"]
+        compact = raw.startswith(COMPACT_PREFIX)
+        if not compact or sender != self._sender:
+            self.flush()
+        if sender not in self._latest:
+            self._latest[sender] = self._get_nonce(sender)
+        validate_nonce(nonce, self._latest[sender])
+        if compact:
+            if nonce in self._spends:
+                raise TransactionException("Duplicate spend nonce")
+            self._sender = sender
+            self._spends[nonce] = raw
+        else:
+            self._latest[sender] = nonce
+            self.txs.append(raw)
 
 
 def _admit(
@@ -17,7 +59,7 @@ def _admit(
     raw_tx: bytes,
     block_chi_supplied: int,
     chi_remaining: int | None,
-    nonce_tracker,
+    order,
     account_registry,
 ) -> tuple[str, int]:
     """Classify one mempool transaction for this proposal: ``included`` or a skip reason.
@@ -46,7 +88,7 @@ def _admit(
         # Keep looking for a smaller transaction, as for the byte budget.
         return "skipped_over_block_chi", block_chi_supplied
     try:
-        nonce_tracker.validate_and_advance(tx)
+        order.include(tx, raw_tx)
     except TransactionException:
         return "skipped_nonce", block_chi_supplied
     account_registry.accept(tx)
@@ -55,8 +97,7 @@ def _admit(
 
 async def prepare_proposal(self, req) -> ResponsePrepareProposal:
     account_registry = registry_for_app(self)
-    nonce_tracker = BlockNonceTracker(self.nonce_storage.get_nonce)
-    txs = []
+    order = _ProposalOrder(self.nonce_storage.get_nonce)
     counts = Counter()
     block_chi_supplied = 0
     block_tx_bytes = 0
@@ -74,13 +115,14 @@ async def prepare_proposal(self, req) -> ResponsePrepareProposal:
             continue
         chi_remaining = None if chi_limit is None else chi_limit - block_chi_supplied
         outcome, block_chi_supplied = _admit(
-            self, raw_tx, block_chi_supplied, chi_remaining, nonce_tracker, account_registry
+            self, raw_tx, block_chi_supplied, chi_remaining, order, account_registry
         )
         counts[outcome] += 1
         if outcome == "included_txs":
-            txs.append(raw_tx)
             block_tx_bytes = next_block_tx_bytes
 
+    order.flush()
+    txs = order.txs
     if len(txs) != len(req.txs):
         counts["skipped_at_capacity"] = len(req.txs) - counts.total()
         logger.bind(

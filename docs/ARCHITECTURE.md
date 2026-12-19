@@ -58,6 +58,9 @@ stay serialized. The journal writes the decision directly into reserved
 database space and indexes the earliest position for each transaction hash.
 The relay reuses the last two committed indexes to drop late peer copies.
 In-flight peer requests for the same hash share one admission attempt.
+Proposal preparation orders adjacent compact spends from one sender by
+nonce after budget selection. Other senders and account transitions keep
+their position. ProcessProposal still rejects non-increasing sender nonces.
 
 Genesis state and its height-zero application root are written in one LMDB
 transaction. For later blocks, `FinalizeBlock` confirms the agreed parent
