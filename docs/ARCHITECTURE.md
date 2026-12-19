@@ -67,6 +67,11 @@ The journal writes the decision directly into reserved
 database space and indexes the earliest position for each transaction hash.
 The relay reuses the last two committed indexes to drop late peer copies.
 In-flight peer requests for the same hash share one admission attempt.
+The [transaction relay](../malachite-node/README.md#transaction-distribution)
+announces hashes and sends requested payment records in binary when possible.
+Compact proposals reference ordered signed transaction IDs. The host checks
+the proposer signature and reconstructs the canonical block before normal
+validation and persistence. The transport cache does not determine validity.
 Proposal preparation orders adjacent compact spends from one sender by
 nonce after budget selection. Other senders and account transitions keep
 their position. ProcessProposal still rejects non-increasing sender nonces.

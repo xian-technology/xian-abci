@@ -174,12 +174,27 @@ application checkpoints that have been published by the Rust node. A read that
 lands in the publication window waits up to 500 ms for Rust to publish that
 checkpoint, then returns a retryable RPC error if it remains unpublished.
 
-Transaction relay sends pending transactions to configured TCP peers,
-deduplicates received bytes, and rechecks the bounded queue against
-committed state. The live relay skips the authenticated sender when
-forwarding a transaction. Reconnecting peers still receive the full pending
-snapshot. A 16 KiB buffer combines headers and payloads, draining up to
-16 ready messages per live batch without waiting for more traffic.
+### Transaction distribution
+
+Use matching node releases on all peers. The `XIANTX02` handshake binds
+the relay to its chain. Live and reconnect traffic announces the SHA-256
+ID of each signed transaction of at least 256 bytes. Smaller transactions
+travel inline. The receiver requests missing IDs on the same connection.
+Live offers skip the authenticated source. The sender can serve locally
+admitted and proposed bodies from a FIFO cache bounded by 64 MiB and
+32,768 entries. Cache hits never authorize a transaction.
+
+Peers may pack a canonical Base64 XMP1 payment record as binary. The
+receiver restores the exact original bytes before matching the requested
+hash. Both frame length and expanded transaction size are bounded.
+
+A round-zero proposal of at least 16 KiB can carry an ordered transaction
+ID list when it saves space. The signature still covers the canonical
+block ID. A receiver can request missing bodies on inbound relay sessions
+for up to three 300 ms windows. Reconstructed bytes must match the signed
+block ID and pass the ordinary proposal checks. A failed reconstruction
+leaves the proposal unavailable. Re-streams, later rounds, the durable
+store and certified sync use full blocks. No extra listener is needed.
 
 ## Certified snapshots and retention
 

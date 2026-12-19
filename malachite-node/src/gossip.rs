@@ -12,9 +12,31 @@ use tokio::sync::{Semaphore, SemaphorePermit, broadcast};
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 
+use crate::compact::{Cache, Key, MIN_BODY, pack, unpack};
 use crate::peer_tls::Link;
+use crate::store::tx_hash;
+const ANNOUNCE: u32 = u32::MAX;
+const PACKED: u32 = 1 << 31;
 
-const PROTOCOL: &[u8; 8] = b"XIANTX01";
+#[derive(Clone)]
+pub struct Relay {
+    transport: Link,
+    cache: Cache,
+}
+impl Relay {
+    pub fn new(transport: Link, cache: Cache) -> Self {
+        Self { transport, cache }
+    }
+}
+
+#[cfg(test)]
+impl<T: Into<Link>> From<T> for Relay {
+    fn from(link: T) -> Self {
+        Self::new(link.into(), Cache::default())
+    }
+}
+
+const PROTOCOL: &[u8; 8] = b"XIANTX02";
 const HELLO_SIZE: usize = PROTOCOL.len() + 32;
 const ADDITIONAL_INBOUND_CONNECTIONS: usize = 16;
 const MAX_INBOUND_FRAMES: usize = 16;
@@ -49,7 +71,7 @@ impl From<Bytes> for RelayTx {
 pub async fn run<Snapshot, Submit, Submission>(
     listener: TcpListener,
     peers: Vec<SocketAddr>,
-    link: Link,
+    link: Relay,
     outbound: broadcast::Sender<RelayTx>,
     max_tx_bytes: usize,
     snapshot: Snapshot,
@@ -66,7 +88,7 @@ where
     let submit = Arc::new(submit);
     let peers: BTreeSet<_> = peers.into_iter().collect();
     let permits = Arc::new(Semaphore::new(
-        link.inbound_peers(peers.len()) + ADDITIONAL_INBOUND_CONNECTIONS,
+        link.transport.inbound_peers(peers.len()) + ADDITIONAL_INBOUND_CONNECTIONS,
     ));
     let frame_budget = Arc::new(Semaphore::new(MAX_INBOUND_FRAMES));
     let snapshot_budget = Arc::new(Semaphore::new(MAX_OUTBOUND_SNAPSHOTS));
@@ -109,7 +131,7 @@ where
 
 async fn relay_peer(
     peer: SocketAddr,
-    link: Link,
+    link: Relay,
     outbound: broadcast::Sender<RelayTx>,
     snapshot: Arc<impl Fn() -> Vec<Bytes>>,
     snapshot_budget: Arc<Semaphore>,
@@ -125,12 +147,12 @@ async fn relay_peer(
 
 async fn send_to_peer(
     peer: SocketAddr,
-    link: &Link,
+    link: &Relay,
     outbound: &broadcast::Sender<RelayTx>,
     snapshot: &impl Fn() -> Vec<Bytes>,
     snapshot_budget: &Semaphore,
 ) -> io::Result<()> {
-    let mut stream = timeout(HANDSHAKE_TIMEOUT, connect_peer(peer, link)).await??;
+    let mut stream = timeout(HANDSHAKE_TIMEOUT, connect_peer(peer, &link.transport)).await??;
     // Slow peers may otherwise pin different generations of the pending
     // queue. Reserve a snapshot slot only after the handshake succeeds.
     let permit = snapshot_budget.acquire().await.map_err(io::Error::other)?;
@@ -140,6 +162,11 @@ async fn send_to_peer(
     let receiver = outbound.subscribe();
     let pending = snapshot();
     let snapshot_start = Instant::now();
+    for tx in &pending {
+        if tx.len() >= MIN_BODY {
+            link.cache.remember(tx.clone());
+        }
+    }
     let frames = pending.len();
     let bytes = if tracing::enabled!(target: PERF_TARGET, tracing::Level::DEBUG) {
         pending.iter().map(Bytes::len).sum::<usize>()
@@ -150,7 +177,8 @@ async fn send_to_peer(
     tracing::debug!(target: PERF_TARGET, %peer, frames, bytes,
         elapsed_ms = snapshot_start.elapsed().as_secs_f64() * 1000.0, "relay snapshot sent");
     drop(permit);
-    send_live(peer, &mut stream, receiver).await
+    let (mut requests, mut writer) = tokio::io::split(stream);
+    serve_live(peer, &mut writer, receiver, &mut requests, &link.cache).await
 }
 
 async fn send_snapshot(
@@ -162,7 +190,7 @@ async fn send_snapshot(
     }
     let mut writer = BufWriter::with_capacity(RELAY_BUFFER, stream);
     for tx in pending {
-        write_frame(&mut writer, &tx).await?;
+        offer(&mut writer, &tx).await?;
     }
     writer.flush().await
 }
@@ -191,10 +219,12 @@ async fn next_for_peer(
     }
 }
 
-async fn send_live(
+async fn serve_live(
     peer: SocketAddr,
     stream: &mut (impl AsyncWriteExt + Unpin),
     mut receiver: broadcast::Receiver<RelayTx>,
+    requests: &mut (impl AsyncReadExt + Unpin),
+    cache: &Cache,
 ) -> io::Result<()> {
     let report_traffic = tracing::enabled!(target: PERF_TARGET, tracing::Level::DEBUG);
     let mut sample_start = Instant::now();
@@ -202,7 +232,21 @@ async fn send_live(
     let mut bytes = 0;
     let mut writer = BufWriter::with_capacity(RELAY_BUFFER, stream);
     loop {
-        let tx = match timeout(HEARTBEAT_INTERVAL, next_for_peer(peer, &mut receiver)).await {
+        // A single-byte read is cancellation safe. Once started, finish the ID
+        // before selecting on the live queue again.
+        let mut key = [0; 32];
+        let event = tokio::select! {
+            first=requests.read(&mut key[..1])=>{
+                if first?==0{return Ok(())}
+                timeout(IO_TIMEOUT,requests.read_exact(&mut key[1..])).await??;
+                if let Some(tx)=cache.serve(&key){
+                    timeout(IO_TIMEOUT, send_body(&mut writer,&tx)).await??;
+                }
+                continue
+            }
+            event=timeout(HEARTBEAT_INTERVAL,next_for_peer(peer,&mut receiver))=>event,
+        };
+        let tx = match event {
             Ok(Ok(tx)) => tx,
             Ok(Err(error)) => return Err(relay_error(peer, error)),
             Err(_) => Bytes::new(),
@@ -253,7 +297,7 @@ async fn write_batch(
     first: Bytes,
     receiver: &mut broadcast::Receiver<RelayTx>,
 ) -> io::Result<(usize, usize)> {
-    write_frame(stream, &first).await?;
+    offer(stream, &first).await?;
     let mut count = 1;
     let mut bytes = first.len();
     for _ in 1..MAX_BATCH_FRAMES {
@@ -266,7 +310,7 @@ async fn write_batch(
         if tx.source == Some(peer) {
             continue;
         }
-        write_frame(stream, &tx.raw).await?;
+        offer(stream, &tx.raw).await?;
         count += 1;
         bytes += tx.raw.len();
     }
@@ -276,29 +320,72 @@ async fn write_batch(
 
 async fn receive_peer<F: Future<Output = ()>>(
     stream: TcpStream,
-    link: Link,
+    link: Relay,
     max_tx_bytes: u32,
     frame_budget: &Semaphore,
     submit: &impl Fn(RelayTx) -> F,
 ) -> io::Result<()> {
-    let (mut stream, authenticated) = timeout(HANDSHAKE_TIMEOUT, async {
-        let (mut stream, permit) = link.accept(stream).await?;
-        read_hello(&mut stream, link.domain).await?;
-        write_hello(&mut stream, link.domain).await?;
+    let (stream, authenticated) = timeout(HANDSHAKE_TIMEOUT, async {
+        let (mut stream, permit) = link.transport.accept(stream).await?;
+        read_hello(&mut stream, link.transport.domain).await?;
+        write_hello(&mut stream, link.transport.domain).await?;
         Ok::<_, io::Error>((stream, permit))
     })
     .await??;
 
+    let (mut reader, mut writer) = tokio::io::split(stream);
+    let (pull, mut requests) = link.cache.subscribe();
+    let send = send_requests(&mut writer, &mut requests);
+    let source = authenticated.as_ref().map(|(addr, _)| *addr);
+    let receive = receive_frames(
+        &mut reader,
+        source,
+        &link.cache,
+        &pull,
+        max_tx_bytes,
+        frame_budget,
+        submit,
+    );
+    tokio::select! { result=send=>result,result=receive=>result }
+}
+
+async fn send_requests(
+    writer: &mut (impl AsyncWriteExt + Unpin),
+    requests: &mut tokio::sync::mpsc::Receiver<Key>,
+) -> io::Result<()> {
+    while let Some(key) = requests.recv().await {
+        timeout(IO_TIMEOUT, async {
+            writer.write_all(&key).await?;
+            writer.flush().await
+        })
+        .await??;
+    }
+    Ok(())
+}
+
+async fn receive_frames<F: Future<Output = ()>>(
+    reader: &mut (impl AsyncReadExt + Unpin),
+    source: Option<SocketAddr>,
+    cache: &Cache,
+    pull: &tokio::sync::mpsc::Sender<Key>,
+    max_tx_bytes: u32,
+    frame_budget: &Semaphore,
+    submit: &impl Fn(RelayTx) -> F,
+) -> io::Result<()> {
     loop {
-        if let Some(frame) = timeout(
-            IO_TIMEOUT,
-            read_frame(&mut stream, max_tx_bytes, frame_budget),
-        )
-        .await??
-        {
+        let Some(frame) =
+            timeout(IO_TIMEOUT, read_frame(reader, max_tx_bytes, frame_budget)).await??
+        else {
+            continue;
+        };
+        if let Some(key) = frame.announcement() {
+            if cache.claim(key) {
+                pull.send(key).await.map_err(io::Error::other)?;
+            }
+        } else if frame.tx.len() < MIN_BODY || cache.receive(frame.tx.clone()) {
             submit(RelayTx {
                 raw: frame.tx,
-                source: authenticated.as_ref().map(|(addr, _)| *addr),
+                source,
             })
             .await;
         }
@@ -328,6 +415,24 @@ async fn read_hello(stream: &mut (impl AsyncReadExt + Unpin), domain: [u8; 32]) 
     Ok(())
 }
 
+async fn offer(stream: &mut (impl AsyncWriteExt + Unpin), tx: &[u8]) -> io::Result<()> {
+    if tx.len() < MIN_BODY {
+        return write_frame(stream, tx).await;
+    }
+    stream.write_u32(ANNOUNCE).await?;
+    stream.write_all(&tx_hash(tx)).await
+}
+
+async fn send_body(stream: &mut (impl AsyncWriteExt + Unpin), tx: &[u8]) -> io::Result<()> {
+    if let Some(data) = pack(tx) {
+        stream.write_u32(PACKED | data.len() as u32).await?;
+        stream.write_all(&data).await?;
+    } else {
+        write_frame(stream, tx).await?;
+    }
+    stream.flush().await
+}
+
 async fn write_frame(stream: &mut (impl AsyncWriteExt + Unpin), tx: &[u8]) -> io::Result<()> {
     let len = u32::try_from(tx.len())
         .map_err(|_| io::Error::other("transaction exceeds gossip frame range"))?;
@@ -337,17 +442,32 @@ async fn write_frame(stream: &mut (impl AsyncWriteExt + Unpin), tx: &[u8]) -> io
 
 #[derive(Debug)]
 struct InboundFrame<'a> {
+    announcement: bool,
     tx: Bytes,
     _permit: SemaphorePermit<'a>,
 }
 
+fn frame_kind(header: u32) -> (u32, bool, bool) {
+    if header == ANNOUNCE {
+        (32, true, false)
+    } else {
+        (header & !PACKED, false, header & PACKED != 0)
+    }
+}
+impl InboundFrame<'_> {
+    fn announcement(&self) -> Option<Key> {
+        self.announcement
+            .then(|| Key::try_from(self.tx.as_ref()).expect("fixed announcement"))
+    }
+}
 async fn read_frame<'a>(
     stream: &mut (impl AsyncReadExt + Unpin),
     max_tx_bytes: u32,
     frame_budget: &'a Semaphore,
 ) -> io::Result<Option<InboundFrame<'a>>> {
-    let len = stream.read_u32().await?;
-    if len == 0 {
+    let header = stream.read_u32().await?;
+    let (len, announcement, packed) = frame_kind(header);
+    if header == 0 {
         return Ok(None);
     }
     if len > max_tx_bytes {
@@ -362,7 +482,12 @@ async fn read_frame<'a>(
     let mut tx = vec![0; len as usize];
     stream.read_exact(&mut tx).await?;
     Ok(Some(InboundFrame {
-        tx: Bytes::from(tx),
+        announcement,
+        tx: if packed {
+            unpack(&tx, max_tx_bytes as usize)?
+        } else {
+            Bytes::from(tx)
+        },
         _permit: permit,
     }))
 }
@@ -426,9 +551,9 @@ mod tests {
         let second_task = tokio::spawn(run(
             second,
             vec![],
-            relay(2, 1, first.local_addr()?),
+            relay(2, 1, first.local_addr()?).into(),
             second_bus,
-            128,
+            160_000,
             Vec::new,
             move |tx| {
                 let delivered = delivered.clone();
@@ -438,10 +563,11 @@ mod tests {
                 }
             },
         ));
+        let store = Cache::default();
         let first_task = tokio::spawn(run(
             first,
             vec![second_addr],
-            relay(1, 2, second_addr),
+            Relay::new(relay(1, 2, second_addr), store.clone()),
             first_bus.clone(),
             128,
             || vec![Bytes::from_static(b"pending")],
@@ -460,6 +586,25 @@ mod tests {
                 .await
                 .unwrap(),
             Some(Bytes::from_static(b"new")),
+        );
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        let mut raw = vec![42; 97_241];
+        raw[..5].copy_from_slice(b"XMP1\x02");
+        let body = Bytes::from(format!("prefix:{}:suffix", STANDARD.encode(raw)));
+        store.remember(body.clone());
+        for _ in 0..2 {
+            first_bus.send(body.clone().into()).unwrap();
+        }
+        assert_eq!(
+            timeout(Duration::from_secs(3), messages.recv())
+                .await
+                .unwrap(),
+            Some(body)
+        );
+        assert!(
+            timeout(Duration::from_millis(100), messages.recv())
+                .await
+                .is_err()
         );
         first_task.abort();
         second_task.abort();
@@ -531,7 +676,7 @@ mod tests {
     async fn wrong_protocol_is_rejected_even_for_the_same_chain() {
         let (mut client, mut server) = duplex(128);
         let domain = [1; 32];
-        client.write_all(b"XIANTX02").await.unwrap();
+        client.write_all(b"XIANTX01").await.unwrap();
         client.write_all(&domain).await.unwrap();
         assert_eq!(
             read_hello(&mut server, domain).await.unwrap_err().kind(),
@@ -596,6 +741,25 @@ mod tests {
         assert_eq!(budget.available_permits(), 0);
         drop(frame);
         assert_eq!(budget.available_permits(), 1);
+    }
+
+    #[tokio::test]
+    async fn big_frames_announce_before_sending_bytes() {
+        let mut sink = Sink::default();
+        let data = vec![42; 500];
+        send_snapshot(&mut sink, vec![data.clone().into()])
+            .await
+            .unwrap();
+        assert_eq!(sink.bytes.len(), 36);
+        assert_eq!(sink.bytes[4..], crate::store::tx_hash(&data));
+    }
+    async fn send_live(
+        peer: SocketAddr,
+        stream: &mut Sink,
+        rx: broadcast::Receiver<RelayTx>,
+    ) -> io::Result<()> {
+        let (_hold, mut requests) = duplex(32);
+        serve_live(peer, stream, rx, &mut requests, &Cache::default()).await
     }
 
     #[derive(Default)]
@@ -685,8 +849,13 @@ mod tests {
         let mut expected = Vec::new();
         for size in std::iter::repeat_n(1, MAX_BATCH_FRAMES + 1).chain([0, RELAY_BUFFER + 1, 2]) {
             let tx = Bytes::from(vec![42; size]);
-            expected.extend_from_slice(&(size as u32).to_be_bytes());
-            expected.extend_from_slice(&tx);
+            if size >= MIN_BODY {
+                expected.extend_from_slice(&ANNOUNCE.to_be_bytes());
+                expected.extend_from_slice(&tx_hash(&tx));
+            } else {
+                expected.extend_from_slice(&(size as u32).to_be_bytes());
+                expected.extend_from_slice(&tx);
+            }
             bus.send(tx.into()).unwrap();
         }
         drop(bus);

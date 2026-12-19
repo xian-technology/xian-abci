@@ -226,7 +226,7 @@ pub async fn run(settings: Settings) -> Result<()> {
     let gossip = crate::gossip::run(
         mempool_listener,
         settings.mempool_peers,
-        transport.relay.clone(),
+        crate::gossip::Relay::new(transport.relay.clone(), backend.cache().clone()),
         outbound,
         MAX_TX_BYTES,
         move || snapshot.candidates(MAX_PENDING_BYTES),
@@ -307,6 +307,7 @@ struct Host {
     verifier: XianVerifier,
     round: Round,
     checked: BTreeMap<BlockId, (Round, Validity)>,
+    attempted_compact: bool,
     stream_sequence: u64,
 }
 
@@ -332,6 +333,7 @@ impl Host {
             verifier,
             round: Round::new(0),
             checked,
+            attempted_compact: false,
             stream_sequence: 0,
         })
     }
@@ -397,8 +399,15 @@ impl Host {
                         height == self.height(),
                         "Malachite requested an unexpected proposal height"
                     );
-                    let (id, part) = self.build_part(round).await?;
+                    let (id, mut part) = self.build_part(round).await?;
                     let _ = reply.send(LocallyProposedValue::new(height, round, id));
+                    // Re-streams and subsequent rounds always have the canonical full value.
+                    if round == Round::ZERO
+                        && let Some(data) = self.backend.cache().compact(&part.block, id)
+                    {
+                        tracing::debug!(target:"xian_malachite::perf",full=part.block.len(),compact=data.len(),"compact proposal");
+                        part.block = data;
+                    }
                     self.publish(channels, id, part).await?;
                 }
                 AppMsg::ReceivedProposalPart { part, reply, .. } => {
@@ -591,7 +600,7 @@ impl Host {
 
     async fn receive_part(
         &mut self,
-        part: ProposalPart,
+        mut part: ProposalPart,
         channels: &Channels<XianContext>,
     ) -> Result<Option<ProposedValue<XianContext>>> {
         let Some(round) = part.round.as_u32() else {
@@ -615,7 +624,7 @@ impl Host {
         {
             return Ok(None);
         }
-        let id = BlockId::from_block_bytes(&part.block);
+        let id = crate::compact::identifier(&part.block);
         if let Some((_, validity)) = self.checked.get(&id) {
             return Ok(Some(proposed(&part, id, *validity)));
         }
@@ -629,6 +638,27 @@ impl Host {
         }
         if !snapshot.admit(part.height, part.round, &id) {
             return Ok(None);
+        }
+        if crate::compact::is_compact(&part.block) {
+            // The signature authenticates the canonical ID, not the transport
+            // hints. Never spend another repair window on a replay at this height.
+            if round != 0 || self.attempted_compact {
+                return Ok(None);
+            }
+            self.attempted_compact = true;
+            let Some(full) = self
+                .backend
+                .cache()
+                .expand(&part.block, id, self.backend.genesis_data().block_bytes)
+                .await
+            else {
+                tracing::debug!(target:"xian_malachite::perf",%id,"compact proposal unavailable");
+                return Ok(None);
+            };
+            if full.len() > MAX_PROPOSAL_BYTES {
+                return Ok(None);
+            }
+            part.block = full;
         }
         let Ok(value) = BlockValue::decode(&part.block) else {
             return Ok(None);
@@ -751,6 +781,7 @@ impl Host {
         self.backend.set_catching_up(synced);
         self.state = next;
         self.checked.clear();
+        self.attempted_compact = false;
         Ok(())
     }
 

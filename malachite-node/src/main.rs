@@ -1,6 +1,7 @@
 mod abci;
 mod backend;
 mod chain;
+mod compact;
 mod config;
 mod consensus;
 mod gossip;

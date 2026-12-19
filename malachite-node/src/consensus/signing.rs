@@ -32,18 +32,12 @@ fn part_sign_bytes(
     round: Round,
     valid_round: Round,
     proposer: Address,
-    block: &[u8],
+    id: BlockId,
 ) -> Result<Vec<u8>, SigningError> {
     signing_bytes(
         domain,
         Purpose::Part,
-        &(
-            height,
-            round,
-            valid_round,
-            proposer,
-            BlockId::from_block_bytes(block),
-        ),
+        &(height, round, valid_round, proposer, id),
     )
 }
 
@@ -169,7 +163,14 @@ impl XianSigner {
         block: Bytes,
     ) -> Result<ProposalPart, SigningError> {
         self.check_author(proposer, valid_proposal_scope(height, round, valid_round))?;
-        let bytes = part_sign_bytes(self.domain, height, round, valid_round, proposer, &block)?;
+        let bytes = part_sign_bytes(
+            self.domain,
+            height,
+            round,
+            valid_round,
+            proposer,
+            BlockId::from_block_bytes(&block),
+        )?;
         Ok(ProposalPart {
             height,
             round,
@@ -375,7 +376,7 @@ impl XianVerifier {
             part.round,
             part.valid_round,
             part.proposer,
-            &part.block,
+            crate::compact::identifier(&part.block),
         )?;
         if key.verifies(&bytes, &part.signature) {
             Ok(())

@@ -69,6 +69,7 @@ impl Drop for Claim<'_> {
 
 struct Inner {
     relays: Inflight,
+    cache: crate::compact::Cache,
     app: Mutex<Application>,
     admission: Mutex<Admission>,
     reader: ReadApplication,
@@ -97,6 +98,7 @@ impl Backend {
         let (address, node_id, moniker) = identity;
         Self(Arc::new(Inner {
             relays: Inflight::default(),
+            cache: Default::default(),
             reader: app.reader(),
             app: Mutex::new(app),
             admission: Mutex::new(admission),
@@ -111,6 +113,10 @@ impl Backend {
             read_slots: Arc::new(Semaphore::new(MAX_PENDING_READS)),
             catching_up: AtomicBool::new(true),
         }))
+    }
+
+    pub fn cache(&self) -> &crate::compact::Cache {
+        &self.0.cache
     }
 
     pub fn genesis_data(&self) -> &Genesis {
@@ -270,6 +276,7 @@ impl Backend {
                 .insert(raw.clone(), Instant::now());
             match outcome {
                 Insert::Accepted => {
+                    self.cache().remember(raw.clone());
                     let _ = self.0.outbound.send(tx);
                 }
                 Insert::Duplicate => {}
