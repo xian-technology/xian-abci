@@ -43,6 +43,9 @@ pub struct Application {
     socket: PathBuf,
 }
 
+/// A dedicated stream with no consensus operations.
+pub struct Admission(Connection);
+
 pub struct ReadApplication {
     socket: PathBuf,
 }
@@ -106,6 +109,16 @@ impl Application {
         })
     }
 
+    pub async fn admission(&self) -> Result<Admission> {
+        let connection = timeout(OPEN_TIMEOUT, async {
+            let stream = UnixStream::connect(&self.socket).await?;
+            Connection::open(stream, native::Role::Admission).await
+        })
+        .await
+        .context("timed out opening the application admission connection")??;
+        Ok(Admission(connection))
+    }
+
     pub fn reader(&self) -> ReadApplication {
         ReadApplication {
             socket: self.socket.clone(),
@@ -145,12 +158,21 @@ impl Application {
     methods! {
         info: Info(wire::RequestInfo) -> native::ApplicationInfo,
         init_chain: InitChain(wire::RequestInitChain) -> wire::ResponseInitChain,
-        check_tx: CheckTx(wire::RequestCheckTx) -> wire::ResponseCheckTx,
         prepare_proposal: PrepareProposal(wire::RequestPrepareProposal) -> wire::ResponsePrepareProposal,
         process_proposal: ProcessProposal(wire::RequestProcessProposal) -> wire::ResponseProcessProposal,
         finalize_block: FinalizeBlock(native::FinalizeBlock) -> wire::ResponseFinalizeBlock,
         commit_block: CommitBlock(native::CommitBlock) -> native::Checkpoint,
         recheck_batch: RecheckBatch(native::RecheckBatch) -> native::RecheckResult,
+    }
+}
+
+impl Admission {
+    async fn call(&mut self, value: request::Value) -> Result<response::Value> {
+        self.0.call(value).await
+    }
+
+    methods! {
+        check_tx: CheckTx(wire::RequestCheckTx) -> wire::ResponseCheckTx,
     }
 }
 

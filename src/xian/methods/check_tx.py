@@ -57,7 +57,7 @@ def _validate_live(self, tx, raw_tx):
         )
 
 
-def _check_compact(self, raw_tx, cache, storage):
+def _check_compact(self, raw_tx, cache, storage, *, committed_only=False):
     validate_raw_tx_size(raw_tx, self.max_tx_bytes)
 
     def live(**kwargs):
@@ -72,7 +72,7 @@ def _check_compact(self, raw_tx, cache, storage):
             )
 
     if live():
-        return
+        return True
     registry = registry_for_app(self)
     with self.profiler.scope("check_tx_static_admission"):
         tx = decode_and_validate_transaction_static_bytes(
@@ -83,8 +83,26 @@ def _check_compact(self, raw_tx, cache, storage):
     # The native snapshot must match exactly the authority used by the verifier.
     authority = registry.committed_authority(tx["payload"]["sender"])
     if not hasattr(cache, "account_document") or not live(authority=authority):
+        if committed_only:
+            return False
         _validate_live(self, tx, raw_tx)
         cache.remember_account(raw_tx, *authority)
+    return True
+
+
+def check_executing_parent(self, raw_tx, storage):
+    """Check compact spends against committed LMDB only. Defer irregular state."""
+    cache = self.transaction_admission_cache
+    if cache is None or cache.chain_id != self.chain_id or not raw_tx.startswith(COMPACT_PREFIX):
+        return None
+    try:
+        if _check_compact(self, raw_tx, cache, storage, committed_only=True):
+            return ResponseCheckTx(code=c.OkCode)
+    except Exception as error:
+        if isinstance(error, ValueError):
+            error = TransactionException(str(error))
+        return _rejected_check_tx(self, error=error, raw_tx=raw_tx)
+    return None
 
 
 def _admit_or_decode(self, raw_tx):

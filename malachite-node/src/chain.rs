@@ -320,20 +320,6 @@ impl<'a> BlockCommit<'a> {
         Ok(result)
     }
 
-    pub async fn persist(
-        &mut self,
-        app: &mut Application,
-        certificate: ExtendedCertificate,
-        value_bytes: Bytes,
-        value: &BlockValue,
-        request: native::FinalizeBlock,
-    ) -> Result<(ChainState, TransactionIndex)> {
-        let decision = self
-            .prepare_decision(app, certificate, value_bytes, value, request)
-            .await?;
-        self.commit_decision(app, &decision, value).await
-    }
-
     async fn certified_value(
         &self,
         decision: &Decision,
@@ -462,7 +448,7 @@ impl<'a> BlockCommit<'a> {
             .map(|(state, _)| state)
     }
 
-    async fn prepare_decision(
+    pub async fn prepare_decision(
         &mut self,
         app: &mut Application,
         certificate: ExtendedCertificate,
@@ -493,7 +479,7 @@ impl<'a> BlockCommit<'a> {
         })
     }
 
-    async fn commit_decision(
+    pub async fn commit_decision(
         &self,
         app: &mut Application,
         decision: &Decision,

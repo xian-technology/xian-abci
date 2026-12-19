@@ -666,7 +666,7 @@ async fn mempool_count_reports_pending_transactions_without_payloads() {
 }
 
 #[tokio::test]
-async fn sync_submissions_wait_in_the_bounded_rpc_queue_during_a_block() {
+async fn sync_submissions_overlap_execution_but_wait_through_publication() {
     use crate::abci::{Application, native, wire};
     use crate::backend::Backend;
     use crate::config::Genesis;
@@ -684,6 +684,25 @@ async fn sync_submissions_wait_in_the_bounded_rpc_queue_during_a_block() {
     let listener = UnixListener::bind(&socket).unwrap();
     let server = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
+        let length = stream.read_u8().await.unwrap();
+        let mut frame = vec![0; usize::from(length)];
+        stream.read_exact(&mut frame).await.unwrap();
+        let Some(native::request::Value::Open(open)) =
+            native::Request::decode(frame.as_slice()).unwrap().value
+        else {
+            panic!("missing consensus open")
+        };
+        assert_eq!(open.role, native::Role::Consensus as i32);
+        stream
+            .write_all(
+                &native::Response {
+                    value: Some(native::response::Value::Open(open)),
+                }
+                .encode_length_delimited_to_vec(),
+            )
+            .await
+            .unwrap();
+        let (mut stream, _) = listener.accept().await.unwrap();
         for expected in 0..=SUBMISSIONS {
             let length = stream.read_u8().await.unwrap();
             let mut payload = vec![0; usize::from(length)];
@@ -692,7 +711,7 @@ async fn sync_submissions_wait_in_the_bounded_rpc_queue_during_a_block() {
             let response = native::Response {
                 value: Some(match request {
                     Some(native::request::Value::Open(open)) if expected == 0 => {
-                        assert_eq!(open.role, native::Role::Consensus as i32);
+                        assert_eq!(open.role, native::Role::Admission as i32);
                         native::response::Value::Open(open)
                     }
                     Some(native::request::Value::CheckTx(_)) if expected != 0 => {
@@ -722,15 +741,18 @@ async fn sync_submissions_wait_in_the_bounded_rpc_queue_during_a_block() {
     };
     let (network, _requests) = mpsc::channel(1);
     let (outbound, _relay) = broadcast::channel(1);
+    let admission = application.admission().await.unwrap();
     let backend = Arc::new(Backend::new(
         application,
+        admission,
         Store::open(home.path()).unwrap(),
         genesis,
         (Some(address), "peer".into(), "test".into()),
         network,
         outbound,
     ));
-    let block = backend.app("test").await;
+    let _executing = backend.app("test").await;
+    let publishing = backend.pause_admission().await;
     let service = router(backend.clone());
     let mut pending = JoinSet::new();
     for index in 0..SUBMISSIONS {
@@ -747,7 +769,7 @@ async fn sync_submissions_wait_in_the_bounded_rpc_queue_during_a_block() {
             .is_err(),
         "a submission was rejected instead of waiting for the application"
     );
-    drop(block);
+    drop(publishing);
     for _ in 0..SUBMISSIONS {
         let reply = timeout(Duration::from_secs(2), pending.join_next())
             .await
@@ -761,7 +783,7 @@ async fn sync_submissions_wait_in_the_bounded_rpc_queue_during_a_block() {
     }
     server.await.unwrap();
 
-    let _block = backend.app("test").await;
+    let _publication = backend.pause_admission().await;
     timeout(
         Duration::from_secs(1),
         backend.admit_peer(bytes::Bytes::from_static(&[0]).into()),

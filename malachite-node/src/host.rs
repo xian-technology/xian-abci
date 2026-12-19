@@ -210,8 +210,10 @@ pub async fn run(settings: Settings) -> Result<()> {
         .map_err(|error| anyhow!("{error:#}"))?;
 
     let (outbound, _) = broadcast::channel(32);
+    let admission = app.admission().await?;
     let backend = Backend::new(
         app,
+        admission,
         store,
         genesis,
         (validator, peer.to_string(), moniker),
@@ -729,18 +731,22 @@ impl Host {
         );
         let value = BlockValue::decode(&bytes)?;
         // The parent is fixed for this decision. Check the certificate and
-        // evidence and build the request before excluding CheckTx.
+        // evidence and build the request before taking the consensus lock.
         let mut commit = self.block_commit();
         let request = commit.finalize_request(&value, id).await?;
         let mut app = self.backend.app("decide").await;
-        let (next, indexed) = commit
-            .persist(&mut app, certificate, bytes, &value, request)
+        let decision = commit
+            .prepare_decision(&mut app, certificate, bytes, &value, request)
             .await?;
+        // Drain the last parent-state check before the committed head changes.
+        let admission = self.backend.pause_admission().await;
+        let (next, indexed) = commit.commit_decision(&mut app, &decision, &value).await?;
         if next.next_validators != self.state.next_validators {
             transport.enforce(&next.next_validators)?;
         }
         self.backend.finish_block(&value.txs, indexed);
         self.backend.recheck(&mut app, &next).await?;
+        drop(admission);
         drop(app);
         self.backend.set_catching_up(synced);
         self.state = next;

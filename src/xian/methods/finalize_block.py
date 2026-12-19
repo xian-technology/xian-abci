@@ -1,6 +1,9 @@
+import asyncio
 import json
+from functools import partial
 
 from loguru import logger
+from xian_vm_core import BlockState
 
 from tendermint.abci.types_pb2 import Event, EventAttribute, ExecTxResult, ResponseFinalizeBlock
 from xian.account_registry import registry_for_app
@@ -271,6 +274,34 @@ def _decode_block_transactions(self, req, *, height: int, block_hash: str):
     return decoded_entries, decoded_txs
 
 
+async def _run_transactions(self, entries, *, height, block_hash):
+    # The worker owns the entire VM run, including creation and disposal of
+    # the thread-local executor. The event loop only reads committed LMDB.
+    if not entries or not self.malachite or self.profiler.enabled:
+        return _execute_block_transactions(self, entries, height=height, block_hash=block_hash)
+    environment, _ = self.client.raw_driver.committed_storage()
+    work = asyncio.get_running_loop().run_in_executor(
+        None,
+        partial(_execute_block_transactions, self, entries, height=height, block_hash=block_hash),
+    )
+    self._admission_parent = (environment, BlockState())
+    try:
+        # Never release the transition lock while the worker still owns the
+        # overlay, even if the consensus connection is cancelled repeatedly.
+        cancelled = False
+        while not work.done():
+            try:
+                await asyncio.shield(work)
+            except asyncio.CancelledError:
+                cancelled = True
+        result = work.result()
+        if cancelled:
+            raise asyncio.CancelledError
+        return result
+    finally:
+        self._admission_parent = None
+
+
 def _execute_block_transactions(
     self,
     decoded_entries: list[dict],
@@ -508,7 +539,7 @@ async def finalize_block(self, req) -> ResponseFinalizeBlock:
     )
 
     with self.profiler.scope("finalize_tx_loop", block_scoped=True):
-        processed_entries = _execute_block_transactions(
+        processed_entries = await _run_transactions(
             self,
             decoded_entries,
             height=height,

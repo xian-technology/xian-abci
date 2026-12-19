@@ -7,6 +7,7 @@ enum Role {
   ROLE_UNSPECIFIED = 0;
   ROLE_CONSENSUS = 1;
   ROLE_READ = 2;
+  ROLE_ADMISSION = 3;
 }
 
 message Open {

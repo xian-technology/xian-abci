@@ -454,6 +454,23 @@ def test_unix_application_reports_committed_state_after_process_restart(tmp_path
             assert socket_path.stat().st_mode & 0o077 == 0
             await open_role(reader, writer, native.ROLE_CONSENSUS)
             initialized = await call(reader, writer, native.Request(init_chain=init), "init_chain")
+            admission, submit = await asyncio.open_unix_connection(socket_path)
+            await open_role(admission, submit, native.ROLE_ADMISSION)
+            other, duplicate = await asyncio.open_unix_connection(socket_path)
+            requested = native.Open(version=1, role=native.ROLE_ADMISSION)
+            assert "admission" in await call(
+                other, duplicate, native.Request(open=requested), "error"
+            )
+            duplicate.close()
+            await duplicate.wait_closed()
+            assert "admission" in await call(
+                admission, submit, native.Request(init_chain=init), "error"
+            )
+            invalid = native.Request()
+            invalid.check_tx.tx = b"bad"
+            assert (await call(admission, submit, invalid, "check_tx")).code != 0
+            submit.close()
+            await submit.wait_closed()
             time = Timestamp(seconds=init.time.seconds + 1, nanos=init.time.nanos)
             block = RequestFinalizeBlock(height=1, time=time, hash=b"\x01" * 32)
             parent = native.Checkpoint(app_hash=initialized.app_hash)

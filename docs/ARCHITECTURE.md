@@ -46,7 +46,12 @@ Dependency direction:
 
 The Rust node and application negotiate a versioned protobuf protocol over a
 private Unix socket. The node owns consensus and the transaction queue. One
-consensus session drives admission, proposal validation and block execution.
+consensus session drives proposal validation, block execution and rechecks.
+A single separate CheckTx session serves new submissions and peer relays.
+While the worker executes a block, compact spends can read committed LMDB
+with an empty overlay on the event loop. Requests requiring the live driver
+wait for the transition lock. Application profiling keeps execution on the
+event loop so the profiler sees one ordered sequence of scopes.
 Public application reads use independent, bounded read sessions and the RPC
 checks their height against the Rust publication head. Read sessions can
 close independently of the consensus session.
@@ -54,7 +59,9 @@ close independently of the consensus session.
 The consensus host checks parent votes and evidence and prepares the
 finalization request before acquiring exclusive application access.
 Finalization, durable staging, commit, publication and mempool reconciliation
-stay serialized. The journal writes the decision directly into reserved
+stay serialized. Before staging, the node drains the last admission check
+and holds the admission lock through publication and queue reconciliation.
+The journal writes the decision directly into reserved
 database space and indexes the earliest position for each transaction hash.
 The relay reuses the last two committed indexes to drop late peer copies.
 In-flight peer requests for the same hash share one admission attempt.

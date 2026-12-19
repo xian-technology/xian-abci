@@ -28,6 +28,7 @@ _CONSENSUS_METHODS = {
     "recheck_batch": "recheck_decided_batch",
     "check_tx": "_check_tx",
 }
+_ADMISSION_METHODS = {"check_tx": "_check_tx"}
 _READ_METHODS = {"info": "malachite_info", "query": "query"}
 
 
@@ -40,6 +41,7 @@ class MalachiteApplicationServer(ABCIServer):
     def __init__(self, app, socket_path):
         super().__init__(app, socket_path)
         self._has_consensus = False
+        self._has_admission = False
         self._readers = 0
 
     async def _handler(self, reader, writer):
@@ -50,12 +52,14 @@ class MalachiteApplicationServer(ABCIServer):
                 return
             if hello.role == wire.ROLE_READ:
                 await self._serve_reader(reader, writer, hello)
+            elif hello.role == wire.ROLE_ADMISSION:
+                await self._serve_admission(reader, writer, hello)
             elif hello.role != wire.ROLE_CONSENSUS or self._has_consensus:
                 await _send(writer, wire.Response(error="consensus connection unavailable"))
             else:
                 self._has_consensus = owns_consensus = True
                 await _send(writer, wire.Response(open=hello))
-                await self._serve_consensus(reader, writer)
+                await self._serve_stream(reader, writer, _CONSENSUS_METHODS, "consensus", MAX_FRAME)
         except (asyncio.IncompleteReadError, ConnectionError):
             pass
         except (ValueError, DecodeError, TimeoutError) as error:
@@ -79,6 +83,19 @@ class MalachiteApplicationServer(ABCIServer):
         await _send(writer, wire.Response(error="expected a Malachite v1 open frame"))
         return None
 
+    async def _serve_admission(self, reader, writer, hello):
+        if not self._has_consensus or self._has_admission:
+            await _send(writer, wire.Response(error="admission connection unavailable"))
+            return
+        self._has_admission = True
+        try:
+            await _send(writer, wire.Response(open=hello))
+            await self._serve_stream(
+                reader, writer, _ADMISSION_METHODS, "admission", MAX_READ_REQUEST
+            )
+        finally:
+            self._has_admission = False
+
     async def _serve_reader(self, reader, writer, hello):
         if self._readers >= MAX_READERS:
             await _send(writer, wire.Response(error="too many Malachite readers"))
@@ -92,10 +109,10 @@ class MalachiteApplicationServer(ABCIServer):
         finally:
             self._readers -= 1
 
-    async def _serve_consensus(self, reader, writer):
+    async def _serve_stream(self, reader, writer, methods, role, limit):
         while True:
-            request = await read_message(reader, wire.Request, max_bytes=MAX_FRAME)
-            await _send(writer, await self._dispatch(request, _CONSENSUS_METHODS, "consensus"))
+            request = await read_message(reader, wire.Request, max_bytes=limit)
+            await _send(writer, await self._dispatch(request, methods, role))
 
     async def _dispatch(self, request, methods, role):
         kind = request.WhichOneof("value")

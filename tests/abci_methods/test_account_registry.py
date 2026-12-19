@@ -1,10 +1,12 @@
 """Real ABCI/storage migration rehearsals. All keys are ephemeral test keys."""
 
+import asyncio
 import base64
 import copy
 import hashlib
 import json
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -584,6 +586,79 @@ def transfer(to: str, amount: int):
             RequestPrepareProposal(txs=[high, middle, change, low], max_tx_bytes=100000)
         )
         self.assertEqual(list(prepared.txs), [middle, high, change])
+
+    def test_committed_parent_during_execution_defers_unsafe_checks(self):
+        from types import SimpleNamespace
+
+        from xian.methods.check_tx import check_executing_parent
+
+        self.driver.set(POLICY_KEY, {"version": 2, "transition_chi": 1000})
+        self.driver.set(RECORD_PREFIX + self.sender, self.current.to_dict())
+        self.driver.commit()
+        spend = self.hybrid_tx(5)
+        raw = hybrid.compact_transaction(
+            canonical_json_text(spend["payload"]).encode(),
+            bytes.fromhex(spend["metadata"]["auth"]["signature"]),
+        )
+        storage = self.driver.committed_storage()
+        self.assertIsNone(check_executing_parent(self.app, b"{}", storage))
+        # Neither an unsupported cache nor a native live-check miss may
+        # fall through into the driver's pending block overlay.
+        for cache in (
+            None,
+            SimpleNamespace(chain_id="other"),
+            SimpleNamespace(chain_id=self.app.chain_id, check_account_live=lambda *a, **k: False),
+        ):
+            with patch.object(self.app, "transaction_admission_cache", cache):
+                self.assertIsNone(check_executing_parent(self.app, raw, storage))
+
+    async def test_compact_admission_uses_committed_parent_during_execution(self):
+        self.driver.set(POLICY_KEY, {"version": 2, "transition_chi": 1000})
+        self.driver.set(RECORD_PREFIX + self.sender, self.current.to_dict())
+        self.driver.commit()
+        self.app.malachite = True
+        spend = self.hybrid_tx(5)
+        raw = hybrid.compact_transaction(
+            canonical_json_text(spend["payload"]).encode(),
+            bytes.fromhex(spend["metadata"]["auth"]["signature"]),
+        )
+        entered = threading.Event()
+        release = threading.Event()
+
+        def run(*args, **kwargs):
+            entered.set()
+            assert release.wait(5)
+            return []
+
+        from xian.methods.finalize_block import _run_transactions
+
+        async def execute():
+            async with self.app._state_transition_lock:
+                await _run_transactions(self.app, [{"tx": spend}], height=2, block_hash="aa")
+
+        self.driver.set(f"__n.{self.sender}:", 7)
+        with patch("xian.methods.finalize_block._execute_block_transactions", run):
+            block = asyncio.create_task(execute())
+            try:
+                self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+                self.assertEqual((await asyncio.wait_for(self.app.check_tx(raw), 1)).code, 0)
+                bad = bytearray(raw)
+                bad[50] ^= 1
+                self.assertNotEqual(
+                    (await asyncio.wait_for(self.app.check_tx(bytes(bad)), 1)).code, 0
+                )
+                recheck = asyncio.create_task(self.app.check_tx(raw, recheck=True))
+                block.cancel()
+                await asyncio.sleep(0)
+                self.assertFalse(recheck.done())
+                self.assertTrue(self.app._state_transition_lock.locked())
+            finally:
+                release.set()
+                await asyncio.gather(block, return_exceptions=True)
+        self.assertTrue(block.cancelled())
+        await asyncio.wait_for(recheck, 1)
+        self.driver.commit()
+        self.assertNotEqual((await self.app.check_tx(raw)).code, 0)
 
     async def test_strict_recheck_reuses_authentication_and_reads_live_state(self):
         self.app.tx_fee_policy = TxFeePolicy.paid_metered()

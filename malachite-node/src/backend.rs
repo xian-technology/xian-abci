@@ -11,7 +11,7 @@ use prost::Message;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, MutexGuard, Semaphore, broadcast, mpsc, watch};
 
-use crate::abci::{Application, ReadApplication, native, wire};
+use crate::abci::{Admission, Application, ReadApplication, native, wire};
 use crate::chain::{ExtendedCertificate, format_time};
 use crate::config::{Genesis, MAX_TX_BYTES, read_validator_updates};
 use crate::consensus::{
@@ -70,6 +70,7 @@ impl Drop for Claim<'_> {
 struct Inner {
     relays: Inflight,
     app: Mutex<Application>,
+    admission: Mutex<Admission>,
     reader: ReadApplication,
     pub store: Store,
     pub genesis: Genesis,
@@ -86,6 +87,7 @@ struct Inner {
 impl Backend {
     pub fn new(
         app: Application,
+        admission: Admission,
         store: Store,
         genesis: Genesis,
         identity: (Option<Address>, String, String),
@@ -97,6 +99,7 @@ impl Backend {
             relays: Inflight::default(),
             reader: app.reader(),
             app: Mutex::new(app),
+            admission: Mutex::new(admission),
             store,
             genesis,
             address,
@@ -123,6 +126,12 @@ impl Backend {
         let app = self.0.app.lock().await;
         tracing::trace!(operation, elapsed = ?started.elapsed(), "application lock wait");
         app
+    }
+
+    /// The consensus task holds this guard through publication and recheck.
+    /// Admission never needs the consensus stream or its lock.
+    pub async fn pause_admission(&self) -> MutexGuard<'_, Admission> {
+        self.0.admission.lock().await
     }
 
     async fn ensure_read_published(&self, application_height: i64) -> Result<(), RpcError> {
@@ -202,7 +211,7 @@ impl Backend {
             }
         }
         // The relay's inbound frame permit bounds outstanding work. The
-        // later check under the application lock covers concurrent inserts.
+        // later check under the admission lock covers concurrent inserts.
         if let Err(error) = self.check_and_enqueue(tx, Some(hash)).await {
             tracing::warn!(%error, "relay transaction admission failed");
         }
@@ -219,7 +228,9 @@ impl Backend {
                 "transaction exceeds the node size limit or is empty",
             ));
         }
-        let mut app = self.app("check_tx").await;
+        let started = Instant::now();
+        let mut app = self.0.admission.lock().await;
+        tracing::trace!(operation = "check_tx", elapsed = ?started.elapsed(), "application lock wait");
         {
             let mut pool = self.0.pool.write().expect("mempool lock");
             pool.expire(Instant::now());

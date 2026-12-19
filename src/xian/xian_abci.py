@@ -280,6 +280,7 @@ class Xian:
         # Stage those writes outside the live driver so CheckTx can drain
         # against committed state without deadlocking the commit boundary.
         self._state_transition_lock = asyncio.Lock()
+        self._admission_parent = None
         self._pending_commit_driver_state = None
         self.block_committed = asyncio.Event()
 
@@ -510,6 +511,10 @@ class Xian:
         Guardian of the mempool: every node runs CheckTx before letting a transaction into its local mempool.
         The transaction may come from an external user or another node
         """
+        if not recheck and self._admission_parent is not None:
+            result = check_tx.check_executing_parent(self, raw_tx, self._admission_parent)
+            if result is not None:
+                return result
         queued_at = time.perf_counter_ns() if self.profiler.enabled else None
         async with self._state_transition_lock:
             if queued_at is not None:
