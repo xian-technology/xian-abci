@@ -136,28 +136,33 @@ def test_free_execution_charges_nothing_for_unused_chi(processor):
 
 
 def test_filling_a_block_by_supplied_chi_costs_half_of_the_block(tmp_path):
-    """The B-censorship block: three senders, 166,666 supplied chi each."""
+    """Fill the default block with ten equally sized reservations."""
     processor = make_processor(tmp_path, balance=10_000, rate=RATE)
     driver = processor.client.raw_driver
     driver.set_contract_from_source("con_waste", PROBE)
-    driver.set("currency.balances:carol", 10_000)
+    senders = [f"sender{i}" for i in range(10)]
+    for sender in senders:
+        driver.set(f"currency.balances:{sender}", 10_000)
     driver.commit()
     try:
-        senders = ("alice", "bob", "carol")
         before = supply(driver, senders)
         txs = [
-            tx(sender=sender, contract="con_waste", function="touch", budget=166_666)
+            tx(sender=sender, contract="con_waste", function="touch", budget=150_000)
             for sender in senders
         ]
+        policy = TxFeePolicy.paid_metered()
+        for transaction in txs:
+            policy.validate_tx(transaction)
+        assert sum(policy.tx_chi_supplied(t) for t in txs) == DEFAULT_MAX_BLOCK_CHI
         responses = processor.process_block(
             txs,
             [transaction_bytes(transaction) for transaction in txs],
-            fee_policy=TxFeePolicy.paid_metered(),
+            fee_policy=policy,
         )
         paid = before - supply(driver, senders)
         charged = sum(response["tx_result"]["chi_used"] for response in responses)
         assert paid == ContractingDecimal(charged) / RATE
-        assert charged >= (DEFAULT_MAX_BLOCK_CHI - 3 * 100) // 2
+        assert charged >= DEFAULT_MAX_BLOCK_CHI // 2
     finally:
         driver.close()
 

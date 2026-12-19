@@ -220,6 +220,41 @@ class GovernedStatePatchTests(unittest.IsolatedAsyncioTestCase):
             app.simulator.max_chi,
         )
 
+    async def test_governance_can_change_only_the_block_cap(self):
+        driver = self.app.client.raw_driver
+        original = self.app.tx_fee_policy
+        self.assertEqual(original.max_block_chi, 1_500_000)
+        driver.set(FEE_POLICY_KEY, original.to_state())
+        driver.set(CHI_MINIMUMS_KEY, original.minimums.to_state())
+        driver.commit()
+        self.app.state_root_cache.rebuild_from_driver(driver)
+        reduced = original.to_state() | {"max_block_chi": 500_000}
+        self.write_bundle(
+            {
+                "version": 1,
+                "patch_id": "reduce-block-cap",
+                "activation_height": 12,
+                "changes": [{"key": FEE_POLICY_KEY, "value": reduced}],
+            }
+        )
+        await self.approve_patch(patch_id="reduce-block-cap", activation_height=12)
+        await self.finalize_block(11)
+        self.assertTrue(self.app.tx_fee_policy.fits_block(1_500_000))
+        await self.handler.process("finalize_block", self.create_finalize_block_request(12))
+        self.assertEqual(self.app.tx_fee_policy, original)
+        await self.handler.process("commit", Request(commit=RequestCommit()))
+        active = self.app.tx_fee_policy
+        self.assertEqual(active.to_state(), reduced)
+        self.assertEqual(active.minimums, original.minimums)
+        self.assertTrue(active.fits_block(500_000))
+        self.assertFalse(active.fits_block(500_001))
+        await self.app.close()
+        self.app.client.close()
+        restarted = await Xian.create(constants=self.constants)
+        self.addCleanup(restarted.client.close)
+        self.addAsyncCleanup(restarted.close)
+        self.assertEqual(restarted.tx_fee_policy, active)
+
     async def test_patched_fee_policy_applies_from_the_next_block_on_every_node(self):
         patched = TxFeePolicy.from_chain_state(
             TxFeePolicy.free_metered(max_tx_chi=100_000, max_block_chi=300_000).to_state(),

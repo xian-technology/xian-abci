@@ -18,10 +18,9 @@ DEFAULT_TX_FEE_MODE = PAID_METERED
 # deterministic bound on execution time, so these caps bound how long one
 # transaction, and one block, can keep every later transaction waiting.
 DEFAULT_MAX_TX_CHI = 200_000
-DEFAULT_MAX_BLOCK_CHI = 500_000
-# Upper bound for a genesis-chosen block cap: 20x the default, which is tens of
-# seconds of execution per block even at fair prices. Larger values are a
-# misconfiguration, not a policy.
+DEFAULT_MAX_BLOCK_CHI = 1_500_000
+# Genesis and governed changes share this absolute ceiling. At this scale
+# even fairly priced blocks can take tens of seconds to execute.
 MAX_BLOCK_CHI_LIMIT = 10_000_000
 
 SUPPORTED_TX_FEE_MODES = frozenset({PAID_METERED, FREE_METERED})

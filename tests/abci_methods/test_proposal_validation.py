@@ -480,17 +480,18 @@ class TestProposalValidation(unittest.IsolatedAsyncioTestCase):
         self.assertIn("minimum", json.loads(result.tx_results[0].data)["error"])
 
     async def test_genesis_paid_policy_caps_bound_every_proposal_stage(self):
-        # The fixture genesis carries the default paid policy (200k/500k).
+        # The fixture genesis carries the default paid caps.
         self.assertEqual(self.app.tx_fee_policy.mode, "paid_metered")
         tx_cap, block_cap = DEFAULT_MAX_TX_CHI, DEFAULT_MAX_BLOCK_CHI
         self.assertEqual(
             (self.app.tx_fee_policy.max_tx_chi, self.app.tx_fee_policy.max_block_chi),
             (tx_cap, block_cap),
         )
-        first = make_signed_tx_bytes(nonce=0, chi_supplied=tx_cap)
-        second = make_signed_tx_bytes(nonce=1, chi_supplied=tx_cap)
-        too_big_for_block = make_signed_tx_bytes(nonce=2, chi_supplied=tx_cap)
-        fills_block = make_signed_tx_bytes(nonce=2, chi_supplied=block_cap - 2 * tx_cap)
+        # Seven full reservations leave 100,000 chi. Skip a transaction
+        # one chi over that remainder and admit the exact fit at the same nonce.
+        full = [make_signed_tx_bytes(nonce=n, chi_supplied=tx_cap) for n in range(7)]
+        too_big_for_block = make_signed_tx_bytes(nonce=7, chi_supplied=100_001)
+        fills_block = make_signed_tx_bytes(nonce=7, chi_supplied=100_000)
         over_tx_cap = make_signed_tx_bytes(nonce=0, chi_supplied=tx_cap + 1)
 
         prepared = await self.process_request(
@@ -498,15 +499,15 @@ class TestProposalValidation(unittest.IsolatedAsyncioTestCase):
             Request(
                 prepare_proposal=RequestPrepareProposal(
                     max_tx_bytes=4 * 1024 * 1024,
-                    txs=[over_tx_cap, first, second, too_big_for_block, fills_block],
+                    txs=[over_tx_cap, *full, too_big_for_block, fills_block],
                 )
             ),
         )
-        self.assertEqual(list(prepared.prepare_proposal.txs), [first, second, fills_block])
+        self.assertEqual(list(prepared.prepare_proposal.txs), [*full, fills_block])
 
         for txs, status in (
             (list(prepared.prepare_proposal.txs), ResponseProcessProposal.ACCEPT),
-            ([first, second, too_big_for_block], ResponseProcessProposal.REJECT),
+            ([*full, too_big_for_block], ResponseProcessProposal.REJECT),
             ([over_tx_cap], ResponseProcessProposal.REJECT),
         ):
             with self.subTest(txs=len(txs), status=status):
