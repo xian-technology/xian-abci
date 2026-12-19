@@ -615,10 +615,19 @@ def transfer(to: str, amount: int):
     async def test_contract_blocks_do_not_compete_with_admission(self):
         from xian.methods.finalize_block import _run_transactions
 
-        self.app.malachite = True
         transfer = {"tx": {"payload": self.payload()}}
         swap = {"tx": {"payload": dict(self.payload(), contract="con_dex", function="swap")}}
-        for entries in ([swap], [transfer, swap], [transfer, {"error": {}}]):
+        token = {"tx": {"payload": dict(self.payload(), contract="con_token")}}
+        approval = {"tx": {"payload": dict(self.payload(), function="approve")}}
+        for malachite, entries in (
+            (True, [swap]),
+            (True, [token]),
+            (True, [approval]),
+            (True, [transfer, swap]),
+            (True, [transfer, {"error": {}}]),
+            (False, [transfer]),
+        ):
+            self.app.malachite = malachite
             with patch(
                 "xian.methods.finalize_block._execute_block_transactions",
                 side_effect=lambda *a, **k: threading.get_ident(),
