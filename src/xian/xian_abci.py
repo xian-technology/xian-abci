@@ -44,6 +44,7 @@ def _require_runtime_feature_support(runtime_features: dict) -> None:
 
 _refuse_optimized_python()
 
+import xian_vm_core
 from contracting.local import ContractingClient
 from loguru import logger
 from xian_accounts import hybrid
@@ -92,7 +93,6 @@ from xian.methods import (
     process_proposal,
     query,
 )
-from xian.methods.block_session import BlockSession
 from xian.metrics import MetricsService
 from xian.node_config import validate_node_config
 from xian.node_defaults import (
@@ -259,7 +259,7 @@ class Xian:
         # Keep finalized writes invisible to concurrent admission until Commit.
         self._state_transition_lock = asyncio.Lock()
         self._admission_parent = None
-        self._block_session = BlockSession(self.client.raw_driver)
+        self._block_session = xian_vm_core.BlockSession(self.client.raw_driver)
         self.block_committed = asyncio.Event()
 
         self.bds_enabled = xian_config.get("bds_enabled", RUNTIME_DEFAULTS.bds_enabled)

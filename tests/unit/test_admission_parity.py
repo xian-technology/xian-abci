@@ -8,19 +8,96 @@ node and the binding must reproduce it exactly.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+from unittest.mock import Mock
+
 import pytest
 import xian_vm_core
-from admission_corpus import CHAIN_ID, cases, load_fixture, node_admission, outcome, run
+from admission_corpus import (
+    CHAIN_ID,
+    base_payload,
+    cases,
+    load_fixture,
+    node_admission,
+    outcome,
+    run,
+    signed_tx,
+)
 
 import xian.utils.tx as tx_utils
 
 GOLDEN = load_fixture()
 
 
-def test_admission_cache_requires_the_native_check_tx_api(monkeypatch):
-    monkeypatch.setattr(xian_vm_core, "TransactionAdmissionCache", object)
-    with pytest.raises(RuntimeError, match="does not provide native CheckTx admission"):
-        tx_utils.create_transaction_admission_cache(CHAIN_ID)
+@pytest.mark.parametrize(
+    ("budget", "decoder"),
+    [(None, "decode_and_validate_transaction"), (0, "decode_transaction_for_proposal")],
+)
+def test_missing_native_decoder_is_not_a_transaction_refusal(monkeypatch, budget, decoder):
+    raw = signed_tx(base_payload())
+    monkeypatch.delattr(xian_vm_core, decoder)
+    with pytest.raises(AttributeError, match=decoder):
+        tx_utils.decode_and_validate_transaction_static_bytes(
+            raw, chain_id=CHAIN_ID, proposal_chi_remaining=budget
+        )
+
+
+def test_missing_native_account_lookup_is_not_a_cache_miss():
+    with pytest.raises(AttributeError, match="account_document"):
+        tx_utils.decode_and_validate_transaction_static_bytes(
+            tx_utils.ACCOUNT_PREFIXES[0],
+            chain_id=CHAIN_ID,
+            account_registry=object(),
+            admission_cache=SimpleNamespace(chain_id=CHAIN_ID),
+        )
+
+
+def test_accounts_cannot_be_authorized_by_the_cache_alone():
+    with pytest.raises(tx_utils.TransactionException, match="require trusted account state"):
+        tx_utils.decode_and_validate_transaction_static_bytes(
+            tx_utils.ACCOUNT_PREFIXES[0],
+            chain_id=CHAIN_ID,
+            admission_cache=tx_utils.create_transaction_admission_cache(CHAIN_ID),
+        )
+
+
+def test_native_admission_cache_reserves_only_the_fee():
+    cache = tx_utils.create_transaction_admission_cache(CHAIN_ID)
+    assert cache.check_transfer_amount is False
+
+
+def test_proposal_chi_limit_is_honored_with_or_without_a_warm_cache():
+    raw = signed_tx(base_payload())
+    cache = tx_utils.create_transaction_admission_cache(CHAIN_ID)
+    admitted = cache.decode(raw)
+    cost = admitted["payload"]["chi_supplied"]
+    for candidate in (None, cache):
+        for budget, expected in ((0, None), (cost - 1, None), (cost, admitted)):
+            actual = tx_utils.decode_and_validate_transaction_static_bytes(
+                raw, chain_id=CHAIN_ID, admission_cache=candidate, proposal_chi_remaining=budget
+            )
+            assert actual == expected
+
+
+@pytest.mark.parametrize("budget", [None, 99, 100])
+def test_cached_account_documents_still_require_budget_and_live_authorization(budget):
+    raw = tx_utils.ACCOUNT_PREFIXES[0]
+    document = {"payload": base_payload(chi_supplied=100)}
+    cache = SimpleNamespace(chain_id=CHAIN_ID, account_document=lambda _: document)
+    registry = Mock()
+    actual = tx_utils.decode_and_validate_transaction_static_bytes(
+        raw,
+        chain_id=CHAIN_ID,
+        admission_cache=cache,
+        proposal_chi_remaining=budget,
+        account_registry=registry,
+    )
+    if budget == 99:
+        assert actual is None
+        registry.authorize.assert_not_called()
+    else:
+        assert actual == document
+        registry.authorize.assert_called_once_with(document, raw)
 
 
 def _assert_matches_golden(actual: dict[str, dict]) -> None:
@@ -47,33 +124,25 @@ def test_the_vm_core_binding_matches_the_golden_corpus():
     )
 
 
-@pytest.fixture
-def native_cache_type():
-    cache_type = getattr(xian_vm_core, "TransactionAdmissionCache", None)
-    if cache_type is None:
-        pytest.skip("the installed native VM wheel predates admission caching")
-    return cache_type
-
-
-def test_native_admission_cache_matches_cold_warm_and_disabled_golden_corpus(native_cache_type):
+def test_native_admission_cache_matches_cold_warm_and_disabled_golden_corpus():
     def node_cached_admission(raw, cache):
         return tx_utils.decode_and_validate_transaction_static_bytes(
             raw, chain_id=CHAIN_ID, admission_cache=cache
         )
 
-    disabled = native_cache_type(CHAIN_ID, max_entries=0, max_bytes=0)
+    disabled = xian_vm_core.TransactionAdmissionCache(CHAIN_ID, max_entries=0, max_bytes=0)
     _assert_matches_golden(run(lambda raw: node_cached_admission(raw, disabled)))
     assert disabled.stats()["hits"] == 0
 
-    cache = native_cache_type(CHAIN_ID, max_entries=256, max_bytes=8 * 1024 * 1024)
+    cache = tx_utils.create_transaction_admission_cache(CHAIN_ID)
     _assert_matches_golden(run(lambda raw: node_cached_admission(raw, cache)))
     first_pass_hits = cache.stats()["hits"]
     _assert_matches_golden(run(lambda raw: node_cached_admission(raw, cache)))
     assert cache.stats()["hits"] > first_pass_hits
 
 
-def test_raw_size_and_chain_are_checked_before_using_a_warm_cache(native_cache_type):
-    cache = native_cache_type(CHAIN_ID, max_entries=256, max_bytes=8 * 1024 * 1024)
+def test_raw_size_and_chain_are_checked_before_using_a_warm_cache():
+    cache = tx_utils.create_transaction_admission_cache(CHAIN_ID)
     raw = cases()[0][1]
     assert cache.decode(raw) == node_admission(raw)
 

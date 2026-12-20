@@ -1,4 +1,4 @@
-"""One mixed workload for both batch input preparation and the compatibility path."""
+"""Compare native batch input preparation against individual VM calls."""
 
 from dataclasses import replace
 from types import SimpleNamespace
@@ -7,7 +7,7 @@ import pytest
 from contracting.local import ContractingClient
 from xian_vm_core import BlockExecutor
 
-from xian.account_registry import POLICY_KEY
+from xian.account_registry import POLICY_KEY, is_registry_transaction
 from xian.fee_policy import ChiMinimums, TxFeePolicy
 from xian.processor import TxProcessor
 from xian.utils.tx import transaction_bytes
@@ -15,11 +15,17 @@ from xian.utils.tx import transaction_bytes
 
 def _individual_executor(*args, **kwargs):
     executor = BlockExecutor(*args, **kwargs)
-    return SimpleNamespace(
-        add=executor.add,
-        add_account_transition=executor.add_account_transition,
-        run_receipts=executor.run_receipts,
-    )
+
+    def add_batch(admitted, *, transition_chi, minimums, admission_cache):
+        costs = ChiMinimums(*minimums) if minimums else None
+        for tx, raw in admitted:
+            minimum = costs.required(len(raw)) if costs else 0
+            if is_registry_transaction(tx):
+                executor.add_account_transition(raw, transition_chi(), minimum_chi=minimum)
+            else:
+                executor.add(raw, minimum_chi=minimum)
+
+    return SimpleNamespace(add_batch=add_batch, run_receipts=executor.run_receipts)
 
 
 def _transaction(sender, contract, function, kwargs, metadata):

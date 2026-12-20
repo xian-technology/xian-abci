@@ -5,7 +5,6 @@ from copy import deepcopy
 import xian_vm_core
 from xian_runtime_types.decimal import ContractingDecimal, fix_precision
 from xian_runtime_types.encoding import encode_wire
-from xian_vm_core import decode_and_validate_transaction
 
 from xian.account_registry import ACCOUNT_PREFIXES
 from xian.exceptions import TransactionException
@@ -13,8 +12,6 @@ from xian.execution_policy import VM_EXECUTION_MODE
 from xian.fee_policy import chain_chi_rate
 from xian.nonce import validate_nonce
 from xian.utils.encoding import canonical_json_text, encode_transaction_bytes
-
-_decode_transaction_for_proposal = getattr(xian_vm_core, "decode_transaction_for_proposal", None)
 
 
 def canonical_json(value: dict) -> str:
@@ -60,20 +57,16 @@ ADMISSION_CACHE_MAX_BYTES = 128 * 1024 * 1024
 
 
 def create_transaction_admission_cache(chain_id: str):
-    cache_type = getattr(xian_vm_core, "TransactionAdmissionCache", None)
-    if not all(
-        callable(getattr(cache_type, method, None))
-        for method in ("check_live", "check_account_live", "remember_account")
-    ):
-        raise RuntimeError("The installed Xian VM does not provide native CheckTx admission")
-    if not hasattr(cache_type, "check_transfer_amount"):
-        raise RuntimeError("The installed Xian VM does not support fee-only CheckTx admission")
-    return cache_type(
+    return xian_vm_core.TransactionAdmissionCache(
         chain_id,
         max_entries=ADMISSION_CACHE_MAX_ENTRIES,
         max_bytes=ADMISSION_CACHE_MAX_BYTES,
         check_transfer_amount=False,
     )
+
+
+def admission_cache_for_chain(cache, chain_id):
+    return cache if cache is not None and cache.chain_id == chain_id else None
 
 
 def check_enough_chi(balance: int | ContractingDecimal, chi_per_tau: int, chi_supplied: int):
@@ -132,6 +125,15 @@ def validate_raw_tx_size(raw_tx: bytes, max_raw_tx_bytes: int | None) -> None:
         )
 
 
+def _decode_account_candidate(raw_tx, chain_id, cache, remaining):
+    tx = cache.account_document(raw_tx) if cache is not None else None
+    if tx is None:
+        tx = xian_vm_core.decode_account_candidate(raw_tx, chain_id)
+    if remaining is not None and tx["payload"]["chi_supplied"] > remaining:
+        return None
+    return tx
+
+
 def decode_and_validate_transaction_static_bytes(
     raw_tx: bytes,
     *,
@@ -142,29 +144,22 @@ def decode_and_validate_transaction_static_bytes(
     account_registry=None,
 ) -> dict | None:
     validate_raw_tx_size(raw_tx, max_raw_tx_bytes)
+    admission_cache = admission_cache_for_chain(admission_cache, chain_id)
     try:
         if raw_tx.startswith(ACCOUNT_PREFIXES):
             if account_registry is None:
                 raise TransactionException("Hybrid transactions require trusted account state")
-            tx = None
-            lookup = getattr(admission_cache, "account_document", None)
-            if lookup is not None and admission_cache.chain_id == chain_id:
-                tx = lookup(raw_tx)
-            if tx is None:
-                tx = xian_vm_core.decode_account_candidate(raw_tx, chain_id)
-            if (
-                proposal_chi_remaining is not None
-                and tx["payload"]["chi_supplied"] > proposal_chi_remaining
-            ):
-                return None
-        elif proposal_chi_remaining is not None and _decode_transaction_for_proposal is not None:
-            tx = _decode_transaction_for_proposal(
+            tx = _decode_account_candidate(
+                raw_tx, chain_id, admission_cache, proposal_chi_remaining
+            )
+        elif proposal_chi_remaining is not None:
+            tx = xian_vm_core.decode_transaction_for_proposal(
                 raw_tx, chain_id, proposal_chi_remaining, admission_cache
             )
-        elif admission_cache is not None and admission_cache.chain_id == chain_id:
+        elif admission_cache is not None:
             tx = admission_cache.decode(raw_tx)
         else:
-            tx = decode_and_validate_transaction(raw_tx, chain_id)
+            tx = xian_vm_core.decode_and_validate_transaction(raw_tx, chain_id)
         if account_registry is not None and tx is not None:
             account_registry.authorize(tx, raw_tx)
         return tx

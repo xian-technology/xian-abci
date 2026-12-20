@@ -7,6 +7,7 @@ from xian.constants import Constants as c
 from xian.exceptions import TransactionException
 from xian.log_safety import error_fields
 from xian.utils.tx import (
+    admission_cache_for_chain,
     decode_and_validate_transaction_static_bytes,
     validate_raw_tx_size,
     validate_transaction_after_static,
@@ -82,7 +83,7 @@ def _check_compact(self, raw_tx, cache, storage, *, committed_only=False):
         )
     # The native snapshot must match exactly the authority used by the verifier.
     authority = registry.committed_authority(tx["payload"]["sender"])
-    if not hasattr(cache, "account_document") or not live(authority=authority):
+    if not live(authority=authority):
         if committed_only:
             return False
         _validate_live(self, tx, raw_tx)
@@ -92,8 +93,8 @@ def _check_compact(self, raw_tx, cache, storage, *, committed_only=False):
 
 def check_executing_parent(self, raw_tx, storage):
     """Check compact spends against committed LMDB only. Defer irregular state."""
-    cache = self.transaction_admission_cache
-    if cache is None or cache.chain_id != self.chain_id or not raw_tx.startswith(COMPACT_PREFIX):
+    cache = admission_cache_for_chain(self.transaction_admission_cache, self.chain_id)
+    if cache is None or not raw_tx.startswith(COMPACT_PREFIX):
         return None
     try:
         if _check_compact(self, raw_tx, cache, storage, committed_only=True):
@@ -108,10 +109,9 @@ def check_executing_parent(self, raw_tx, storage):
 def _admit_or_decode(self, raw_tx):
     if self.strict_accounts and not raw_tx.startswith(ACCOUNT_PREFIXES):
         raise TransactionException("Hybrid authorization required")
-    cache = self.transaction_admission_cache
+    cache = admission_cache_for_chain(self.transaction_admission_cache, self.chain_id)
     storage = self.client.raw_driver.committed_storage()
-    usable_cache = cache is not None and cache.chain_id == self.chain_id and storage is not None
-    if usable_cache:
+    if cache is not None and storage is not None:
         try:
             if raw_tx.startswith(COMPACT_PREFIX):
                 _check_compact(self, raw_tx, cache, storage)

@@ -2,13 +2,36 @@
 
 import asyncio
 import random
+from unittest.mock import patch
 
+import admission_reference
 import pytest
 import xian_vm_core
 
+from abci.malachite.v1.types_pb2 import RequestPrepareProposal, RequestProcessProposal
 from xian.account_registry import COMPACT_PREFIX
 from xian.exceptions import TransactionException
 from xian.fee_policy import TxFeePolicy
+from xian.methods.batch_admission import admit_decided
+from xian.methods.prepare_proposal import prepare_proposal
+from xian.methods.process_proposal import process_proposal
+from xian.xian_abci import Xian
+
+
+def test_native_admission_fault_cannot_become_an_empty_block(node_fixture, node_constants):
+    app = Xian(constants=node_constants)
+    try:
+        with patch.object(xian_vm_core, "select_proposal", side_effect=RuntimeError("selection")):
+            with pytest.raises(RuntimeError, match="selection"):
+                asyncio.run(prepare_proposal(app, RequestPrepareProposal()))
+        with patch.object(xian_vm_core, "admit_batch", side_effect=RuntimeError("admission")):
+            with pytest.raises(RuntimeError, match="admission"):
+                asyncio.run(process_proposal(app, RequestProcessProposal()))
+            with pytest.raises(RuntimeError, match="admission"):
+                admit_decided(app, [], pytest.fail)
+    finally:
+        asyncio.run(app.close())
+        app.client.close()
 
 
 class Batch:
@@ -60,14 +83,10 @@ class Batch:
 
 
 def _methods():
-    if not hasattr(xian_vm_core, "admit_batch"):
-        pytest.skip("pre-batch VM only has the Python admission path")
-    from xian_vm_core._native import admit_batch, select_proposal
-
-    from xian.methods.batch_admission import _admit_batch_python
-    from xian.methods.prepare_proposal import _select_python
-
-    return (_select_python, select_proposal), (_admit_batch_python, admit_batch)
+    return (
+        (admission_reference.select_proposal, xian_vm_core.select_proposal),
+        (admission_reference.admit_batch, xian_vm_core.admit_batch),
+    )
 
 
 def _observe(method, batch, raws, budget, stop):

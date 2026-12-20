@@ -1,9 +1,10 @@
+import xian_vm_core
 from loguru import logger
 
 from abci.malachite.v1.types_pb2 import ResponseProcessProposal
 from xian.app_logging import build_log_fields
 from xian.log_safety import error_fields
-from xian.methods.batch_admission import BatchAdmission, admit_batch
+from xian.methods.batch_admission import BatchAdmission
 
 
 async def process_proposal(self, req) -> ResponseProcessProposal:
@@ -18,6 +19,6 @@ async def process_proposal(self, req) -> ResponseProcessProposal:
             )
         ).warning("Rejecting invalid proposal transaction")
 
-    valid = admit_batch(req.txs, BatchAdmission(self), rejected, None)
+    valid = xian_vm_core.admit_batch(req.txs, BatchAdmission(self), rejected, None)
     status = ResponseProcessProposal.ACCEPT if valid else ResponseProcessProposal.REJECT
     return ResponseProcessProposal(status=status)

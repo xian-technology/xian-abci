@@ -4,7 +4,6 @@ import xian_vm_core
 
 from xian.account_registry import registry_for_app
 from xian.exceptions import TransactionException
-from xian.nonce import BlockNonceTracker
 from xian.utils.tx import decode_and_validate_transaction_static_bytes
 
 
@@ -38,33 +37,6 @@ class BatchAdmission:
         return self._fees.tx_chi_supplied(tx)
 
 
-def _admit_batch_python(raws, batch, on_error, on_success):
-    """Compatibility path for VM builds before native batch admission."""
-    tracker = BlockNonceTracker(batch.get_nonce)
-    block_chi = 0
-    refused = batch.refusal if on_success is not None else Exception
-    for raw in raws:
-        tx = None
-        try:
-            tx = batch.decode(raw, None)
-            total = block_chi + batch.cost(tx, len(raw))
-            batch.validate_total(total)
-            tracker.validate_and_advance(tx)
-            batch.accept(tx)
-            block_chi = total
-        except refused as exc:
-            on_error(raw, tx, exc)
-            if on_success is None:
-                return False
-        else:
-            if on_success is not None:
-                on_success(raw, tx)
-    return True
-
-
-admit_batch = getattr(xian_vm_core, "admit_batch", _admit_batch_python)
-
-
 def admit_decided(app, raws, on_error):
     """Produce one entry per input. Only deterministic failures become receipts."""
     entries = []
@@ -77,5 +49,5 @@ def admit_decided(app, raws, on_error):
         tx["b_meta"] = app.current_block_meta
         entries.append({"tx": tx, "tx_bytes": raw})
 
-    admit_batch(raws, BatchAdmission(app), failed, accepted)
+    xian_vm_core.admit_batch(raws, BatchAdmission(app), failed, accepted)
     return entries

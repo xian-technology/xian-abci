@@ -69,6 +69,21 @@ def test_application_entry_point_can_inspect_a_stopped_store(tmp_path, capsys):
     create.assert_not_called()
 
 
+@pytest.mark.usefixtures("node_fixture")
+def test_missing_native_batch_api_fails_before_initializing_storage(node_constants, monkeypatch):
+    import xian_vm_core
+
+    monkeypatch.delattr(xian_vm_core.BlockExecutor, "add_batch")
+    with (
+        patch(
+            "xian.xian_abci.initialize_execution_policy",
+            side_effect=AssertionError("storage initialized before VM checks"),
+        ),
+        pytest.raises(ValueError, match=r"xian-tech-vm-core.*BlockExecutor\.add_batch"),
+    ):
+        Xian(node_constants)
+
+
 class RuntimeFeatureGateTests(unittest.TestCase):
     def test_zk_verifier_gate_noops_when_feature_disabled(self):
         _require_runtime_feature_support({"zk": False})

@@ -25,7 +25,6 @@ from abci.malachite.v1.types_pb2 import (
 from xian.fee_policy import DEFAULT_MAX_BLOCK_CHI, DEFAULT_MAX_TX_CHI, TxFeePolicy
 from xian.methods import batch_admission
 from xian.perf import PerfTracker
-from xian.utils import tx as tx_utils
 from xian.utils.encoding import encode_transaction_bytes
 from xian.xian_abci import Xian
 
@@ -235,8 +234,9 @@ class TestProposalValidation(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([call.args[0] for call in admit.call_args_list], [first])
 
     async def test_prepare_proposal_budget_filter_matches_original_order(self):
-        if tx_utils._decode_transaction_for_proposal is None:
-            self.skipTest("the installed native VM has no proposal budget filter")
+        def decode_without_budget(raw, chain_id, _remaining, _cache):
+            return xian_vm_core.decode_and_validate_transaction(raw, chain_id)
+
         self.app.tx_fee_policy = TxFeePolicy.paid_metered(max_tx_chi=100, max_block_chi=150)
         first = make_signed_tx_bytes(nonce=0, chi_supplied=100)
         fits_late = make_signed_tx_bytes(nonce=1, chi_supplied=30)
@@ -257,7 +257,9 @@ class TestProposalValidation(unittest.IsolatedAsyncioTestCase):
                 req = RequestPrepareProposal(
                     txs=[first, *candidates, fits_late, fits_other_sender], max_tx_bytes=budget
                 )
-                with patch.object(tx_utils, "_decode_transaction_for_proposal", None):
+                with patch.object(
+                    xian_vm_core, "decode_transaction_for_proposal", decode_without_budget
+                ):
                     original = await self.app.prepare_proposal(req)
                 optimized = await self.app.prepare_proposal(req)
                 self.assertEqual(optimized.SerializeToString(), original.SerializeToString())
@@ -654,10 +656,9 @@ class TestProposalValidation(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Transaction nonce is invalid", stale.log)
 
     async def test_immutable_admission_is_reused_without_caching_live_policy(self):
-        cache_type = getattr(xian_vm_core, "TransactionAdmissionCache", None)
-        if cache_type is None:
-            self.skipTest("the installed native VM has no admission cache")
-        cache = cache_type(self.app.chain_id, max_entries=2, max_bytes=64_000)
+        cache = xian_vm_core.TransactionAdmissionCache(
+            self.app.chain_id, max_entries=2, max_bytes=64_000
+        )
         self.app.transaction_admission_cache = cache
         permissive = TxFeePolicy.free_metered(max_tx_chi=100, max_block_chi=100)
         self.app.tx_fee_policy = permissive

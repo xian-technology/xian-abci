@@ -3,7 +3,7 @@ from loguru import logger
 from xian_runtime_types.encoding import safe_repr
 from xian_vm_core import BlockExecutor, native_error_result
 
-from xian.account_registry import POLICY_KEY, RegistryPolicy, is_registry_transaction
+from xian.account_registry import POLICY_KEY, RegistryPolicy
 from xian.app_logging import build_log_fields
 from xian.execution_policy import EXECUTION_POLICY_KEY
 from xian.fee_policy import CHI_MINIMUMS_KEY, TxFeePolicy
@@ -109,34 +109,19 @@ class TxProcessor:
             block_meta=txs[0]["b_meta"],
         )
         admitted = zip(txs, raw_txs, strict=True)
-        if hasattr(executor, "add_batch"):
-            minimums = fee_policy.minimums if fee_policy.meter_execution else None
-            executor.add_batch(
-                admitted,
-                transition_chi=self._transition_chi,
-                minimums=(minimums.min_tx_chi, minimums.bytes_per_chi) if minimums else None,
-                admission_cache=admission_cache,
-            )
-        else:
-            self._add_individually(executor, admitted, fee_policy)
+        minimums = fee_policy.minimums if fee_policy.meter_execution else None
+        executor.add_batch(
+            admitted,
+            transition_chi=self._transition_chi,
+            minimums=(minimums.min_tx_chi, minimums.bytes_per_chi) if minimums else None,
+            admission_cache=admission_cache,
+        )
         return executor
 
     def _transition_chi(self):
         return RegistryPolicy.parse(
             self.client.raw_driver.value_from_disk(POLICY_KEY)
         ).transition_chi
-
-    def _add_individually(self, executor, admitted, fee_policy):
-        """Compatibility path for VM releases before native batch preparation."""
-        transition_chi = None
-        for tx, raw in admitted:
-            minimum = fee_policy.minimum_chi(len(raw))
-            if is_registry_transaction(tx):
-                if transition_chi is None:
-                    transition_chi = self._transition_chi()
-                executor.add_account_transition(raw, transition_chi, minimum_chi=minimum)
-            else:
-                executor.add(raw, minimum_chi=minimum)
 
     def _native_response(
         self, tx, outcome, fee_policy: TxFeePolicy, *, tx_hash, receipt_details=True

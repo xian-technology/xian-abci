@@ -35,21 +35,3 @@ class NonceStorage:
     def set_nonce_by_tx(self, tx: dict) -> None:
         payload = tx["payload"]
         self.set_nonce(payload["sender"], payload["nonce"])
-
-
-class BlockNonceTracker:
-    """Validate against committed state and previously included transactions."""
-
-    def __init__(self, get_committed_nonce):
-        self._get_committed_nonce = get_committed_nonce
-        self._latest_nonces: dict[str, int] = {}
-
-    def validate_and_advance(self, tx: dict) -> None:
-        payload = tx["payload"]
-        sender = payload["sender"]
-        nonce = payload["nonce"]
-        latest = self._latest_nonces.get(sender)
-        if latest is None:
-            latest = self._get_committed_nonce(sender)
-        validate_nonce(nonce, latest)
-        self._latest_nonces[sender] = nonce

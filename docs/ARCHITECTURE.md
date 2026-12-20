@@ -91,9 +91,12 @@ changed leaves for rollback. A failed atomic write restores the detached
 state for retry. The application refreshes live policy and signals the
 indexer only after storage succeeds.
 
-For compatibility with earlier VM wheels, missing native capabilities
-select the corresponding Python adapters. A runtime error never switches
-implementations. Both paths use the same Rust transaction executor.
+The Python host checks the native VM API as well as policy revisions before
+initializing execution state. An older wheel can report the same revisions
+and still lack a required operation. Proposal decoding and selection,
+batch admission, executor input preparation, block sessions and state-root
+staging require their native implementations. A missing operation prevents
+startup. The individual and Python reference paths live in tests only.
 
 The [private transport](../src/abci/README.md) keeps the wire format of
 a single finalization reply. The VM releases compact success values after

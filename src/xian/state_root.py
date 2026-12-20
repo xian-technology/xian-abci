@@ -27,7 +27,6 @@ HASHED_NODE_PREFIXES = (
     RUNTIME_FEATURE_STATE_PREFIX,
 )
 EMPTY_STATE_ROOT = StateRootTree().root_hash
-_NATIVE_STAGING = hasattr(StateRootTree, "prepare_overlay")
 # A stored JSON null reads as an absent key.
 _ABSENT = (None, b"null")
 
@@ -51,6 +50,15 @@ def _leaf_hash(key: str, stored: bytes | None) -> bytes | None:
     if not isinstance(stored, bytes):
         raise TypeError("state root leaves hash stored bytes")
     return state_root_leaf_hash(key, stored)
+
+
+def _v2_storage(driver):
+    storage = driver.committed_storage()
+    if storage is None:
+        raise ValueError(
+            "the state root reads V2 storage; V1 state is verified by its pinned runtime"
+        )
+    return storage
 
 
 class StateRootCache:
@@ -94,14 +102,10 @@ class StateRootCache:
 
     def rebuild_from_driver(self, driver) -> bytes:
         """Rebuild from the driver's committed bytes (read in Rust) and its pending bytes."""
-        storage = driver.committed_storage()
-        if storage is None:
-            raise ValueError(
-                "the state root reads V2 storage; V1 state is verified by its pinned runtime"
-            )
+        environment, _ = _v2_storage(driver)
         self.rollback()
         self._tree = StateRootTree.from_storage(
-            storage[0], list(HASHED_NODE_KEYS), list(HASHED_NODE_PREFIXES)
+            environment, list(HASHED_NODE_KEYS), list(HASHED_NODE_PREFIXES)
         )
         for key, stored in driver.pending_stored_items():
             if is_consensus_state_key(key):
@@ -110,13 +114,10 @@ class StateRootCache:
 
     def prepare_driver(self, driver) -> bytes:
         """Stage the driver's exact pending bytes without copying the block into Python."""
-        storage = driver.committed_storage() if _NATIVE_STAGING else None
-        if storage is None:
-            # Older VM bindings only expose the stored-item interface.
-            return self.prepare(driver.pending_stored_items())
+        _, overlay = _v2_storage(driver)
         if self._staged_old_leaf_hashes:
             self.rollback()
-        return self._tree.prepare_overlay(storage[1], HASHED_NODE_KEYS, HASHED_NODE_PREFIXES)
+        return self._tree.prepare_overlay(overlay, HASHED_NODE_KEYS, HASHED_NODE_PREFIXES)
 
     def prepare(self, writes: Iterable[tuple[str, bytes | None]]) -> bytes:
         """Stage a block's pending writes as ``(key, stored bytes)`` (None deletes),
@@ -141,13 +142,11 @@ class StateRootCache:
         return self.root_hash
 
     def commit(self) -> None:
-        if _NATIVE_STAGING:
-            self._tree.commit()
+        self._tree.commit()
         self._staged_old_leaf_hashes.clear()
 
     def rollback(self) -> None:
-        if _NATIVE_STAGING:
-            self._tree.rollback()
+        self._tree.rollback()
         if not self._staged_old_leaf_hashes:
             return
         for key, old_leaf_hash in reversed(list(self._staged_old_leaf_hashes.items())):

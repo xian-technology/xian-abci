@@ -35,7 +35,6 @@ from xian.processor import TxProcessor
 from xian.utils.tx import (
     canonical_json,
     transaction_bytes,
-    tx_hash_from_tx,
     validate_transaction_after_static,
 )
 
@@ -196,21 +195,11 @@ def hidden():
                 build_vm_runtime()
 
     def test_build_runtime_for_vm_records_runtime_info(self):
-        fake_bindings = types.SimpleNamespace(
-            runtime_info=lambda _profile: {
-                "vm_profile": "xian_vm_v2",
-                "host_catalog_version": "xian_vm_v2_host_v1",
-                "execution_revision": VM_EXECUTION_REVISION,
-                "set_codec": "xian-set-1",
-                "compiler_admission_revision": COMPILER_ADMISSION_REVISION,
-                "tx_admission_revision": TX_ADMISSION_REVISION,
-            },
-            supports_execution_policy=lambda *_args: True,
-            BlockExecutor=types.SimpleNamespace(
-                run_receipts=lambda: None,
-                run_receipts_profiled=lambda: None,
-            ),
-        )
+        import xian_vm_core
+
+        fake_bindings = mock.Mock(wraps=xian_vm_core)
+        info = xian_vm_core.runtime_info("xian_vm_v2")
+        fake_bindings.runtime_info.return_value = dict(info, host_catalog_version="test")
 
         with mock.patch(
             "xian.execution_engine._load_vm_runtime_bindings",
@@ -219,33 +208,78 @@ def hidden():
             runtime = build_vm_runtime()
 
         self.assertEqual(runtime.runtime_info["vm_profile"], "xian_vm_v2")
+        self.assertEqual(runtime.runtime_info["host_catalog_version"], "test")
         self.assertEqual(runtime.mode, "xian_vm_v2")
 
-    def test_build_runtime_requires_both_native_receipt_methods(self):
+    def test_matching_revisions_cannot_hide_missing_native_consensus_apis(self):
         import xian_vm_core
 
-        methods = ("run_receipts", "run_receipts_profiled")
-        for missing in methods:
-            executor = types.SimpleNamespace(
-                **{
-                    name: getattr(xian_vm_core.BlockExecutor, name)
-                    for name in methods
-                    if name != missing
-                }
-            )
-            bindings = types.SimpleNamespace(
-                runtime_info=xian_vm_core.runtime_info,
-                supports_execution_policy=xian_vm_core.supports_execution_policy,
-                BlockExecutor=executor,
-            )
-            with (
-                self.subTest(missing=missing),
-                mock.patch(
-                    "xian.execution_engine._load_vm_runtime_bindings", return_value=bindings
-                ),
-                self.assertRaisesRegex(ValueError, rf"xian-tech-vm-core.*{missing}"),
-            ):
-                build_vm_runtime()
+        required = {
+            "": (
+                "admit_batch",
+                "select_proposal",
+                "decode_transaction_for_proposal",
+                "decode_and_validate_transaction",
+                "decode_account_candidate",
+                "BlockSession",
+                "StateRootTree",
+                "TransactionAdmissionCache",
+                "BlockExecutor",
+            ),
+            "BlockExecutor": (
+                "add_batch",
+                "run",
+                "run_profiled",
+                "run_receipts",
+                "run_receipts_profiled",
+            ),
+            "BlockSession": ("begin", "receipts", "finalize", "commit", "rollback", "has_pending"),
+            "StateRootTree": (
+                "prepare_overlay",
+                "commit",
+                "rollback",
+                "from_storage",
+                "from_leaves",
+                "set_leaf",
+                "remove",
+                "leaf_hash",
+            ),
+            "TransactionAdmissionCache": (
+                "check_live",
+                "check_account_live",
+                "remember_account",
+                "decode",
+                "account_document",
+                "stats",
+                "chain_id",
+                "check_transfer_amount",
+            ),
+        }
+        for owner, members in required.items():
+            for member in members:
+                path = f"{owner}.{member}" if owner else member
+                bindings = mock.Mock(wraps=xian_vm_core)
+                target = getattr(bindings, owner) if owner else bindings
+                delattr(target, member)
+                with (
+                    self.subTest(missing=path),
+                    mock.patch(
+                        "xian.execution_engine._load_vm_runtime_bindings", return_value=bindings
+                    ),
+                    self.assertRaisesRegex(ValueError, rf"xian-tech-vm-core.*{path}"),
+                ):
+                    build_vm_runtime()
+
+    def test_present_but_noncallable_vm_operation_is_rejected(self):
+        import xian_vm_core
+
+        bindings = mock.Mock(wraps=xian_vm_core)
+        bindings.BlockSession.commit = True
+        with (
+            mock.patch("xian.execution_engine._load_vm_runtime_bindings", return_value=bindings),
+            self.assertRaisesRegex(ValueError, "BlockSession.commit"),
+        ):
+            build_vm_runtime()
 
     def test_execute_native_submission_deploy_stages_contract_artifacts(self):
         driver = Driver(vm_profile="xian_vm_v2")
@@ -827,8 +861,6 @@ def hidden():
             self.assertIn(f"{contract_name}.__xian_ir_v1__", outcome.output.writes)
         finally:
             client.flush()
-
-
 
     def test_execute_native_hash_prefix_scan_reads_and_writes(self):
         root_dir = Path(__file__).resolve().parents[3]

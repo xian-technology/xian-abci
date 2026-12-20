@@ -5,7 +5,6 @@ import random
 import pytest
 from contracting.storage.driver import Driver
 from state_root_reference import driver_root
-from xian_vm_core import StateRootTree
 
 from xian.state_root import HASHED_NODE_KEYS, HASHED_NODE_PREFIXES, StateRootCache
 
@@ -56,7 +55,6 @@ def test_commits_replacements_and_rollbacks_match_both_reference_roots(driver):
     assert cache.root_hash == committed
 
 
-@pytest.mark.skipif(not hasattr(StateRootTree, "prepare_overlay"), reason="older VM")
 def test_native_staging_does_not_materialize_driver_items(driver, monkeypatch):
     cache = StateRootCache.from_driver(driver)
     driver.set("x.a", 42)
@@ -79,17 +77,14 @@ def test_replacing_prepared_root_with_invalid_local_key_discards_stage(driver):
     assert cache.root_hash == original
 
 
-def test_stored_items_still_work_with_an_older_vm(driver, monkeypatch):
-    monkeypatch.setattr("xian.state_root._NATIVE_STAGING", False)
-    cache = StateRootCache.from_driver(driver)
-    original = cache.root_hash
-    driver.set("x.a", 99)
-    expected = driver_root(driver)[0]
-    assert cache.prepare_driver(driver) == expected
-    cache.rollback()
-    assert cache.root_hash == original
-    cache.prepare_driver(driver)
-    driver.commit()
-    cache.commit()
-    cache.rollback()
-    assert cache.root_hash == expected
+def test_driver_without_native_overlay_cannot_stage_stored_items(tmp_path):
+    driver = Driver(storage_home=tmp_path, vm_profile="xian_vm_v1")
+    try:
+        cache = StateRootCache([("x.a", 1)])
+        original = cache.root_hash
+        driver.set("x.a", 99)
+        with pytest.raises(ValueError, match="V2 storage"):
+            cache.prepare_driver(driver)
+        assert cache.root_hash == original
+    finally:
+        driver.close()

@@ -59,6 +59,12 @@ MatRiCT genesis profile opts into native private XIAN with strict accounts,
 paid metering, and ML-DSA-65 validators. The historical BN254 pool requires
 the immutable release used by its original network for replay or recovery.
 
+Use the VM build paired with this node. The Python application checks the
+native interfaces during startup, even when execution and admission
+revisions match. If it reports a missing operation, install the matching
+build before restarting. For a source checkout, rebuild the binding from
+the matching sibling with `uv sync --locked --reinstall-package xian-tech-vm-core`.
+
 Use [`xian-stack`](../xian-stack) to build the node and start a local Malachite
 network. The private application process reads `config/genesis.json` and the
 optional `config/xian.toml` from the node home and stores committed state in its
