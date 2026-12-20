@@ -139,6 +139,39 @@ pub enum StoreIdentity {
     RemoteSigner(Address),
 }
 
+impl StoreIdentity {
+    fn validator(self) -> Option<Address> {
+        match self {
+            Self::Replica => None,
+            Self::LocalSigner(address) | Self::RemoteSigner(address) => Some(address),
+        }
+    }
+
+    fn verify_restart(
+        self,
+        meta: &impl ReadableTable<&'static str, &'static [u8]>,
+        wal: &Path,
+    ) -> Result<bool> {
+        let started = meta.get("started")?.is_some();
+        if started {
+            // Malachite initializes a zero-length file as a new WAL.
+            ensure!(
+                wal.metadata()
+                    .is_ok_and(|file| file.is_file() && file.len() > 0),
+                "consensus WAL is missing or empty on an initialized node"
+            );
+        } else if matches!(self, Self::LocalSigner(_)) {
+            // The source may have signed at the next height. Only a remote
+            // signer can carry its authoritative watermark into a fresh store.
+            ensure!(
+                read_chain(meta)?.is_none_or(|head| head.height == 0),
+                "local validator requires its original consensus store and WAL; use remote signer recovery for a fresh snapshot"
+            );
+        }
+        Ok(started)
+    }
+}
+
 impl Store {
     pub fn open_existing(dir: &Path) -> Result<Self> {
         let database = Database::open(dir.join("chain.redb"))?;
@@ -175,25 +208,11 @@ impl Store {
     }
 
     pub fn bind_identity(&self, peer: &[u8], identity: StoreIdentity, wal: &Path) -> Result<bool> {
-        let validator = match identity {
-            StoreIdentity::Replica => None,
-            StoreIdentity::LocalSigner(address) | StoreIdentity::RemoteSigner(address) => {
-                Some(address)
-            }
-        };
-        let binding = postcard::to_allocvec(&(peer, validator))?;
+        let binding = postcard::to_allocvec(&(peer, identity.validator()))?;
         let write = self.0.begin_write()?;
         let started = {
             let mut table = write.open_table(STATE)?;
-            let started = table.get("started")?.is_some();
-            // A stopped source can have signed at the next height. Only the
-            // remote signer can carry its authoritative watermark into a fresh store.
-            if matches!(identity, StoreIdentity::LocalSigner(_)) && !started {
-                ensure!(
-                    read_chain(&table)?.is_none_or(|head| head.height == 0),
-                    "local validator requires its original consensus store and WAL; use remote signer recovery for a fresh snapshot"
-                );
-            }
+            let started = identity.verify_restart(&table, wal)?;
             let saved = table.get("identity")?.map(|key| key.value().to_vec());
             if let Some(saved) = saved {
                 ensure!(
@@ -207,10 +226,6 @@ impl Store {
                 );
                 table.insert("identity", binding.as_slice())?;
             }
-            ensure!(
-                !started || wal.is_file(),
-                "consensus WAL is missing from an initialized node"
-            );
             started
         };
         write.commit()?;
@@ -1048,6 +1063,8 @@ mod tests {
         store.mark_started().unwrap();
         drop(store);
         let store = Store::open(path.path()).unwrap();
+        assert!(store.bind_identity(b"peer", signer, &wal).is_err());
+        std::fs::write(&wal, []).unwrap();
         assert!(store.bind_identity(b"peer", signer, &wal).is_err());
         std::fs::write(&wal, b"test wal").unwrap();
         assert!(store.bind_identity(b"peer", signer, &wal).is_ok());

@@ -30,35 +30,52 @@ impl SigningFence {
         peer: &[u8],
         started: bool,
     ) -> Result<Self> {
-        let database = if started {
+        let database = Self::open_journal(path, started)?;
+        let identity = postcard::to_allocvec(&(domain, validator, peer))?;
+        let read = database.begin_read()?;
+        if !started && read.list_tables()?.next().is_none() {
+            Self::initialize(&database, &identity)?;
+        } else {
+            Self::verify_binding(&read, &identity)?;
+        }
+        Ok(Self(database))
+    }
+
+    fn open_journal(path: &Path, started: bool) -> Result<Database> {
+        if started {
             Database::open(path).with_context(|| {
                 format!(
                     "opening required validator signing state {}",
                     path.display()
                 )
-            })?
+            })
         } else {
             Database::create(path)
-                .with_context(|| format!("opening validator signing state {}", path.display()))?
-        };
-        let identity = postcard::to_allocvec(&(domain, validator, peer))?;
-        let write = database.begin_write()?;
-        {
-            let mut meta = write.open_table(META)?;
-            let saved = meta.get("identity")?.map(|entry| entry.value().to_vec());
-            if let Some(saved) = saved {
-                ensure!(
-                    saved == identity,
-                    "validator signing identity differs from its stored binding"
-                );
-            } else {
-                ensure!(!started, "validator signing state is missing its identity");
-                meta.insert("identity", identity.as_slice())?;
-            }
-            write.open_table(MARKS)?;
+                .with_context(|| format!("opening validator signing state {}", path.display()))
         }
+    }
+
+    fn initialize(database: &Database, identity: &[u8]) -> Result<()> {
+        let write = database.begin_write()?;
+        write.open_table(META)?.insert("identity", identity)?;
+        write.open_table(MARKS)?;
         write.commit()?;
-        Ok(Self(database))
+        Ok(())
+    }
+
+    fn verify_binding(read: &redb::ReadTransaction, identity: &[u8]) -> Result<()> {
+        // A write transaction would silently recreate a missing table.
+        let meta = read.open_table(META)?;
+        let saved = meta
+            .get("identity")?
+            .context("validator signing state is missing its identity")?;
+        ensure!(
+            saved.value() == identity,
+            "validator signing identity differs from its stored binding"
+        );
+        read.open_table(MARKS)
+            .context("validator signing state is missing its watermarks")?;
+        Ok(())
     }
 
     pub fn check_start(&self, head: u64, started: bool) -> Result<()> {
@@ -183,6 +200,23 @@ mod tests {
         assert!(guard.record(Step::Prevote, 2, 0, b"other").is_err());
         guard.record(Step::Prevote, 2, 1, b"vote").unwrap();
         assert!(guard.record(Step::Proposal, 1, 0, b"block").is_err());
+    }
+
+    #[test]
+    fn refuses_incomplete_journal_instead_of_resetting_the_watermark() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guard.redb");
+        let guard = open(&path, false).unwrap();
+        guard.record(Step::Precommit, 1, 0, b"block").unwrap();
+        let write = guard.0.begin_write().unwrap();
+        assert!(write.delete_table(MARKS).unwrap());
+        write.commit().unwrap();
+        drop(guard);
+
+        // A pre-existing identity always has a signing table, even on a
+        // retry of initial enrollment before the node is marked started.
+        assert!(open(&path, true).is_err());
+        assert!(open(&path, false).is_err());
     }
 
     #[test]
