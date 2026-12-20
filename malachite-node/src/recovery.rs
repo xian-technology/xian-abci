@@ -15,8 +15,8 @@ use crate::store::{ChainState, Decision, Store, StoreIdentity};
 
 const MAGIC: &[u8; 8] = b"XIANCPT1";
 const MAX_HEADER: usize = 256;
-// The receipt may use the full native ABI frame plus the input block and certificates.
-const MAX_RECORD: usize = 112 * 1024 * 1024;
+// Include the full finalization response plus the block, rosters and certificates.
+const MAX_RECORD: usize = crate::abci::MAX_FINALIZE_RESPONSE + 16 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Checkpoint {
@@ -297,8 +297,10 @@ fn read_frame<T: serde::de::DeserializeOwned>(input: &mut impl Read, max: usize)
         length > 0 && length <= max,
         "invalid checkpoint frame length"
     );
-    let mut buffer = vec![0; length];
-    input.read_exact(&mut buffer)?;
+    // A length prefix alone must not allocate a multi-gigabyte buffer.
+    let mut buffer = Vec::new();
+    input.take(length as u64).read_to_end(&mut buffer)?;
+    ensure!(buffer.len() == length, "truncated checkpoint frame");
     let (value, remainder) = postcard::take_from_bytes(&buffer)?;
     ensure!(remainder.is_empty(), "checkpoint frame has trailing bytes");
     Ok(value)
@@ -319,6 +321,20 @@ mod tests {
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn checkpoint_accepts_large_receipt_lengths_but_requires_the_full_record() {
+        let length = crate::abci::MAX_FINALIZE_RESPONSE + crate::config::MAX_BLOCK_BYTES;
+        let mut frame = u32::try_from(length).unwrap().to_be_bytes().to_vec();
+        frame.extend_from_slice(b"partial body");
+        let mut reader = frame.as_slice();
+        let err = read_frame::<Checkpoint>(&mut reader, MAX_RECORD).unwrap_err();
+        assert!(reader.is_empty(), "expected a valid length, got {err}");
+
+        let oversized = u32::try_from(MAX_RECORD + 1).unwrap().to_be_bytes();
+        let err = read_frame::<Checkpoint>(&mut oversized.as_slice(), MAX_RECORD).unwrap_err();
+        assert!(err.to_string().contains("invalid checkpoint frame length"));
     }
 
     #[test]
