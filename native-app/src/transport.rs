@@ -1,4 +1,7 @@
-//! One versioned consensus session for offline checkpoint restore.
+//! Versioned application streams for offline checkpoint replay.
+
+mod pair;
+pub use pair::serve_pair;
 
 use std::io::{self, Read, Write};
 
@@ -15,32 +18,58 @@ pub fn serve(
     mut stream: impl Read + Write,
     mut handle: impl FnMut(Request) -> Result<Reply>,
 ) -> Result<()> {
-    let mut opened = false;
-    loop {
-        let reply = match exchange(&mut stream, opened, &mut handle) {
-            Ok(Some(reply)) => reply,
-            Ok(None) => return Ok(()),
-            Err(error) => {
-                reject(&mut stream, &error);
-                return Err(error);
-            }
-        };
-        // A partial frame must never be followed by an error or another reply.
-        send(&mut stream, reply)?;
-        opened = true;
-    }
+    let hello = handshake(
+        &mut stream,
+        Role::Consensus,
+        "expected a consensus connection",
+    )?;
+    send(&mut stream, Reply::Open(hello))?;
+    requests(stream, MAX_FRAME, |request| {
+        ensure!(
+            !matches!(request, Request::Open(_) | Request::Query(_)),
+            "operation is unavailable on the consensus connection"
+        );
+        handle(request)
+    })
 }
 
-fn exchange(
-    reader: &mut impl Read,
-    opened: bool,
-    handle: &mut impl FnMut(Request) -> Result<Reply>,
-) -> Result<Option<Reply>> {
+fn handshake(
+    stream: &mut (impl Read + Write),
+    role: Role,
+    unavailable: &str,
+) -> Result<wire::Open> {
+    receive(stream, 64)
+        .and_then(|request| {
+            let Some(Request::Open(hello)) = request else {
+                ensure!(request.is_some(), "missing Malachite open frame");
+                bail!("expected a Malachite v1 open frame");
+            };
+            ensure!(hello.version == 1, "expected a Malachite v1 open frame");
+            ensure!(hello.role() == role, "{unavailable}");
+            Ok(hello)
+        })
+        .inspect_err(|error| reject(stream, error))
+}
+
+fn requests(
+    mut stream: impl Read + Write,
+    limit: usize,
+    mut handle: impl FnMut(Request) -> Result<Reply>,
+) -> Result<()> {
+    while let Some(reply) = receive(&mut stream, limit)
+        .and_then(|request| request.map(&mut handle).transpose())
+        .inspect_err(|error| reject(&mut stream, error))?
+    {
+        // A partial frame must never be followed by an error or another reply.
+        send(&mut stream, reply)?;
+    }
+    Ok(())
+}
+
+fn receive(reader: &mut impl Read, limit: usize) -> Result<Option<Request>> {
     let Some(size) = read_size(reader)? else {
-        ensure!(opened, "missing Malachite open frame");
         return Ok(None);
     };
-    let limit = if opened { MAX_FRAME } else { 64 };
     ensure!(size <= limit, "application request exceeds frame limit");
 
     // Grow only with bytes received and leave the next request on the stream.
@@ -50,22 +79,7 @@ fn exchange(
     let request = wire::Request::decode(&frame[..])?
         .value
         .context("missing operation")?;
-    if !opened {
-        let Request::Open(hello) = request else {
-            bail!("expected a Malachite v1 open frame");
-        };
-        ensure!(hello.version == 1, "expected a Malachite v1 open frame");
-        ensure!(
-            hello.role() == Role::Consensus,
-            "expected a consensus connection"
-        );
-        return Ok(Some(Reply::Open(hello)));
-    }
-    ensure!(
-        !matches!(request, Request::Open(_) | Request::Query(_)),
-        "operation is unavailable on the consensus connection"
-    );
-    handle(request).map(Some)
+    Ok(Some(request))
 }
 
 fn read_size(reader: &mut impl Read) -> Result<Option<usize>> {

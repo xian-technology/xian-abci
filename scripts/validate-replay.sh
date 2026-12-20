@@ -18,4 +18,4 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$repo_root/native-app/target}"
     fi
 )
 export XIAN_REPLAY_BIN="$CARGO_TARGET_DIR/release/xian-replay"
-uv run --locked --group dev pytest -q tests/test_seed.py tests/integration/test_native_genesis.py tests/integration/test_native_replay.py tests/integration/test_native_accounts.py tests/integration/test_native_patches.py tests/integration/test_native_rejected.py
+uv run --locked --group dev pytest -q tests/test_seed.py tests/integration/test_native_*.py

@@ -1,0 +1,105 @@
+//! Queue checks never advance a sender. Packing advances accepted senders
+//! and charges block capacity, leaving balances to execution.
+use super::{Batch, Failure, Progress, Wire, account_wire, committed_nonce, decode, read, sender};
+use crate::wire::ResponseCheckTx;
+use anyhow::{Context, Result};
+use serde_json::Value;
+use xian_vm_core::validator::{
+    CHI_RATE_KEY, ProposalOrder, check_chi, check_reservation, validate_nonce,
+};
+
+// The local application profile uses Xian's default raw transaction limit.
+const MAX_TX_BYTES: usize = 4 * 1024 * 1024;
+
+impl Batch<'_> {
+    pub(crate) fn check_tx(&self, raw: &[u8], strict: bool) -> Result<ResponseCheckTx> {
+        let reason = match self.live(raw, strict) {
+            Ok(()) => return Ok(ResponseCheckTx::default()),
+            Err(Failure::Host(error)) => return Err(error),
+            Err(Failure::Classical) => "Account authorization requires hybrid signatures".into(),
+            Err(Failure::Decode(reason) | Failure::Invalid(reason)) => reason,
+        };
+        Ok(ResponseCheckTx {
+            code: 1,
+            log: format!("TransactionException: {reason}"),
+        })
+    }
+
+    fn live(&self, raw: &[u8], strict: bool) -> Result<(), Failure> {
+        if strict && !account_wire(raw) {
+            return Err(Failure::Invalid("Hybrid authorization required".into()));
+        }
+        if raw.len() > MAX_TX_BYTES {
+            return Err(Failure::Invalid(format!(
+                "Transaction exceeds maximum configured size of {MAX_TX_BYTES} bytes"
+            )));
+        }
+        let (document, wire) = decode(raw, self.chain_id)?;
+        self.authorize(&document, wire)?;
+        let sender = sender(&document)?;
+        let supplied = self.eligibility(&document["payload"], sender, raw.len())?;
+        if self.limits.paid {
+            self.reserve(sender, supplied)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn eligibility(&self, payload: &Value, sender: &str, size: usize) -> Result<u64, Failure> {
+        let nonce = payload["nonce"].as_u64().context("missing nonce")?;
+        validate_nonce(nonce, committed_nonce(self.view, sender)?).map_err(Failure::Invalid)?;
+        let supplied = payload["chi_supplied"].as_u64().context("missing budget")?;
+        check_chi(supplied, self.limits.minimum(size), Some(self.limits.tx))
+            .map_err(Failure::Invalid)?;
+        Ok(supplied)
+    }
+
+    fn reserve(&self, sender: &str, supplied: u64) -> Result<(), Failure> {
+        let balance = read(self.view, &format!("currency.balances:{sender}"))?;
+        let rate = read(self.view, CHI_RATE_KEY)?.context("missing chi rate")?;
+        check_reservation(balance.as_ref(), rate, supplied)
+            .context("invalid committed balance or chi rate")?
+            .map_err(Failure::Invalid)
+    }
+
+    pub(crate) fn select(mut self, raws: Vec<Vec<u8>>, max_bytes: i64) -> Result<Vec<Vec<u8>>> {
+        let mut left = usize::try_from(max_bytes).unwrap_or_default();
+        let mut order = ProposalOrder::default();
+        for raw in raws {
+            if left == 0 || self.chi == u128::from(self.limits.block) {
+                break;
+            }
+            let size = raw.len();
+            if size > left.min(MAX_TX_BYTES) {
+                continue;
+            }
+            match self.pack(raw, &mut order) {
+                Ok(true) => left -= size,
+                Err(Failure::Host(error)) => return Err(error),
+                Ok(false) | Err(_) => continue,
+            }
+        }
+        Ok(order.finish())
+    }
+
+    fn pack(&mut self, raw: Vec<u8>, order: &mut ProposalOrder<Vec<u8>>) -> Result<bool, Failure> {
+        let (document, wire) = decode(&raw, self.chain_id)?;
+        let compact = matches!(wire, Wire::Account { compact: true });
+        let payload = &document["payload"];
+        let total = self.budget(payload, self.limits.minimum(raw.len()))?;
+        let transition = self.authorize(&document, wire)?.is_some();
+        let sender = sender(&document)?;
+        let nonce = payload["nonce"].as_u64().context("missing nonce")?;
+        if !order.try_include(sender, nonce, compact, raw, |s| {
+            committed_nonce(self.view, s)
+        })? {
+            return Ok(false);
+        }
+        if transition {
+            self.latest
+                .insert(sender.to_owned(), Progress::Transitioned);
+        }
+        self.chi = total;
+        Ok(true)
+    }
+}

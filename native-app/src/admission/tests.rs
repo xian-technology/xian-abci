@@ -350,3 +350,51 @@ fn rejected_inputs_leave_budget_and_nonce_for_later_calls() {
         "Invalid transaction in block: Transaction nonce is invalid. Must be greater than 0, got 0"
     );
 }
+
+#[test]
+fn check_tx_is_independent_and_compares_exact_fee_reservations() {
+    let f = Fixture::new();
+    let sender = hex::encode(SigningKey::from_bytes(&[1; 32]).verifying_key().to_bytes());
+    let balance = format!("currency.balances:{sender}");
+    let tx = wire(1, 0, 250);
+    f.put("chi_cost.S:value", json!(1000));
+    for (value, code) in [
+        ("0.249999999999999999", 1),
+        ("0.25", 0),
+        ("0.250000000000000001", 0),
+    ] {
+        f.put(&balance, json!({"__fixed__":value}));
+        let batch = Batch::for_chain(&f.view, "local").unwrap();
+        for _ in 0..2 {
+            assert_eq!(batch.check_tx(&tx, false).unwrap().code, code);
+        }
+        assert_eq!(
+            batch.check_tx(&tx, true).unwrap().log,
+            "TransactionException: Hybrid authorization required"
+        );
+    }
+}
+
+#[test]
+fn pack_only_charges_accepted_bytes_and_chi() {
+    let f = Fixture::new();
+    let first = wire(1, 0, 500);
+    let next = wire(2, 0, 400);
+    let size = (first.len() + next.len()) as i64;
+    let inputs = vec![
+        vec![],
+        first.clone(),
+        wire(1, 0, 250),
+        wire(2, 0, 401),
+        next.clone(),
+    ];
+    let select = |limit| {
+        Batch::for_chain(&f.view, "local")
+            .unwrap()
+            .select(inputs.clone(), limit)
+            .unwrap()
+    };
+    assert!(select(-1).is_empty());
+    assert_eq!(select(size - 1), std::slice::from_ref(&first));
+    assert_eq!(select(size), [first, next]);
+}

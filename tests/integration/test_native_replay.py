@@ -76,7 +76,8 @@ async def replay(node, home):
     async with replica(home) as (call, _):
         assert await call(init_chain=request) == wire.Response(init_chain=first)
     async with replica(home) as (call, _):
-        assert (await call(check_tx={"tx": b"offline"})).error
+        expected = await node.app.check_tx(b"offline")
+        assert await call(check_tx={"tx": b"offline"}) == wire.Response(check_tx=expected)
     for height, txs in enumerate([*_blocks(), []], 1):
         parent = await node.app.malachite_info(RequestInfo())
         fields = node._block_fields(height, txs)

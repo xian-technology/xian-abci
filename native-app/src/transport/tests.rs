@@ -311,3 +311,77 @@ fn entries_release_full_chunks_before_the_block_is_complete() {
     assert!(pending.len() < 64 * 1024);
     assert!(!pending.is_empty());
 }
+
+#[test]
+fn secondary_limit_and_partial_handshake_do_not_affect_consensus() {
+    use std::{
+        os::unix::net::{UnixListener, UnixStream},
+        time::Duration,
+    };
+
+    fn exchange(peer: &mut UnixStream, op: Request) -> Reply {
+        peer.write_all(&wire::Request { value: Some(op) }.encode_length_delimited_to_vec())
+            .unwrap();
+        response(peer)
+    }
+    fn response(peer: &mut UnixStream) -> Reply {
+        let mut frame = vec![0; read_size(peer).unwrap().unwrap()];
+        peer.read_exact(&mut frame).unwrap();
+        wire::Response::decode(frame.as_slice())
+            .unwrap()
+            .value
+            .unwrap()
+    }
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let path = dir.path().join("app.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    let server = std::thread::spawn(|| {
+        serve_pair(listener, |request| match request {
+            Request::Info(_) => Ok(Reply::Info(Default::default())),
+            Request::CheckTx(_) => Ok(Reply::CheckTx(Default::default())),
+            _ => unreachable!(),
+        })
+    });
+    let connect = || {
+        let stream = UnixStream::connect(&path).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        stream
+    };
+    let mut primary = connect();
+    assert_eq!(
+        exchange(&mut primary, Request::Open(open())),
+        Reply::Open(open())
+    );
+    let mut pending = connect();
+    pending.write_all(&[0x80]).unwrap();
+    let mut secondary = connect();
+    let hello = Open {
+        role: Role::Admission.into(),
+        ..open()
+    };
+    assert_eq!(
+        exchange(&mut secondary, Request::Open(hello)),
+        Reply::Open(hello)
+    );
+    assert_eq!(
+        exchange(&mut secondary, Request::CheckTx(Default::default())),
+        Reply::CheckTx(Default::default())
+    );
+    let mut prefix = vec![];
+    encode_length_delimiter(11 * 1024 * 1024 + 1, &mut prefix).unwrap();
+    secondary.write_all(&prefix).unwrap();
+    assert!(matches!(response(&mut secondary), Reply::Error(_)));
+    assert!(matches!(
+        exchange(&mut primary, Request::Query(Default::default())),
+        Reply::Error(_)
+    ));
+    assert_eq!(
+        exchange(&mut primary, Request::Info(Default::default())),
+        Reply::Info(Default::default())
+    );
+    drop(primary);
+    assert_eq!(pending.read(&mut [0]).unwrap(), 0);
+    server.join().unwrap().unwrap();
+}

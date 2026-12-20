@@ -87,6 +87,10 @@ fn strict_genesis<'de, D: serde::Deserializer<'de>>(input: D) -> Result<bool, D:
 }
 
 impl Genesis {
+    pub fn strict_accounts(&self) -> bool {
+        self.abci_genesis.strict_accounts
+    }
+
     pub fn read(home: &Path) -> Result<Self> {
         let marker = fs::read_to_string(home.join("replay-seed"))
             .context("expected a disposable replay home")?;

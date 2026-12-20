@@ -1,5 +1,4 @@
-//! Experimental replica application. Only the certified restore sequence
-//! is supported. A failed operation ends the session and drops staged state.
+//! Experimental offline replica for certified restore and proposal rehearsal.
 mod admission;
 mod genesis;
 mod patches;
@@ -33,14 +32,35 @@ fn valid_ed25519(raw: [u8; 32]) -> bool {
         .is_some_and(|p| p.compress() == compressed && !p.is_identity() && p.is_torsion_free())
 }
 
+// The private store lock must be held before removing a stale socket.
+fn listen(home: &Path) -> Result<UnixListener> {
+    use std::os::unix::fs::FileTypeExt;
+    let socket = home.join("replay.sock");
+    if socket
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_socket())
+    {
+        std::fs::remove_file(&socket)?;
+    }
+    Ok(UnixListener::bind(socket)?)
+}
+
+/// Tie the lifetime of the admission connection to one consensus session.
+pub fn serve(home: &Path) -> Result<()> {
+    let mut app = Replica::open(home)?;
+    let listener = listen(home)?;
+    let result = transport::serve_pair(listener, |request| app.handle(request));
+    std::fs::remove_file(home.join("replay.sock"))?;
+    result
+}
+
 pub fn run(home: &Path) -> Result<()> {
     let mut app = Replica::open(home)?;
-    let socket = home.join("replay.sock");
-    let listener = UnixListener::bind(&socket)?;
+    let listener = listen(home)?;
     let (stream, _) = listener.accept()?;
     // One writer, one session. A crash during execution leaves no listener.
     drop(listener);
-    std::fs::remove_file(socket)?;
+    std::fs::remove_file(home.join("replay.sock"))?;
     transport::serve(stream, |request| app.handle(request))
 }
 
@@ -68,16 +88,56 @@ impl Replica {
 
     fn handle(&mut self, request: Request) -> Result<Reply> {
         match request {
-            Request::Info(_) => self.info().map(Reply::Info),
             Request::InitChain(req) => self
                 .genesis
                 .initialize(&mut self.store, &req)
                 .map(Reply::InitChain),
-            Request::ProcessProposal(req) => Ok(Reply::ProcessProposal(self.process(req))),
             Request::FinalizeBlock(req) => self.finalize(req).map(Reply::FinalizeBlock),
             Request::CommitBlock(req) => self.store.commit(&req).map(Reply::CommitBlock),
+            other => self.read(other),
+        }
+    }
+
+    fn read(&self, request: Request) -> Result<Reply> {
+        match request {
+            Request::Info(_) => self.info().map(Reply::Info),
+            Request::CheckTx(req) => {
+                admission::Batch::for_chain(&self.store.view(), &self.genesis.chain_id)?
+                    .check_tx(&req.tx, self.genesis.strict_accounts())
+                    .map(Reply::CheckTx)
+            }
+            Request::RecheckBatch(req) => self.recheck(req),
+            Request::PrepareProposal(req) => {
+                admission::Batch::for_chain(&self.store.view(), &self.genesis.chain_id)?
+                    .select(req.txs, req.max_tx_bytes)
+                    .map(|txs| Reply::PrepareProposal(wire::ResponsePrepareProposal { txs }))
+            }
+            Request::ProcessProposal(req) => Ok(Reply::ProcessProposal(self.process(req))),
             _ => bail!("unsupported request during offline replay"),
         }
+    }
+
+    fn recheck(&self, req: wire::RecheckBatch) -> Result<Reply> {
+        if req.transactions.len() > 16 {
+            return Ok(Reply::Error(
+                "Malachite recheck batch exceeds the transaction limit".into(),
+            ));
+        }
+        let parent = &self.store.committed().checkpoint;
+        if parent.app_hash.len() != 32 || req.checkpoint.as_ref() != Some(parent) {
+            return Ok(Reply::Error(
+                "Malachite checkpoint disagrees with committed application state".into(),
+            ));
+        }
+        let view = self.store.view();
+        let batch = admission::Batch::for_chain(&view, &self.genesis.chain_id)?;
+        let strict = self.genesis.strict_accounts();
+        let codes = req
+            .transactions
+            .iter()
+            .map(|tx| Ok(batch.check_tx(tx, strict)?.code))
+            .collect::<Result<_>>()?;
+        Ok(Reply::RecheckBatch(wire::RecheckResult { codes }))
     }
 
     fn info(&self) -> Result<wire::ApplicationInfo> {

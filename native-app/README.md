@@ -1,4 +1,4 @@
-# Native checkpoint replay
+# Native checkpoint replay and proposal rehearsal
 
 `xian-replay` is a development application for testing a Rust validator
 against certified history. It runs one private Malachite consensus session
@@ -71,6 +71,38 @@ valid calls in the same batch, fees, nonces and recovery on both stores.
    Only LMDB is authoritative. The Python application rebuilds the derived
    latest-block JSON file when reopening the store.
 
+## Rehearse admission and proposals
+
+Use a fresh private home as above. Run `xian-replay serve HOME` to keep
+`HOME/replay.sock` available for an admission connection alongside one
+Malachite consensus connection. Open consensus first. Its disconnect ends
+the session, including any idle admission connection. The plain
+`xian-replay HOME` command still accepts a single consensus connection.
+Both commands take the exclusive store lock before replacing a stale socket.
+
+The admission connection accepts CheckTx. The consensus connection also
+accepts CheckTx, RecheckBatch and PrepareProposal. Initialize the store
+before sending transactions. Both connections submit operations to a single
+application thread. They see the last committed parent, including between
+FinalizeBlock and CommitBlock.
+
+- CheckTx verifies the wire, authority, nonce and fee limits. In paid mode
+  the sender must cover the fee reservation. Execution decides whether the
+  sender can also spend the transfer amount. The raw limit is the local
+  default of 4 MiB per transaction.
+- RecheckBatch checks up to 16 transactions independently against the
+  supplied checkpoint. A stale checkpoint or oversized batch returns an
+  error and leaves the connection usable.
+- PrepareProposal keeps the supplied transaction bytes and skips candidates
+  that fail admission or do not fit. It charges byte and chi budgets only for
+  selected transactions. It may reorder adjacent compact spends from one
+  sender by nonce. An accepted account transition closes that sender for
+  the block. The proposer leaves balance checks to execution.
+
+Use disposable local chains only. This profile has no read connection for
+queries, simulation or operator services. The tests check response bytes and
+state. They do not establish throughput or latency under production load.
+
 ## Native genesis
 
 Use the fresh Malachite genesis file, including its initial validators,
@@ -107,8 +139,8 @@ the next block. Only CommitBlock persists the changes and execution hashes.
 
 ## Supported boundary
 
-The host handles Info, fresh and repeated InitChain at height zero, ProcessProposal,
-FinalizeBlock and CommitBlock. It supports paid and free metering. Account
+The host handles Info, fresh and repeated InitChain at height zero, CheckTx,
+RecheckBatch, PrepareProposal, ProcessProposal, FinalizeBlock and CommitBlock. It supports paid and free metering. Account
 authorization uses the committed policy and record for each sender.
 
 - Without a registry, only classical calls are available.
@@ -130,6 +162,5 @@ no block budget, fee or nonce. Valid calls still execute in order. A contract
 failure consumes the admitted nonce and follows the usual metering rules.
 Storage and internal execution errors stop replay.
 
-Enabled optional proof features, live proposal construction, mempool admission,
-queries and simulations remain outside this path.
+Enabled optional proof features, queries and simulations remain outside this path.
 Do not infer launch support from an archive match.

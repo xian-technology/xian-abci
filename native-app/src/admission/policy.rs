@@ -152,7 +152,7 @@ impl RegistryPolicy {
 
 pub(crate) struct Limits {
     pub(super) registry: Option<RegistryPolicy>,
-    paid: bool,
+    pub(super) paid: bool,
     pub tx: u64,
     pub block: u64,
     minimums: Minimums,
