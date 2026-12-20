@@ -1,5 +1,7 @@
 import asyncio
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -332,7 +334,8 @@ def test_admission_storage_fault_aborts_decided_block_and_allows_replay(
     asyncio.run(run())
 
 
-def test_cancelled_transfer_rolls_back_before_replay(tmp_path, monkeypatch):
+@pytest.mark.parametrize("finished", [True, False], ids=["already-finished", "still-running"])
+def test_cancelled_transfer_rolls_back_before_replay(tmp_path, monkeypatch, finished):
     genesis = make_genesis(tmp_path)
 
     async def run():
@@ -347,18 +350,46 @@ def test_cancelled_transfer_rolls_back_before_replay(tmp_path, monkeypatch):
             loop = asyncio.get_running_loop()
             process = app.tx_processor.process_block
 
+            staged = asyncio.Event()
+            release = threading.Event()
+
             def interrupt(*args, **kwargs):
                 result = process(*args, **kwargs)
-                # Interrupt the waiting consensus task after the VM staged
-                # its payment but before the worker delivers its receipts.
-                loop.call_soon_threadsafe(block.cancel)
+                if finished:
+                    loop.call_soon_threadsafe(block.cancel)
+                else:
+                    loop.call_soon_threadsafe(staged.set)
+                    assert release.wait(5)
                 return result
+
+            # Force the fast path where asyncio wraps an already completed
+            # concurrent future. The cancellation is queued before submit returns.
+            submit = ThreadPoolExecutor.submit
+
+            def finish_before_wrap(*args, **kwargs):
+                future = submit(*args, **kwargs)
+                future.result(timeout=5)
+                return future
 
             with monkeypatch.context() as patch:
                 patch.setattr(app.tx_processor, "process_block", interrupt)
+                if finished:
+                    patch.setattr(ThreadPoolExecutor, "submit", finish_before_wrap)
                 block = asyncio.create_task(app.finalize_decided_block(request))
+                if not finished:
+                    try:
+                        await asyncio.wait_for(staged.wait(), 5)
+                        for _ in range(2):
+                            block.cancel()
+                            await asyncio.sleep(0)
+                            assert not block.done()
+                            assert app._state_transition_lock.locked()
+                    finally:
+                        release.set()
                 with pytest.raises(asyncio.CancelledError):
                     await block
+            assert app._admission_parent is None
+            assert app._pending_commit_driver_state is None
             assert await app.query(balance) == before
             await assert_transfer_replays_once(app, request, recipient)
         finally:

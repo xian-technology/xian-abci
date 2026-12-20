@@ -300,11 +300,16 @@ async def _run_transactions(self, entries, *, height, block_hash):
         # Never release the transition lock while the worker still owns the
         # overlay, even if the consensus connection is cancelled repeatedly.
         cancelled = False
-        while not work.done():
+        # wait() observes completion via a loop callback even if the worker
+        # finished before run_in_executor returned. A cancellation already
+        # queued by then must run before we stage the block for Commit.
+        while True:
             try:
-                await asyncio.shield(work)
+                await asyncio.wait((work,))
             except asyncio.CancelledError:
                 cancelled = True
+            if work.done():
+                break
         result = work.result()
         if cancelled:
             raise asyncio.CancelledError
