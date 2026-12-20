@@ -1,3 +1,5 @@
+mod payments;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -548,12 +550,9 @@ impl Host {
     async fn prepare_block(&self) -> Result<(BlockId, Bytes)> {
         let height = self.height();
         let max_bytes = self.backend.genesis_data().block_bytes;
-        let txs = self
-            .backend
-            .candidates(max_bytes.saturating_mul(2))
-            .into_iter()
-            .map(|tx| tx.to_vec())
-            .collect();
+        let mut candidates = self.backend.candidates(max_bytes.saturating_mul(2));
+        payments::order(&mut candidates);
+        let txs = candidates.into_iter().map(|tx| tx.to_vec()).collect();
         let time_nanos = proposal_time(self.state.time_nanos, wall_clock_nanos()?)?;
         let response = self
             .backend

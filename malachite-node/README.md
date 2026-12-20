@@ -212,6 +212,26 @@ Live offers skip the authenticated source. The sender can serve locally
 admitted and proposed bodies from a FIFO cache bounded by 64 MiB and
 32,768 entries. Cache hits never authorize a transaction.
 
+An outstanding body request suppresses duplicate requests while its
+connection remains open, for up to five seconds. If the connection
+closes, the next announcement can request the body immediately. A
+reconnecting peer announces its pending queue before live traffic.
+Different peers can deliver bodies in different orders.
+
+The receiver can fetch one more requested body while the preceding
+transaction waits for admission. Both bodies count toward the shared
+frame limit. Admission stays ordered on each stream and a failed request
+writer allows an outstanding application exchange to finish.
+
+Before asking the application to prepare a new proposal, the node tries
+each sender's available `currency.transfer` calls in ascending nonce
+order within that sender's existing candidate slots. A different call
+from that sender ends its group. An unknown encoding or binary private
+payment ends all groups. The application remains responsible for the
+final selection. Transactions outside the bounded candidate list can
+still be skipped. This preference leaves the FIFO mempool, relay snapshots
+and validation of incoming blocks unchanged.
+
 Peers may pack a canonical Base64 XMP1 payment record as binary. The
 receiver restores the exact original bytes before matching the requested
 hash. Both frame length and expanded transaction size are bounded.

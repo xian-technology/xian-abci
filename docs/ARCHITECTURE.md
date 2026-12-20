@@ -67,6 +67,14 @@ Public application reads use independent, bounded read sessions and the RPC
 checks their height against the Rust publication head. Read sessions can
 close independently of the consensus session.
 
+In the [private Rust application](../native-app/README.md#rehearse-admission-and-proposals),
+the admission connection checks transactions directly on its socket
+worker. The worker shares the committed LMDB environment with the
+application thread and creates a fresh view for each check. A lock
+excludes InitChain and CommitBlock during the check. Proposal handling,
+finalization and ordinary queries can proceed concurrently with admission.
+The worker releases the lock before writing its reply.
+
 The application creates one Rust `BlockSession` per driver. It orders the
 evidence and clock services, batch admission, nonce staging, pending
 penalties, epoch rebalance and commit preparation. The Python block host
@@ -108,12 +116,19 @@ The relay reuses the last two committed indexes to drop late peer copies.
 In-flight peer requests for the same hash share one admission attempt.
 The [transaction relay](../malachite-node/README.md#transaction-distribution)
 announces hashes and sends requested payment records in binary when possible.
+Pending requests track the requesting connection. Closing it permits an
+immediate retry on the next announcement, including a reconnect snapshot.
 Compact proposals reference ordered signed transaction IDs. The host checks
 the proposer signature and reconstructs the canonical block before normal
 validation and persistence. The transport cache does not determine validity.
-Proposal preparation orders adjacent compact spends from one sender by
-nonce after budget selection. Other senders and account transitions keep
-their position. ProcessProposal still rejects non-increasing sender nonces.
+For local proposals the node takes the usual byte-bounded FIFO candidate
+list, releases the pool lock and tries each sender's ordinary XIAN transfers
+in ascending nonce order within that sender's slots. Ties are stable.
+Another call from that sender ends its group. An unrecognized envelope or
+binary private payment ends all groups. The pool, peer snapshots and
+incoming proposals keep their original order. The application still
+applies authorization and budgets, and can order adjacent compact spends
+from one sender. ProcessProposal still rejects non-increasing sender nonces.
 
 Genesis state and its height-zero application root are written in one LMDB
 transaction. For later blocks, `FinalizeBlock` confirms the agreed parent
