@@ -9,8 +9,8 @@ from google.protobuf.message import DecodeError
 from loguru import logger
 
 from abci.malachite.v1 import application_pb2 as wire
-from abci.malachite.v1.types_pb2 import CheckTxType
-from abci.utils import read_message, write_message
+from abci.malachite.v1.types_pb2 import CheckTxType, ResponseFinalizeBlock
+from abci.utils import finalize_chunks, read_message, write_message
 
 VERSION = 1
 MAX_READERS = 64
@@ -33,7 +33,17 @@ _ADMISSION_METHODS = {"check_tx": "_check_tx"}
 _READ_METHODS = {"info": "malachite_info", "query": "query"}
 
 
-async def _send(writer, response: wire.Response):
+async def _send(writer, response: wire.Response | ResponseFinalizeBlock):
+    if isinstance(response, ResponseFinalizeBlock):
+        try:
+            for chunk in finalize_chunks(response):
+                writer.write(chunk)
+                await writer.drain()
+        except BaseException:
+            # A partial frame can never be followed by an error or another reply.
+            writer.transport.abort()
+            raise
+        return
     writer.write(write_message(response))
     await writer.drain()
 
@@ -182,6 +192,9 @@ class MalachiteApplicationServer:
             response = await handler(getattr(request, kind))
         except ValueError as error:
             return wire.Response(error=str(error))
+        if kind == "finalize_block":
+            # Building the outer Response would deep-copy every receipt.
+            return response
         return wire.Response(**{kind: response})
 
     async def _check_tx(self, request):
