@@ -26,41 +26,59 @@ struct Call {
     response: SyncSender<Result<Dispatch>>,
 }
 
-// The replica owns thread-local VM data. Hand decoded requests to its
-// owner and keep all potentially blocking wire I/O off that thread.
+type Check<'a> = dyn Fn(&[u8]) -> Result<wire::ResponseCheckTx> + Sync + 'a;
+
+// The admission worker has its own view of the committed store. Exclude
+// publication, including any LMDB remap, for the entire multi-key check.
+// The replica owner keeps all staging, consensus and query work.
 pub fn serve_pair(
     listener: UnixListener,
+    check: impl Fn(&[u8]) -> Result<wire::ResponseCheckTx> + Sync,
     mut handle: impl FnMut(Request) -> Result<Dispatch>,
 ) -> Result<()> {
     listener.set_nonblocking(true)?;
+    let publication = Mutex::new(());
+    let admit = |tx: &[u8]| {
+        let _parent = publication.lock().expect("publication failed");
+        check(tx)
+    };
     thread::scope(|scope| {
         let (dispatch, incoming) = sync_channel::<Call>(0);
-        let sockets = scope.spawn(move || Session::new(dispatch).listen(listener));
+        let session = Session::new(dispatch, &admit);
+        let sockets = scope.spawn(move || session.listen(listener));
         // Dropping an expired read releases its caller without touching the VM.
         for call in incoming {
             if call.expires.is_none_or(|end| Instant::now() < end) {
-                let _ = call.response.send(handle(call.request));
+                let result = {
+                    let _write = matches!(
+                        call.request,
+                        Request::InitChain(_) | Request::CommitBlock(_)
+                    )
+                    .then(|| publication.lock().expect("admission failed"));
+                    handle(call.request)
+                };
+                let _ = call.response.send(result);
             }
         }
         sockets.join().expect("socket thread panicked")
     })
 }
 
-struct Session {
+struct Session<'a> {
     dispatch: SyncSender<Call>,
     consensus: OnceLock<()>,
     finished: OnceLock<Result<()>>,
-    admission: Mutex<()>,
+    admission: Mutex<&'a Check<'a>>,
     readers: [Mutex<()>; MAX_READERS],
 }
 
-impl Session {
-    fn new(dispatch: SyncSender<Call>) -> Self {
+impl<'a> Session<'a> {
+    fn new(dispatch: SyncSender<Call>, check: &'a Check<'a>) -> Self {
         Self {
             dispatch,
             consensus: OnceLock::new(),
             finished: OnceLock::new(),
-            admission: Mutex::new(()),
+            admission: Mutex::new(check),
             readers: std::array::from_fn(|_| Mutex::new(())),
         }
     }
@@ -136,7 +154,7 @@ impl Session {
     }
 
     fn admit(&self, mut stream: UnixStream, hello: wire::Open) -> Result<()> {
-        let Some(_slot) = self
+        let Some(check) = self
             .consensus
             .get()
             .and_then(|_| self.admission.try_lock().ok())
@@ -148,7 +166,7 @@ impl Session {
         };
         send(&mut stream, Reply::Open(hello))?;
         requests(stream, READ_LIMIT, |request| match request {
-            Request::CheckTx(_) => self.call(request, None),
+            Request::CheckTx(request) => check(&request.tx).map(Reply::CheckTx),
             _ => Ok(unavailable("admission")),
         })
     }
@@ -226,7 +244,7 @@ impl<'scope> Worker<'scope> {
     fn start(
         scope: &'scope thread::Scope<'scope, '_>,
         stream: UnixStream,
-        session: &'scope Session,
+        session: &'scope Session<'_>,
     ) -> io::Result<Self> {
         let socket = stream.try_clone()?;
         let timer = Arc::new(Deadline {

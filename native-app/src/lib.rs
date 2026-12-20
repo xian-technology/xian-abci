@@ -15,7 +15,7 @@ mod wire {
 use anyhow::{Context, Result, bail, ensure};
 pub use genesis::create;
 use genesis::{Genesis, timestamp};
-use std::{os::unix::net::UnixListener, path::Path};
+use std::{os::unix::net::UnixListener, path::Path, sync::Arc};
 use store::Store;
 use wire::{request::Value as Request, response::Value as Reply};
 use xian_vm_core::{
@@ -51,9 +51,28 @@ fn listen(home: &Path) -> Result<UnixListener> {
 pub fn serve(home: &Path) -> Result<()> {
     let mut app = Replica::open(home)?;
     let listener = listen(home)?;
-    let result = transport::serve_pair(listener, |request| app.dispatch(request));
+    let chain = app.genesis.chain_id.clone();
+    let strict = app.genesis.strict_accounts();
+    let env = Arc::new(app.store.committed_store().clone());
+    let result = transport::serve_pair(
+        listener,
+        |tx| {
+            let view = StateView::new(env.clone(), Default::default());
+            check_tx(&view, &chain, strict, tx)
+        },
+        |request| app.dispatch(request),
+    );
     std::fs::remove_file(home.join("replay.sock"))?;
     result
+}
+
+fn check_tx(
+    view: &StateView,
+    chain: &str,
+    strict: bool,
+    tx: &[u8],
+) -> Result<wire::ResponseCheckTx> {
+    admission::Batch::for_chain(view, chain)?.check_tx(tx, strict)
 }
 
 pub fn run(home: &Path) -> Result<()> {
@@ -113,11 +132,13 @@ impl Replica {
     fn read(&self, request: Request) -> Result<Reply> {
         match request {
             Request::Info(_) => self.info().map(Reply::Info),
-            Request::CheckTx(req) => {
-                admission::Batch::for_chain(&self.store.view(), &self.genesis.chain_id)?
-                    .check_tx(&req.tx, self.genesis.strict_accounts())
-                    .map(Reply::CheckTx)
-            }
+            Request::CheckTx(req) => check_tx(
+                &self.store.view(),
+                &self.genesis.chain_id,
+                self.genesis.strict_accounts(),
+                &req.tx,
+            )
+            .map(Reply::CheckTx),
             Request::RecheckBatch(req) => self.recheck(req),
             Request::PrepareProposal(req) => {
                 admission::Batch::for_chain(&self.store.view(), &self.genesis.chain_id)?

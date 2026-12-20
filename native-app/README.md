@@ -82,9 +82,12 @@ Both commands take the exclusive store lock before replacing a stale socket.
 
 The admission connection accepts CheckTx. The consensus connection also
 accepts CheckTx, RecheckBatch and PrepareProposal. Initialize the store
-before sending transactions. Both connections submit operations to a single
-application thread. They see the last committed parent, including between
-FinalizeBlock and CommitBlock.
+before sending transactions. The admission worker checks each submission
+against the committed store with a fresh, empty overlay. It can run while
+the application thread handles reads, proposal checks or FinalizeBlock.
+InitChain and CommitBlock exclude admission for the full publication
+step, so a check sees a single committed parent across all its reads.
+The consensus connection continues to run on the application thread.
 
 - CheckTx verifies the wire, authority, nonce and fee limits. In paid mode
   the sender must cover the fee reservation. Execution decides whether the
