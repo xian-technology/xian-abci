@@ -9,6 +9,7 @@ description = "Offline qualification of the native Xian application against cert
 [dependencies]
 anyhow = "1"
 curve25519-dalek-ng = "4.1"
+ed25519-dalek = { version = "3", default-features = false, features = ["alloc"] }
 hex = "0.4"
 prost = "0.13"
 prost-types = "0.13"
@@ -26,7 +27,7 @@ prost-build = "0.13"
 protoc-bin-vendored = "3"
 
 [dev-dependencies]
-ed25519-dalek = { version = "3", default-features = false, features = ["alloc"] }
+libcrux-ml-dsa = { version = "=0.0.12", default-features = false, features = ["mldsa65"] }
 tempfile = "3"
 
 # Keep the node and VM host on the VM's vendored patches.

@@ -22,10 +22,19 @@ use xian_vm_core::{
     },
 };
 
+fn valid_ed25519(raw: [u8; 32]) -> bool {
+    use curve25519_dalek_ng::{edwards::CompressedEdwardsY, traits::IsIdentity};
+    // Same canonical public key requirement as malachite-node/consensus/keys.rs.
+    let compressed = CompressedEdwardsY(raw);
+    compressed
+        .decompress()
+        .is_some_and(|p| p.compress() == compressed && !p.is_identity() && p.is_torsion_free())
+}
+
 pub fn run(home: &Path) -> Result<()> {
     let genesis = Genesis::read(home)?;
     let store = Store::open(&home.join("xian/lmdb"))?;
-    genesis.check(store.committed())?;
+    genesis.check(store.committed(), admission::strict(&store.view())?)?;
     let mut app = Replica {
         chain_id: genesis.chain_id,
         store,

@@ -1594,6 +1594,7 @@ dependencies = [
  "curve25519-dalek-ng",
  "ed25519-dalek",
  "hex",
+ "libcrux-ml-dsa",
  "prost",
  "prost-build",
  "prost-types",

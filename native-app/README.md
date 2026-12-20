@@ -31,6 +31,11 @@ transfers, failed calls, duplicate-vote evidence and an empty block. It kills
 the process on both sides of commit, tests mismatched and repeated requests
 and reopens native state in Python.
 
+The account histories use the same signed transactions on both stores.
+They compare accepted and rejected proposals, complete replies, checkpoints
+and every committed key and value. Cases include failed fee reservations,
+stale keys, a restart during rotation and an identical retry.
+
 ## Restore an existing local test archive
 
 1. Choose a **new** private, short directory path for the disposable
@@ -54,13 +59,26 @@ and reopens native state in Python.
 ## Supported boundary
 
 The host handles Info, repeated InitChain at height zero, ProcessProposal,
-FinalizeBlock and CommitBlock. It supports metered paid and free classical
-transactions. Contract failures produce receipts and consume admitted nonces.
+FinalizeBlock and CommitBlock. It supports paid and free metering. Account
+authorization uses the committed policy and record for each sender.
+
+- Without a registry, only classical calls are available.
+- Version 1 accepts classical calls for unregistered senders, enrollment
+  when open and JSON account calls for registered senders.
+- Version 2 requires compact hybrid calls and forbids legacy enrollment.
+  A strict genesis requires a strict policy on every restart.
+
+Creation, enrollment, rotation and recovery use the signed JSON envelope.
+An admitted transition blocks further calls by that sender until the next
+block, even when execution fails to reserve the fee. The VM applies the
+record change and charges the policy cost. A failed transition leaves the
+previous record in effect.
+
+Contract failures produce receipts and consume admitted nonces.
 Invalid decided transaction inputs stop the replay. The qualification path
 does not reproduce direct FinalizeBlock calls on arbitrary rejected batches.
 
-Strict hybrid authorization, account lifecycle changes, enabled optional
-proof features, scheduled state patches, live proposal construction,
+Enabled optional proof features, scheduled state patches, live proposal construction,
 mempool admission, queries and simulations remain outside this path. A
 scheduled patch record stops replay even if it would otherwise be ignored.
 Do not infer launch support from an archive match.

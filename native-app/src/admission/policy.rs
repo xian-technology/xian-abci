@@ -1,13 +1,13 @@
 //! Compatibility checks for the same rooted records as execution_policy.py
 //! and fee_policy.py. Every batch reads its own committed parent.
-use super::{BlockPolicy, POLICY_KEY, StateView, VmValue, allows_classical, read};
+use super::{BlockPolicy, POLICY_KEY, StateView, VmValue, read};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::json;
 use xian_vm_core::{
     XIAN_VM_EXECUTION_REVISION, XIAN_VM_MAX_TRANSACTION_CHI, XIAN_VM_SET_CODEC,
     XIAN_VM_SUPPORTED_BYTECODE_VERSIONS, XIAN_VM_SUPPORTED_GAS_SCHEDULES,
-    validator::encode_stored_value,
+    validator::{encode_stored_value, policy_version},
 };
 
 const EXECUTION: &str = "__execution_policy";
@@ -15,12 +15,16 @@ const MINIMUMS: &str = "__chi_minimums";
 
 fn record<T: DeserializeOwned>(view: &StateView, key: &str) -> Result<T> {
     let value = read(view, key)?.with_context(|| format!("missing {key}"))?;
+    decode_record(&value, key)
+}
+
+fn decode_record<T: DeserializeOwned>(value: &VmValue, key: &str) -> Result<T> {
     // serde also decodes a struct from an array of positional values.
     ensure!(
         matches!(value, VmValue::Dict(_)),
         "expected {key} dictionary"
     );
-    serde_json::from_slice(&encode_stored_value(&value).map_err(|e| anyhow::anyhow!("{e}"))?)
+    serde_json::from_slice(&encode_stored_value(value).map_err(|e| anyhow::anyhow!("{e}"))?)
         .with_context(|| format!("invalid {key}"))
 }
 
@@ -75,7 +79,27 @@ struct Minimums {
     bytes_per_chi: u64,
 }
 
+#[derive(Deserialize)]
+pub(super) struct RegistryPolicy {
+    pub version: u64,
+    pub transition_chi: u64,
+    #[serde(default)]
+    pub enrollment_open: bool,
+}
+
+impl RegistryPolicy {
+    pub fn read(view: &StateView) -> Result<Option<Self>> {
+        let Some(value) = read(view, POLICY_KEY)? else {
+            return Ok(None);
+        };
+        // The VM defines the exact allowed fields and types for each version.
+        policy_version(&value).context("invalid account registry policy")?;
+        decode_record(&value, POLICY_KEY).map(Some)
+    }
+}
+
 pub(super) struct Limits {
+    pub registry: Option<RegistryPolicy>,
     paid: bool,
     pub tx: u64,
     pub block: u64,
@@ -92,10 +116,6 @@ impl Limits {
                 .next()
                 .is_none(),
             "admission requires a committed parent"
-        );
-        ensure!(
-            allows_classical(read(view, POLICY_KEY)?.as_ref()),
-            "hybrid or malformed account policy"
         );
         let fees: Fees = record(view, "__fee_policy")?;
         let minimums: Minimums = record(view, MINIMUMS)?;
@@ -115,7 +135,15 @@ impl Limits {
             (1..=8 * 1024 * 1024).contains(&minimums.bytes_per_chi),
             "invalid bytes per chi"
         );
+        let registry = RegistryPolicy::read(view)?;
+        ensure!(
+            registry
+                .as_ref()
+                .is_none_or(|p| p.transition_chi <= fees.max_tx_chi),
+            "registry transition exceeds the transaction chi cap"
+        );
         Ok(Self {
+            registry,
             paid: match fees.tx_fee_mode.as_str() {
                 "paid_metered" => true,
                 "free_metered" => false,

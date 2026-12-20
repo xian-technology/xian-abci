@@ -1,0 +1,272 @@
+use super::{RegistryPolicy, verify};
+use ed25519_dalek::{Signer, SigningKey};
+use libcrux_ml_dsa::ml_dsa_65::{generate_key_pair, sign};
+use serde_json::{Value, json};
+use sha3::{Digest, Sha3_256};
+use xian_fastpath_core::canonical_json;
+use xian_vm_core::{VmValue, validator::decode_stored_value};
+
+const STRICT: RegistryPolicy = RegistryPolicy {
+    version: 2,
+    transition_chi: 500,
+    enrollment_open: false,
+};
+const OPEN: RegistryPolicy = RegistryPolicy {
+    version: 1,
+    transition_chi: 500,
+    enrollment_open: true,
+};
+
+fn pair(seed: u8) -> Value {
+    let ed = SigningKey::from_bytes(&[seed; 32]);
+    let pq = generate_key_pair([seed; 32]);
+    json!({"ed25519":hex::encode(ed.verifying_key().to_bytes()),"ml_dsa_65":hex::encode(pq.verification_key.as_slice())})
+}
+
+fn record(epoch: u64, seed: u8) -> Value {
+    let epoch = if epoch >= 1 << 53 {
+        json!({"__big_int__":epoch.to_string()})
+    } else {
+        json!(epoch)
+    };
+    json!({"version":1,"epoch":epoch,"active":pair(seed),"recovery":pair(seed+1)})
+}
+
+fn stored(record: &Value) -> VmValue {
+    decode_stored_value(&serde_json::to_vec(record).unwrap()).unwrap()
+}
+
+// Build a fresh proof from the published transcript, independent of the verifier.
+fn proof(seed: u8, epoch: u64, payload: &Value, role: &str) -> String {
+    let keys = generate_key_pair([seed; 32]);
+    let ed = SigningKey::from_bytes(&[seed; 32]);
+    let data = canonical_json(payload).unwrap();
+    let message = [
+        b"XIAN-ACCOUNT-TX\0\x01\x01".as_slice(),
+        &[role.len() as u8],
+        role.as_bytes(),
+        &epoch.to_be_bytes(),
+        ed.verifying_key().as_bytes(),
+        keys.verification_key.as_slice(),
+        &(data.len() as u32).to_be_bytes(),
+        data.as_bytes(),
+    ]
+    .concat();
+    let pq = sign(&keys.signing_key, &message, b"", [0; 32]).unwrap();
+    hex::encode(
+        [
+            b"XIAN-ACCOUNT-AUTH\0\x01\x01".as_slice(),
+            &epoch.to_be_bytes(),
+            &ed.sign(&message).to_bytes(),
+            pq.as_slice(),
+        ]
+        .concat(),
+    )
+}
+
+fn call(payload: Value, auth: Value) -> Value {
+    json!({"metadata":{"auth":auth,"tx_format":"xian_account_v1"},"payload":payload})
+}
+
+fn payload() -> Value {
+    json!({"chain_id":"local","contract":"currency","function":"transfer","kwargs":{"to":"é","amount":7},
+    "chi_supplied":500,"sender":hex::encode([9;32]),"nonce":2})
+}
+
+#[test]
+fn active_signature_binds_both_components_to_the_committed_epoch_and_payload() {
+    let state = stored(&record(u64::MAX, 1));
+    let payload = payload();
+    let auth = json!({"scheme":"ed25519_ml_dsa_65_v1","signature":proof(1,u64::MAX,&payload,"transaction")});
+    let mut tx = call(payload, auth);
+    verify(&tx, Some(&state), &STRICT).unwrap();
+    assert!(verify(&tx, None, &STRICT).is_err());
+    assert!(verify(&tx, Some(&stored(&record(0, 1))), &STRICT).is_err());
+    tx["payload"]["nonce"] = json!(3);
+    assert!(verify(&tx, Some(&state), &STRICT).is_err());
+}
+
+fn transition(operation: &str, epoch: u64) -> Value {
+    transition_signed_by(operation, epoch, 8)
+}
+
+fn transition_signed_by(operation: &str, epoch: u64, legacy_seed: u8) -> Value {
+    let mut payload = payload();
+    payload["contract"] = json!("_accounts");
+    payload["function"] = json!(operation);
+    let next = record(epoch, 3);
+    if operation == "create" {
+        let mut hash = Sha3_256::new();
+        hash.update(b"XIAN_ACCOUNT_ADDRESS_V1\0");
+        for role in ["active", "recovery"] {
+            for field in ["ed25519", "ml_dsa_65"] {
+                hash.update(hex::decode(next[role][field].as_str().unwrap()).unwrap());
+            }
+        }
+        payload["sender"] = json!(hex::encode(hash.finalize()));
+    }
+    let old = SigningKey::from_bytes(&[legacy_seed; 32]);
+    if operation == "enroll" {
+        payload["sender"] = json!(hex::encode(old.verifying_key().to_bytes()));
+    }
+    payload["kwargs"] = json!({"record":next});
+    let active = proof(3, epoch, &payload, "new_active");
+    let recovery = proof(4, epoch, &payload, "new_recovery");
+    let mut auth = json!({"recovery_proof":recovery});
+    if operation == "create" {
+        auth["scheme"] = json!("xian_account_create_v1");
+        auth["signature"] = json!(active);
+    } else {
+        auth["active_proof"] = json!(active);
+        if operation == "enroll" {
+            let data = canonical_json(&payload).unwrap();
+            let message = [
+                b"XIAN-ACCOUNT-ENROLL\0\x01\x01".as_slice(),
+                &(data.len() as u32).to_be_bytes(),
+                data.as_bytes(),
+            ]
+            .concat();
+            auth["scheme"] = json!("ed25519_enroll_v1");
+            auth["signature"] = json!(hex::encode(old.sign(&message).to_bytes()));
+        } else {
+            auth["scheme"] = json!("ed25519_ml_dsa_65_v1");
+            auth["signature"] = json!(proof(2, epoch - 1, &payload, "authority"));
+        }
+    }
+    call(payload, auth)
+}
+
+#[test]
+fn new_accounts_use_self_certification_or_open_enrollment() {
+    let create = transition("create", 0);
+    let enroll = transition("enroll", 0);
+    verify(&create, None, &STRICT).unwrap();
+    verify(&enroll, None, &OPEN).unwrap();
+    assert!(verify(&enroll, None, &STRICT).is_err());
+    let existing = stored(&record(0, 1));
+    assert!(verify(&create, Some(&existing), &STRICT).is_err());
+    assert!(verify(&enroll, Some(&existing), &OPEN).is_err());
+}
+
+#[test]
+fn replacement_requires_recovery_authority_and_both_new_proofs() {
+    let current = stored(&record(u64::MAX - 1, 1));
+    for operation in ["recover", "rotate"] {
+        let tx = transition(operation, u64::MAX);
+        verify(&tx, Some(&current), &STRICT).unwrap();
+        assert!(verify(&tx, None, &STRICT).is_err());
+        assert!(verify(&tx, Some(&stored(&record(u64::MAX, 1))), &STRICT).is_err());
+        let mut signed_by_active = tx.clone();
+        signed_by_active["metadata"]["auth"]["signature"] =
+            json!(proof(1, u64::MAX - 1, &tx["payload"], "authority"));
+        assert!(verify(&signed_by_active, Some(&current), &STRICT).is_err());
+        for field in ["signature", "active_proof", "recovery_proof"] {
+            let mut changed = tx.clone();
+            changed["metadata"]["auth"][field] =
+                json!(proof(3, u64::MAX, &tx["payload"], "transaction"));
+            assert!(verify(&changed, Some(&current), &STRICT).is_err());
+        }
+    }
+}
+
+#[test]
+fn the_two_roles_cannot_share_even_one_component() {
+    use super::record::Record;
+    let original = record(0, 1);
+    let next = record(1, 3);
+    let current = Record::parse(&stored(&original)).unwrap();
+    let roles = ["active", "recovery"];
+    for field in ["ed25519", "ml_dsa_65"] {
+        let mut repeated = original.clone();
+        repeated["active"][field] = repeated["recovery"][field].clone();
+        assert!(Record::parse(&stored(&repeated)).is_err());
+        for old in roles {
+            for new in roles {
+                let mut reused = next.clone();
+                reused[new][field] = original[old][field].clone();
+                let proposed = Record::parse(&stored(&reused)).unwrap();
+                assert!(current.check_replacement(&proposed).is_err());
+            }
+        }
+    }
+}
+
+#[test]
+fn record_grammar_requires_canonical_keys_and_unsigned_integer_fields() {
+    use super::record::Record;
+    let original = record(0, 1);
+    let rejects = |value: &Value| assert!(Record::parse(&stored(value)).is_err());
+    rejects(&json!([]));
+    let mut extra = original.clone();
+    extra["alias"] = json!("extra");
+    rejects(&extra);
+    for epoch in [
+        json!(-1),
+        json!(false),
+        json!({"__big_int__":"18446744073709551616"}),
+    ] {
+        let mut invalid = original.clone();
+        invalid["epoch"] = epoch;
+        rejects(&invalid);
+    }
+    let mut wrong = original.clone();
+    wrong["version"] = json!(true);
+    rejects(&wrong);
+    for key in [
+        json!(false),
+        json!(""),
+        json!("00".repeat(32)),
+        json!("AA".repeat(32)),
+    ] {
+        let mut invalid = original.clone();
+        invalid["active"]["ed25519"] = key;
+        rejects(&invalid);
+    }
+    let mut missing = original;
+    missing["active"]
+        .as_object_mut()
+        .unwrap()
+        .remove("ml_dsa_65");
+    missing["active"]["other"] = json!(null);
+    rejects(&missing);
+}
+
+#[test]
+fn transitions_bind_policy_budget_account_and_authentication_fields() {
+    let tx = transition("create", 0);
+    let unaffordable = RegistryPolicy {
+        transition_chi: 501,
+        ..STRICT
+    };
+    assert!(verify(&tx, None, &unaffordable).is_err());
+    let mut changed = tx.clone();
+    changed["metadata"]["auth"]["active_proof"] = tx["metadata"]["auth"]["signature"].clone();
+    assert!(verify(&changed, None, &STRICT).is_err());
+    let mut changed = tx.clone();
+    changed["metadata"]["auth"]["scheme"] = json!("ed25519_ml_dsa_65_v1");
+    assert!(verify(&changed, None, &STRICT).is_err());
+    let mut changed = tx.clone();
+    changed["payload"]["sender"] = json!("aa".repeat(32));
+    assert!(verify(&changed, None, &STRICT).is_err());
+    let mut changed = tx;
+    changed["payload"]["kwargs"]["extra"] = json!(1);
+    assert!(verify(&changed, None, &STRICT).is_err());
+}
+
+#[test]
+fn legacy_enrollment_starts_at_zero_with_two_fresh_keys() {
+    assert!(verify(&transition("enroll", 1), None, &OPEN).is_err());
+    for seed in [3, 4] {
+        let reused = transition_signed_by("enroll", 0, seed);
+        assert!(verify(&reused, None, &OPEN).is_err());
+    }
+}
+
+#[test]
+fn signed_legacy_enrollment_requires_the_original_sender() {
+    let mut tx = transition("enroll", 0);
+    tx["payload"]["sender"] = json!(hex::encode(
+        SigningKey::from_bytes(&[7; 32]).verifying_key().as_bytes()
+    ));
+    assert!(verify(&tx, None, &OPEN).is_err());
+}

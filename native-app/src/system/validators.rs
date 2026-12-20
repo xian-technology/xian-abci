@@ -2,7 +2,6 @@
 use super::{V, get, int, number, text, write};
 use crate::wire::{PublicKey, ValidatorUpdate, public_key::Sum};
 use anyhow::{Result, bail, ensure};
-use curve25519_dalek_ng::{edwards::CompressedEdwardsY, traits::IsIdentity};
 use sha2::{Digest, Sha256};
 use xian_vm_core::validator::StateView;
 
@@ -97,11 +96,7 @@ fn valid_member(suite: Suite, member: &str) -> bool {
     if suite == Suite::Ml {
         return true;
     }
-    // Same canonical public key requirement as malachite-node/consensus/keys.rs.
-    let compressed = CompressedEdwardsY(raw.try_into().expect("checked key length"));
-    compressed
-        .decompress()
-        .is_some_and(|p| p.compress() == compressed && !p.is_identity() && p.is_torsion_free())
+    crate::valid_ed25519(raw.try_into().expect("checked key length"))
 }
 
 pub(super) fn address_key(raw: &[u8]) -> String {
