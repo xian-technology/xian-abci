@@ -239,8 +239,8 @@ at its Malachite RPC listener. The follower reads through this published feed
 so that index rows only refer to blocks with committed receipts.
 
 Existing subscribers can connect to `/websocket` and subscribe with
-`tm.event='NewBlock'`, `tm.event='Tx'`, or
-`tm.event='Tx' AND EventName.contract='contract_name'`. The connection starts
+`xian.event='NewBlock'`, `xian.event='Tx'`, or
+`xian.event='Tx' AND EventName.contract='contract_name'`. The connection starts
 each subscription after the published tip and emits only committed data.
 Clients that need to resume after a disconnect can replay committed history with
 the paged feed. Slow WebSocket subscribers can be disconnected.

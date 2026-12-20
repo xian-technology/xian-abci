@@ -327,9 +327,9 @@ async fn websocket_publishes_new_commits_to_existing_clients_in_subscription_ord
 
     let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
     for (id, query) in [
-        (1, "tm.event='NewBlock'"),
-        (2, "tm.event='Tx' AND transfer.contract='currency'"),
-        (3, "tm.event='Tx' AND transfer.contract='other'"),
+        (1, "xian.event='NewBlock'"),
+        (2, "xian.event='Tx' AND transfer.contract='currency'"),
+        (3, "xian.event='Tx' AND transfer.contract='other'"),
     ] {
         let command =
             json!({"jsonrpc": "2.0", "id": id, "method": "subscribe", "params": {"query": query}});
@@ -345,6 +345,7 @@ async fn websocket_publishes_new_commits_to_existing_clients_in_subscription_ord
     for height in ["10", "11"] {
         let new_block = socket_reply(&mut socket).await;
         assert_eq!(new_block["result"]["data"]["type"], "xian/event/NewBlock");
+        assert_eq!(new_block["result"]["events"]["xian.event"][0], "NewBlock");
         assert_eq!(new_block["id"], 1);
         assert_eq!(
             new_block["result"]["data"]["value"]["block"]["header"]["height"],
@@ -352,6 +353,7 @@ async fn websocket_publishes_new_commits_to_existing_clients_in_subscription_ord
         );
         let transaction = socket_reply(&mut socket).await;
         assert_eq!(transaction["result"]["data"]["type"], "xian/event/Tx");
+        assert_eq!(transaction["result"]["events"]["xian.event"][0], "Tx");
         assert_eq!(transaction["id"], 2);
         assert_eq!(
             transaction["result"]["data"]["value"]["TxResult"]["result"]["data"],

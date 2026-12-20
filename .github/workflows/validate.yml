@@ -47,14 +47,14 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: xian-technology/xian-py
-          ref: 342e921ab77eaddac17fece5b729191ff9c5e602
+          ref: 9103502614af51e8a622992820d4ab446260947f
           path: xian-py
 
       - name: Check out xian-js
         uses: actions/checkout@v7
         with:
           repository: xian-technology/xian-js
-          ref: a8bc8bbcca6587c5dfe658ca02ae1ed3b629156e
+          ref: 45c4f4483d3d822c1b374886538c4b8a0d3f862a
           path: xian-js
 
       - name: Use matching dependency branches when available

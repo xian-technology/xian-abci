@@ -41,12 +41,12 @@ enum Filter {
 impl Filter {
     fn parse(query: &str) -> Result<Self, RpcError> {
         match query {
-            "tm.event='NewBlock'" => return Ok(Self::NewBlock),
-            "tm.event='Tx'" => return Ok(Self::Tx),
+            "xian.event='NewBlock'" => return Ok(Self::NewBlock),
+            "xian.event='Tx'" => return Ok(Self::Tx),
             _ => {}
         }
         if let Some((event, contract)) = query
-            .strip_prefix("tm.event='Tx' AND ")
+            .strip_prefix("xian.event='Tx' AND ")
             .and_then(|predicate| predicate.split_once(".contract="))
             .and_then(|(event, contract)| {
                 Some((event, contract.strip_prefix('\'')?.strip_suffix('\'')?))
@@ -203,7 +203,7 @@ async fn publish(
                 query,
                 "NewBlock",
                 value,
-                json!({"tm.event": ["NewBlock"]}),
+                json!({"xian.event": ["NewBlock"]}),
             )
             .await?;
             continue;
@@ -216,7 +216,7 @@ async fn publish(
                 "height": block.height.to_string(), "index": index, "tx": BASE64.encode(bytes),
                 "result": result.rpc_value(),
             }});
-            let events = json!({"tm.event": ["Tx"], "tx.hash": [hash_hex(hash_bytes(bytes))], "tx.height": [block.height.to_string()]});
+            let events = json!({"xian.event": ["Tx"], "tx.hash": [hash_hex(hash_bytes(bytes))], "tx.height": [block.height.to_string()]});
             send_event(socket, &subscription.id, query, "Tx", value, events).await?;
         }
     }

@@ -779,7 +779,7 @@ _SUBSCRIBE_NEW_BLOCK = json.dumps(
         "jsonrpc": "2.0",
         "method": "subscribe",
         "id": 0,
-        "params": {"query": "tm.event='NewBlock'"},
+        "params": {"query": "xian.event='NewBlock'"},
     }
 )
 
@@ -788,7 +788,7 @@ _SUBSCRIBE_TX = json.dumps(
         "jsonrpc": "2.0",
         "method": "subscribe",
         "id": 1,
-        "params": {"query": "tm.event='Tx'"},
+        "params": {"query": "xian.event='Tx'"},
     }
 )
 
