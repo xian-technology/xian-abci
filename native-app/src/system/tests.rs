@@ -17,7 +17,7 @@ impl CommittedStore for Empty {
     }
 }
 
-fn fixture() -> StateView {
+pub(crate) fn fixture() -> StateView {
     StateView::new(
         Arc::new(Empty),
         Arc::new(std::sync::Mutex::new(BlockState::default())),
@@ -240,17 +240,8 @@ def process_pending_slashes():
     let host = before(&v, &meta, &req, 0, &policy).unwrap();
     assert_eq!(get(&v, "validator_penalties.stage").unwrap(), int(32));
     write(&v, "validator_penalties.pending_head", int(1)).unwrap();
-    host.after().unwrap();
+    host.after(&Default::default()).unwrap();
     assert_eq!(get(&v, "validator_penalties.stage").unwrap(), int(33));
-}
-
-#[test]
-fn scheduled_patches_stop_replay_at_activation() {
-    let v = fixture();
-    write(&v, "governance.scheduled_patches:8:patch", V::Bool(true)).unwrap();
-    validate_patch_schedule(&v, 7).unwrap();
-    assert!(validate_patch_schedule(&v, 8).is_err());
-    validate_patch_schedule(&v, 80).unwrap();
 }
 
 #[test]

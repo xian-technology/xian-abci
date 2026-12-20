@@ -15,7 +15,7 @@ use xian_vm_core::validator::{
 };
 
 mod authority;
-mod policy;
+pub(crate) mod policy;
 pub(crate) use policy::policy;
 use policy::{Limits, RegistryPolicy};
 

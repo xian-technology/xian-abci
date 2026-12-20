@@ -1,0 +1,114 @@
+//! Check each local change when loading the inventory. Check the combined
+//! policy at activation, including effects of earlier patches in the block.
+use crate::{
+    admission::{
+        policy::{EXECUTION, FEES, Fees, Limits, MINIMUMS, Minimums},
+        strict,
+    },
+    system::{
+        evidence::{PERIOD, required},
+        get,
+    },
+};
+use anyhow::{Context, Result, bail, ensure};
+use xian_vm_core::{
+    VmValue as V,
+    lmdb_env::storage_key_error,
+    validator::{CHI_RATE_KEY, POLICY_KEY, StateView, policy_version, valid_chi_rate},
+};
+
+const SUITE: &str = "validators.consensus_key_type";
+
+fn storable(key: &str) -> Result<()> {
+    if let Some(message) = storage_key_error(key) {
+        bail!(message)
+    }
+    Ok(())
+}
+
+fn protected(key: &str) -> bool {
+    matches!(
+        key,
+        EXECUTION
+            | SUITE
+            | "__evidence_policy"
+            | "__matrict_pool_id"
+            | "currency.balances:con_native_shielded_pool"
+    ) || key.starts_with("con_native_shielded_pool.")
+        || key.starts_with("currency.approvals:con_native_shielded_pool:")
+        || (key.starts_with("_accounts.") && key != POLICY_KEY)
+}
+
+fn writable(key: &str) -> Result<()> {
+    ensure!(!key.is_empty(), "empty patch key");
+    ensure!(!protected(key), "protected patch key {key}");
+    ensure!(
+        !key.ends_with(".__code__") && !key.ends_with(".__xian_ir_v1__"),
+        "patch contract source instead of code or IR"
+    );
+    storable(key)?;
+    if let Some((name, variable)) = key.split_once('.') {
+        ensure!(!variable.starts_with("__source__."), "invalid source key");
+        if variable == "__source__" {
+            storable(&format!("{name}.__xian_ir_v1__"))?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn validate(key: &str, value: &V) -> Result<()> {
+    writable(key)?;
+    match key {
+        FEES => Fees::parse(value).map(drop),
+        MINIMUMS => Minimums::parse(value).map(drop),
+        PERIOD => required(value).map(drop),
+        CHI_RATE_KEY => valid_chi_rate(value.clone())
+            .context("invalid chi rate")
+            .map(drop),
+        POLICY_KEY => policy_version(value)
+            .context("invalid account policy")
+            .map(drop),
+        _ => {
+            if key.starts_with("__runtime_features.") {
+                // The native pool identity is immutable. Historical zk can only be disabled.
+                ensure!(
+                    key == "__runtime_features.zk" && value == &V::Bool(false),
+                    "unsupported runtime feature {key}"
+                );
+            }
+            Ok(())
+        }
+    }
+}
+
+pub(crate) fn check(view: &StateView, changes: &[(String, V)]) -> Result<()> {
+    let candidate = |key: &str| changes.iter().find(|(k, _)| k == key).map(|(_, v)| v);
+    if changes
+        .iter()
+        .any(|(key, _)| matches!(key.as_str(), FEES | MINIMUMS | POLICY_KEY))
+    {
+        Limits::from_state(|key| match candidate(key) {
+            Some(value) => Ok(Some(value.clone())),
+            None => view.get(key).map_err(anyhow::Error::msg),
+        })?;
+    }
+    if let Some(next) = candidate(POLICY_KEY) {
+        ensure!(
+            strict(view)? == (policy_version(next) == Some(2)),
+            "cannot change strict account mode"
+        );
+    }
+    let protected = changes
+        .iter()
+        .any(|(key, _)| key.starts_with("validators.") || key.starts_with("validator_key_proofs."));
+    if protected {
+        ensure!(
+            !strict(view)? && get(view, SUITE)? != V::String("ml_dsa_65".into()),
+            "cannot rewrite hardened validator authority"
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

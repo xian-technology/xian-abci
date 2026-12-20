@@ -11,7 +11,7 @@ use xian_vm_core::validator::{
 use xian_vm_core::{VmEvent, VmValue};
 
 mod printable;
-mod text;
+pub(crate) mod text;
 
 pub(crate) fn paid(
     document: &Value,

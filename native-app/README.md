@@ -42,19 +42,43 @@ stale keys, a restart during rotation and an identical retry.
    application home. Run `uv run --locked python native-app/seed.py GENESIS HOME`
    once. The seed marker identifies the copied genesis. It is an accidental-use
    guard, not a trust anchor. Discard an incomplete seed.
-2. Run `native-app/target/release/xian-replay HOME` in a terminal. With a custom
+2. For a history with governed patches, copy the approved JSON files into
+   `HOME/config/state-patches/` before starting replay. Include all bundles
+   needed from the starting height through the checkpoint. The archive
+   contains governance decisions. Supply the corresponding local files
+   separately, as on a live node.
+3. Run `native-app/target/release/xian-replay HOME` in a terminal. With a custom
    Cargo target directory, use the binary from its `release` directory.
    It verifies the durable root, then listens on `HOME/replay.sock`.
-3. Give the Malachite replica a separate new data directory, the same genesis,
+4. Give the Malachite replica a separate new data directory, the same genesis,
    no validator key and the socket path as `abci_addr`. Use the usual
    `checkpoint-restore` command with trusted height, block hash, application
    hash and archive SHA-256. The replica must report the expected checkpoint.
    The application exits when that connection closes.
-4. For interrupted restore tests, restart the application and repeat the same
+5. For interrupted restore tests, restart the application and repeat the same
    restore with the same replica data. Never open a live validator home,
    share this store with a running Python process or promote a test replica.
    Only LMDB is authoritative. The Python application rebuilds the derived
    latest-block JSON file when reopening the store.
+
+## Governed state patches
+
+The Rust host reads the inventory once at startup and compiles source changes
+with the V2 compiler. Invalid bundles stop startup. At activation the host
+checks each approval against the local bundle, including its hash, height,
+governance contract and optional chain ID. A missing or mismatched bundle
+stops that block. Correct the inventory and restart both sides of the restore
+from their last durable state.
+
+Preserve the exact bundle files. In particular, object fields inside source
+comments affect generated IR comments in input order. For new source changes
+use plain text comments or omit them.
+
+Activation follows transaction execution and validator selection. The host
+resolves all approvals before applying changes in patch ID order. Each policy
+check sees earlier writes. Evidence retention covers the longest unbonding
+period observed during the block. New code and fee limits govern calls from
+the next block. Only CommitBlock persists the changes and execution hashes.
 
 ## Supported boundary
 
@@ -78,7 +102,6 @@ Contract failures produce receipts and consume admitted nonces.
 Invalid decided transaction inputs stop the replay. The qualification path
 does not reproduce direct FinalizeBlock calls on arbitrary rejected batches.
 
-Enabled optional proof features, scheduled state patches, live proposal construction,
-mempool admission, queries and simulations remain outside this path. A
-scheduled patch record stops replay even if it would otherwise be ignored.
+Enabled optional proof features, live proposal construction, mempool admission,
+queries and simulations remain outside this path.
 Do not infer launch support from an archive match.

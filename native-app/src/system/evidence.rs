@@ -12,9 +12,9 @@ use sha2::{Digest, Sha256};
 use xian_vm_core::validator::StateView;
 
 const POLICY: &str = "__evidence_policy";
-pub(super) const PERIOD: &str = "validators.config:unbonding_period_days";
+pub(crate) const PERIOD: &str = "validators.config:unbonding_period_days";
 
-pub(super) fn required(value: &V) -> Result<i64> {
+pub(crate) fn required(value: &V) -> Result<i64> {
     let days = number(value, 0)?;
     ensure!(
         days < i64::MAX / DAY,

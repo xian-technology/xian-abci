@@ -10,8 +10,9 @@ use xian_vm_core::{
     validator::{encode_stored_value, policy_version},
 };
 
-const EXECUTION: &str = "__execution_policy";
-const MINIMUMS: &str = "__chi_minimums";
+pub(crate) const EXECUTION: &str = "__execution_policy";
+pub(crate) const FEES: &str = "__fee_policy";
+pub(crate) const MINIMUMS: &str = "__chi_minimums";
 
 fn record<T: DeserializeOwned>(view: &StateView, key: &str) -> Result<T> {
     let value = read(view, key)?.with_context(|| format!("missing {key}"))?;
@@ -66,17 +67,51 @@ pub(crate) fn policy(view: &StateView) -> Result<BlockPolicy> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Fees {
+pub(crate) struct Fees {
     tx_fee_mode: String,
     max_tx_chi: u64,
     max_block_chi: u64,
 }
 
+impl Fees {
+    pub(crate) fn parse(value: &VmValue) -> Result<Self> {
+        let fees: Self = decode_record(value, FEES)?;
+        ensure!(
+            (1..=XIAN_VM_MAX_TRANSACTION_CHI).contains(&fees.max_tx_chi),
+            "invalid transaction cap"
+        );
+        ensure!(
+            (fees.max_tx_chi..=10_000_000).contains(&fees.max_block_chi),
+            "invalid block cap"
+        );
+        ensure!(
+            matches!(fees.tx_fee_mode.as_str(), "paid_metered" | "free_metered"),
+            "expected a metered chain policy"
+        );
+        Ok(fees)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Minimums {
+pub(crate) struct Minimums {
     min_tx_chi: u64,
     bytes_per_chi: u64,
+}
+
+impl Minimums {
+    pub(crate) fn parse(value: &VmValue) -> Result<Self> {
+        let minimums: Self = decode_record(value, MINIMUMS)?;
+        ensure!(
+            (1..=XIAN_VM_MAX_TRANSACTION_CHI).contains(&minimums.min_tx_chi),
+            "invalid transaction minimum"
+        );
+        ensure!(
+            (1..=8 * 1024 * 1024).contains(&minimums.bytes_per_chi),
+            "invalid bytes per chi"
+        );
+        Ok(minimums)
+    }
 }
 
 #[derive(Deserialize)]
@@ -89,17 +124,21 @@ pub(super) struct RegistryPolicy {
 
 impl RegistryPolicy {
     pub fn read(view: &StateView) -> Result<Option<Self>> {
-        let Some(value) = read(view, POLICY_KEY)? else {
-            return Ok(None);
-        };
+        read(view, POLICY_KEY)?
+            .as_ref()
+            .map(Self::parse)
+            .transpose()
+    }
+
+    fn parse(value: &VmValue) -> Result<Self> {
         // The VM defines the exact allowed fields and types for each version.
-        policy_version(&value).context("invalid account registry policy")?;
-        decode_record(&value, POLICY_KEY).map(Some)
+        policy_version(value).context("invalid account registry policy")?;
+        decode_record(value, POLICY_KEY)
     }
 }
 
-pub(super) struct Limits {
-    pub registry: Option<RegistryPolicy>,
+pub(crate) struct Limits {
+    pub(super) registry: Option<RegistryPolicy>,
     paid: bool,
     pub tx: u64,
     pub block: u64,
@@ -117,25 +156,21 @@ impl Limits {
                 .is_none(),
             "admission requires a committed parent"
         );
-        let fees: Fees = record(view, "__fee_policy")?;
-        let minimums: Minimums = record(view, MINIMUMS)?;
+        Self::from_state(|key| read(view, key))
+    }
+
+    /// Check related records together, after resolving any governed changes.
+    pub(crate) fn from_state(get: impl Fn(&str) -> Result<Option<VmValue>>) -> Result<Self> {
+        let fees = Fees::parse(&get(FEES)?.context("missing fee policy")?)?;
+        let minimums = Minimums::parse(&get(MINIMUMS)?.context("missing chi minimums")?)?;
         ensure!(
-            fees.max_tx_chi <= XIAN_VM_MAX_TRANSACTION_CHI,
-            "transaction cap exceeds VM ceiling"
-        );
-        ensure!(
-            (fees.max_tx_chi..=10_000_000).contains(&fees.max_block_chi),
-            "invalid block cap"
-        );
-        ensure!(
-            (1..=fees.max_tx_chi).contains(&minimums.min_tx_chi),
+            minimums.min_tx_chi <= fees.max_tx_chi,
             "invalid transaction minimum"
         );
-        ensure!(
-            (1..=8 * 1024 * 1024).contains(&minimums.bytes_per_chi),
-            "invalid bytes per chi"
-        );
-        let registry = RegistryPolicy::read(view)?;
+        let registry = get(POLICY_KEY)?
+            .as_ref()
+            .map(RegistryPolicy::parse)
+            .transpose()?;
         ensure!(
             registry
                 .as_ref()
@@ -144,11 +179,7 @@ impl Limits {
         );
         Ok(Self {
             registry,
-            paid: match fees.tx_fee_mode.as_str() {
-                "paid_metered" => true,
-                "free_metered" => false,
-                _ => bail!("expected a metered chain policy"),
-            },
+            paid: fees.tx_fee_mode == "paid_metered",
             tx: fees.max_tx_chi,
             block: fees.max_block_chi,
             minimums,

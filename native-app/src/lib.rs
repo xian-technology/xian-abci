@@ -2,6 +2,7 @@
 //! is supported. A failed operation ends the session and drops staged state.
 mod admission;
 mod genesis;
+mod patches;
 mod receipt;
 mod store;
 mod system;
@@ -32,14 +33,7 @@ fn valid_ed25519(raw: [u8; 32]) -> bool {
 }
 
 pub fn run(home: &Path) -> Result<()> {
-    let genesis = Genesis::read(home)?;
-    let store = Store::open(&home.join("xian/lmdb"))?;
-    genesis.check(store.committed(), admission::strict(&store.view())?)?;
-    let mut app = Replica {
-        chain_id: genesis.chain_id,
-        store,
-    };
-    admission::policy(&app.store.view())?;
+    let mut app = Replica::open(home)?;
     let socket = home.join("replay.sock");
     let listener = UnixListener::bind(&socket)?;
     let (stream, _) = listener.accept()?;
@@ -50,11 +44,25 @@ pub fn run(home: &Path) -> Result<()> {
 }
 
 struct Replica {
+    patches: patches::Inventory,
     chain_id: String,
     store: Store,
 }
 
 impl Replica {
+    fn open(home: &Path) -> Result<Self> {
+        let genesis = Genesis::read(home)?;
+        let store = Store::open(&home.join("xian/lmdb"))?;
+        let view = store.view();
+        genesis.check(store.committed(), admission::strict(&view)?)?;
+        admission::policy(&view)?;
+        Ok(Self {
+            chain_id: genesis.chain_id,
+            patches: patches::Inventory::load(&home.join("config/state-patches"))?,
+            store,
+        })
+    }
+
     fn handle(&mut self, request: Request) -> Result<Reply> {
         match request {
             Request::Info(_) => self.info().map(Reply::Info),
@@ -178,7 +186,7 @@ impl Replica {
             &mut services,
         )?;
         stage_nonces(view, batch)?;
-        let (validator_updates, params) = services.after()?;
+        let (validator_updates, params) = services.after(&self.patches)?;
         Ok(wire::ResponseFinalizeBlock {
             tx_results,
             validator_updates,

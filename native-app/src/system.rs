@@ -1,9 +1,9 @@
 //! Application services surrounding the block's paid transactions. Every
 //! contract call goes through the same VM and overlay as a paid call.
-mod evidence;
+pub(crate) mod evidence;
 mod retention;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod validators;
 
 use crate::wire::{ConsensusParams, RequestFinalizeBlock, ValidatorUpdate};
@@ -141,32 +141,23 @@ impl System<'_> {
         Ok(())
     }
 
-    pub fn after(self) -> Result<(Vec<ValidatorUpdate>, ConsensusParams)> {
+    pub fn after(
+        self,
+        patches: &crate::patches::Inventory,
+    ) -> Result<(Vec<ValidatorUpdate>, ConsensusParams)> {
         self.finish_queues()?;
         let updates = self.baseline.stage(self.view)?;
-        validate_patch_schedule(self.view, self.height)?;
+        let retention = patches.apply(self.view, self.height, self.meta)?;
         Ok((
             updates,
-            evidence::stage(self.view, self.height, self.meta.nanos, self.required)?,
+            evidence::stage(
+                self.view,
+                self.height,
+                self.meta.nanos,
+                self.required.max(retention),
+            )?,
         ))
     }
-}
-
-// No external bundles are installed in the offline host. Stop on any
-// activation record, including one written during this block.
-fn validate_patch_schedule(view: &StateView, height: i64) -> Result<()> {
-    let prefix = format!("governance.scheduled_patches:{height}:");
-    let mut scheduled = false;
-    view.visit_prefix(&prefix, &mut |_, _| {
-        scheduled = true;
-        false
-    })
-    .map_err(anyhow::Error::msg)?;
-    ensure!(
-        !scheduled,
-        "governed state patches are unsupported at height {height}"
-    );
-    Ok(())
 }
 
 fn checkpoints_due(view: &StateView, height: i64) -> Result<bool> {
@@ -232,19 +223,31 @@ fn rebalance_interval(value: V) -> Result<i64> {
     Ok(n.max(1))
 }
 
-fn get(view: &StateView, key: &str) -> Result<V> {
+pub(crate) fn get(view: &StateView, key: &str) -> Result<V> {
     Ok(view
         .get(key)
         .map_err(anyhow::Error::msg)?
         .unwrap_or(V::None))
 }
 
-fn write(view: &StateView, key: &str, value: V) -> Result<()> {
-    let bytes = encode_stored_value(&value).map_err(|e| anyhow!("{e}"))?;
+pub(crate) fn write(view: &StateView, key: &str, value: V) -> Result<()> {
+    stage_value(view, key, &value)
+}
+
+// Driver.set treats a top-level null as a deletion. Nested nulls are data.
+pub(crate) fn stage_value(view: &StateView, key: &str, value: &V) -> Result<()> {
+    let stored = match value {
+        V::None => None,
+        value => Some(
+            encode_stored_value(value)
+                .map_err(|e| anyhow!("{e}"))?
+                .into(),
+        ),
+    };
     view.overlay()
         .lock()
         .map_err(|_| anyhow!("poisoned overlay"))?
-        .write(key, Some(bytes.into()));
+        .write(key, stored);
     Ok(())
 }
 

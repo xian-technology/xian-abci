@@ -6,7 +6,7 @@ use anyhow::{Result, bail};
 use xian_vm_core::VmValue;
 use xian_vm_core::validator::{TxOutcome, bytes_repr, escape_character};
 
-pub(super) fn state(value: &VmValue) -> Result<String> {
+pub(crate) fn state(value: &VmValue) -> Result<String> {
     render(value, false, false)
 }
 

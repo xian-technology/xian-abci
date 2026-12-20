@@ -59,10 +59,6 @@ impl Genesis {
     pub fn read(home: &Path) -> Result<Self> {
         let marker = fs::read_to_string(home.join("replay-seed"))
             .context("expected a disposable home created by seed.py")?;
-        ensure!(
-            !home.join("config/state-patches").try_exists()?,
-            "state patches are unsupported"
-        );
         let bytes = fs::read(home.join("config/genesis.json"))?;
         ensure!(
             marker == hex::encode(Sha256::digest(&bytes)),
