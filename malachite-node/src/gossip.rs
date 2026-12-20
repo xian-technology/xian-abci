@@ -12,7 +12,7 @@ use tokio::sync::{Semaphore, SemaphorePermit, broadcast};
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 
-use crate::compact::{Cache, Key, MIN_BODY};
+use crate::compact::{Cache, Key, MIN_BODY, Pull};
 use crate::peer_tls::Link;
 use crate::store::tx_hash;
 const ANNOUNCE: u32 = u32::MAX;
@@ -333,24 +333,75 @@ async fn receive_peer<F: Future<Output = ()>>(
     .await??;
 
     let (mut reader, mut writer) = tokio::io::split(stream);
-    let (pull, mut requests) = link.cache.subscribe();
-    let send = send_requests(&mut writer, &mut requests);
     let source = authenticated.as_ref().map(|(addr, _)| *addr);
-    let receive = receive_frames(
+    receive_stream(
         &mut reader,
+        &mut writer,
         source,
         &link.cache,
-        &pull,
         max_tx_bytes,
         frame_budget,
         submit,
-    );
-    tokio::select! { result=send=>result,result=receive=>result }
+    )
+    .await
+}
+
+async fn receive_stream<F: Future<Output = ()>>(
+    reader: &mut (impl AsyncReadExt + Unpin),
+    writer: &mut (impl AsyncWriteExt + Unpin),
+    source: Option<SocketAddr>,
+    cache: &Cache,
+    max_tx_bytes: u32,
+    frame_budget: &Semaphore,
+    submit: &impl Fn(RelayTx) -> F,
+) -> io::Result<()> {
+    use futures_util::{FutureExt, future::Fuse};
+
+    let (pull, requests) = cache.subscribe();
+    let send = send_requests(writer, requests).fuse();
+    tokio::pin!(send);
+    // A failed request writer can stop the next read, but must never cancel
+    // an ABCI exchange already using the shared admission connection.
+    let mut read = async || {
+        let next = tokio::select! {
+            result = &mut send => {
+                result?;
+                Err(io::Error::from(io::ErrorKind::BrokenPipe))
+            }
+            body = next_body(reader, cache, &pull, max_tx_bytes, frame_budget) => body,
+        };
+        if next.is_err() {
+            // Close the request queue now so a new stream can retry even
+            // while we wait for the preceding admission to finish.
+            send.set(Fuse::terminated());
+        }
+        next
+    };
+    let mut frame = read().await?;
+    loop {
+        // Keep reading announcements and make the next requested body available
+        // for block reconstruction while admission is busy. Submit in stream
+        // order. Both bodies count toward the shared frame budget.
+        let admit = async move {
+            let _permit = frame._permit;
+            submit(RelayTx {
+                raw: frame.tx,
+                source,
+            })
+            .await;
+        };
+        let (_, next) = tokio::join!(
+            biased;
+            admit,
+            read()
+        );
+        frame = next?;
+    }
 }
 
 async fn send_requests(
     writer: &mut (impl AsyncWriteExt + Unpin),
-    requests: &mut tokio::sync::mpsc::Receiver<Key>,
+    mut requests: tokio::sync::mpsc::Receiver<Key>,
 ) -> io::Result<()> {
     while let Some(key) = requests.recv().await {
         timeout(IO_TIMEOUT, async {
@@ -362,15 +413,13 @@ async fn send_requests(
     Ok(())
 }
 
-async fn receive_frames<F: Future<Output = ()>>(
+async fn next_body<'a>(
     reader: &mut (impl AsyncReadExt + Unpin),
-    source: Option<SocketAddr>,
     cache: &Cache,
-    pull: &tokio::sync::mpsc::Sender<Key>,
+    pull: &Pull,
     max_tx_bytes: u32,
-    frame_budget: &Semaphore,
-    submit: &impl Fn(RelayTx) -> F,
-) -> io::Result<()> {
+    frame_budget: &'a Semaphore,
+) -> io::Result<InboundFrame<'a>> {
     loop {
         let Some(frame) =
             timeout(IO_TIMEOUT, read_frame(reader, max_tx_bytes, frame_budget)).await??
@@ -378,15 +427,11 @@ async fn receive_frames<F: Future<Output = ()>>(
             continue;
         };
         if let Some(key) = frame.announcement() {
-            if cache.claim(key) {
+            if cache.claim(key, pull) {
                 pull.send(key).await.map_err(io::Error::other)?;
             }
         } else if frame.tx.len() < MIN_BODY || cache.receive(frame.tx.clone()) {
-            submit(RelayTx {
-                raw: frame.tx,
-                source,
-            })
-            .await;
+            return Ok(frame);
         }
     }
 }
@@ -591,6 +636,177 @@ mod tests {
         );
         first_task.abort();
         second_task.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_reconnect_can_retry_before_an_earlier_admission_finishes() {
+        let (mut client, mut reader) = duplex(1024);
+        let (mut writer, mut reverse) = duplex(64);
+        let budget = Semaphore::new(2);
+        let cache = Cache::default();
+        let resume = tokio::sync::Notify::new();
+        let submit = |_: RelayTx| resume.notified();
+        let connection = receive_stream(
+            &mut reader,
+            &mut writer,
+            None,
+            &cache,
+            1024,
+            &budget,
+            &submit,
+        );
+        let exercise = async {
+            write_frame(&mut client, b"first").await.unwrap();
+            offer(&mut client, &[21; MIN_BODY]).await.unwrap();
+            let mut key = [0; 32];
+            reverse.read_exact(&mut key).await.unwrap();
+            let (new, _requests) = cache.subscribe();
+            assert!(!cache.claim(key, &new));
+            client.shutdown().await.unwrap();
+            while !cache.claim(key, &new) {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(budget.available_permits(), 1);
+            resume.notify_one();
+        };
+        let run = async { tokio::join!(connection, exercise) };
+        let (result, _) = timeout(Duration::from_secs(2), run).await.unwrap();
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(budget.available_permits(), 2);
+    }
+
+    #[tokio::test]
+    async fn failed_pull_writer_finishes_an_inflight_admission() {
+        let (mut client, mut reader) = duplex(1024);
+        let (mut writer, mut reverse) = duplex(1);
+        let budget = Semaphore::new(2);
+        let cache = Cache::default();
+        let resume = tokio::sync::Notify::new();
+        let (progress, mut observed) = mpsc::channel(2);
+        let submit = |_: RelayTx| async {
+            progress.send("started").await.unwrap();
+            resume.notified().await;
+            progress.send("finished").await.unwrap();
+        };
+        let connection = receive_stream(
+            &mut reader,
+            &mut writer,
+            None,
+            &cache,
+            1024,
+            &budget,
+            &submit,
+        );
+        let exercise = async {
+            write_frame(&mut client, b"first").await.unwrap();
+            assert_eq!(observed.recv().await, Some("started"));
+            offer(&mut client, &[19; MIN_BODY]).await.unwrap();
+            reverse.read_u8().await.unwrap();
+            drop(reverse);
+            tokio::task::yield_now().await;
+            resume.notify_one();
+        };
+        let run = async { tokio::join!(biased; connection, exercise) };
+        let (result, _) = timeout(Duration::from_secs(2), run).await.unwrap();
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+        assert_eq!(observed.try_recv().unwrap(), "finished");
+        assert_eq!(budget.available_permits(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_busy_admission_does_not_hold_up_the_next_requested_body() {
+        let (mut client, mut reader) = duplex(4096);
+        let cache = Cache::default();
+        let (mut writer, mut requests) = duplex(64);
+        let budget = Semaphore::new(2);
+        let first = Bytes::from_static(b"first");
+        let body = Bytes::from(vec![37; MIN_BODY]);
+        let key = tx_hash(&body);
+        let resume = tokio::sync::Notify::new();
+        let (admitted, mut received) = mpsc::channel(2);
+        let submit = |tx: RelayTx| async {
+            let wait = tx.raw == first;
+            admitted.send(tx.raw).await.unwrap();
+            if wait {
+                resume.notified().await;
+            }
+        };
+        let connection = receive_stream(
+            &mut reader,
+            &mut writer,
+            None,
+            &cache,
+            1024,
+            &budget,
+            &submit,
+        );
+        let exercise = async {
+            write_frame(&mut client, &first).await.unwrap();
+            assert_eq!(received.recv().await, Some(first.clone()));
+            offer(&mut client, &body).await.unwrap();
+            let mut requested = [0; 32];
+            requests.read_exact(&mut requested).await.unwrap();
+            assert_eq!(requested, key);
+            send_body(&mut client, &body).await.unwrap();
+            while cache.get(&key).is_none() {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(budget.available_permits(), 0);
+            assert!(cache.serve(&key).is_none());
+            assert!(received.try_recv().is_err());
+            resume.notify_one();
+            assert_eq!(received.recv().await, Some(body));
+        };
+        tokio::select! {
+            result = connection => panic!("relay terminated early: {result:?}"),
+            result = timeout(Duration::from_secs(2), exercise) => result.expect("body stalled behind admission"),
+        }
+        assert_eq!(budget.available_permits(), 2);
+    }
+
+    #[tokio::test]
+    async fn relay_recovers_an_interrupted_body_pull_on_the_next_snapshot() -> io::Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let domain = [8; 32];
+        let link = Relay::from(domain);
+        let body = Bytes::from(vec![42; MIN_BODY]);
+        let (delivered, mut messages) = mpsc::channel(2);
+        for interrupted in [true, false] {
+            let sender = async {
+                let mut stream = TcpStream::connect(listener.local_addr()?).await?;
+                write_hello(&mut stream, domain).await?;
+                read_hello(&mut stream, domain).await?;
+                send_snapshot(&mut stream, vec![body.clone()]).await?;
+                let mut key = [0; 32];
+                stream.read_exact(&mut key).await?;
+                assert_eq!(key, tx_hash(&body));
+                if !interrupted {
+                    send_body(&mut stream, &body).await?;
+                }
+                Ok::<_, io::Error>(())
+            };
+            let receiver = async {
+                let (stream, _) = listener.accept().await?;
+                let err = receive_peer(stream, link.clone(), 1024, &Semaphore::new(1), &|tx| {
+                    let delivered = delivered.clone();
+                    async move { delivered.send(tx.raw).await.unwrap() }
+                })
+                .await
+                .unwrap_err();
+                assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+                Ok::<_, io::Error>(())
+            };
+            timeout(Duration::from_secs(2), async {
+                tokio::try_join!(sender, receiver)
+            })
+            .await
+            .expect("a disconnected stream must not suppress the next snapshot")?;
+            assert_eq!(
+                messages.try_recv().ok(),
+                (!interrupted).then(|| body.clone())
+            );
+        }
         Ok(())
     }
 

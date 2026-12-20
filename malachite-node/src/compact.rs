@@ -4,11 +4,14 @@ use crate::consensus::{BlockId, BlockValue, MAX_BLOCK_TXS};
 use crate::store::tx_hash;
 use bytes::Bytes;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::{Notify, mpsc};
 
 pub type Key = [u8; 32];
+// Weak references to this wrapper release the channel allocation on close.
+// Tokio's WeakSender would retain it until every outstanding claim expires.
+pub type Pull = Arc<mpsc::Sender<Key>>;
 // Canonical blocks begin with the consensus codec version, never this tag.
 const TAG: &[u8; 4] = b"XC01";
 const HEADER: usize = TAG.len() + 32;
@@ -28,6 +31,27 @@ pub fn identifier(data: &[u8]) -> BlockId {
     }
 }
 
+// A reconnect may replay the pending snapshot within the duplicate window.
+// Remember which stream owns the pull without keeping its queue alive.
+struct Request {
+    started: Instant,
+    link: Weak<mpsc::Sender<Key>>,
+}
+
+impl Request {
+    fn new(started: Instant, link: &Pull) -> Self {
+        Self {
+            started,
+            link: Arc::downgrade(link),
+        }
+    }
+
+    fn active(&self, now: Instant) -> bool {
+        now.duration_since(self.started) < Duration::from_secs(5)
+            && self.link.upgrade().is_some_and(|link| !link.is_closed())
+    }
+}
+
 #[derive(Default)]
 struct State {
     bodies: HashMap<Key, Bytes>,
@@ -35,8 +59,31 @@ struct State {
     last_sweep: Option<Instant>,
     order: VecDeque<Key>,
     bytes: usize,
-    requested: HashMap<Key, Instant>,
-    links: Vec<mpsc::Sender<Key>>,
+    requested: HashMap<Key, Request>,
+    links: Vec<Pull>,
+}
+
+impl State {
+    fn can_request(&mut self, key: &Key, now: Instant, retry: bool) -> bool {
+        if self.bodies.contains_key(key) {
+            return false;
+        }
+        if let Some(request) = self.requested.get(key) {
+            return retry || !request.active(now);
+        }
+        if self.requested.len() < MAX_KEYS {
+            return true;
+        }
+        if self
+            .last_sweep
+            .is_some_and(|t| now.duration_since(t) < Duration::from_secs(1))
+        {
+            return false;
+        }
+        self.last_sweep = Some(now);
+        self.requested.retain(|_, request| request.active(now));
+        self.requested.len() < MAX_KEYS
+    }
 }
 
 #[derive(Default, Clone)]
@@ -46,8 +93,9 @@ pub struct Cache {
 }
 
 impl Cache {
-    pub fn subscribe(&self) -> (mpsc::Sender<Key>, mpsc::Receiver<Key>) {
+    pub fn subscribe(&self) -> (Pull, mpsc::Receiver<Key>) {
         let (tx, rx) = mpsc::channel(MAX_BLOCK_TXS);
+        let tx = Arc::new(tx);
         let mut state = self.state.lock().unwrap();
         state.links.retain(|p| !p.is_closed());
         state.links.push(tx.clone());
@@ -99,35 +147,13 @@ impl Cache {
     }
 
     // One pull across all peers. A dropped connection cannot reserve a hash forever.
-    pub fn claim(&self, hash: Key) -> bool {
+    pub fn claim(&self, hash: Key, link: &Pull) -> bool {
         let mut state = self.state.lock().unwrap();
-        if state.bodies.contains_key(&hash) {
-            return false;
-        }
         let now = Instant::now();
-        if state
-            .requested
-            .get(&hash)
-            .is_some_and(|t| now.duration_since(*t) < Duration::from_secs(5))
-        {
+        if !state.can_request(&hash, now, false) {
             return false;
         }
-        if state.requested.len() >= MAX_KEYS {
-            if state
-                .last_sweep
-                .is_some_and(|t| now.duration_since(t) < Duration::from_secs(1))
-            {
-                return false;
-            }
-            state.last_sweep = Some(now);
-            state
-                .requested
-                .retain(|_, t| now.duration_since(*t) < Duration::from_secs(5));
-            if state.requested.len() >= MAX_KEYS {
-                return false;
-            }
-        }
-        state.requested.insert(hash, now);
+        state.requested.insert(hash, Request::new(now, link));
         true
     }
 
@@ -163,16 +189,10 @@ impl Cache {
         }
         let now = Instant::now();
         for (i, key) in keys.iter().enumerate() {
-            if state.bodies.contains_key(key) {
-                continue;
+            let link = &links[(i + attempt) % links.len()];
+            if state.can_request(key, now, attempt > 0) && link.try_send(*key).is_ok() {
+                state.requested.insert(*key, Request::new(now, link));
             }
-            if attempt == 0 && state.requested.contains_key(key) {
-                continue;
-            }
-            if state.requested.len() < MAX_KEYS {
-                state.requested.insert(*key, now);
-            }
-            let _ = links[(i + attempt) % links.len()].try_send(*key);
         }
         true
     }
@@ -281,13 +301,88 @@ mod tests {
         assert_eq!(actual.unwrap(), original);
     }
     #[test]
+    fn closing_a_stream_releases_only_its_own_pulls() {
+        let cache = Cache::default();
+        let (first, original) = cache.subscribe();
+        let (second, mut current) = cache.subscribe();
+        let (third, _other) = cache.subscribe();
+        let key = [1; 32];
+        assert!(cache.claim(key, &first));
+        assert!(!cache.claim(key, &second));
+        assert!(cache.request_missing(&[key], 1));
+        assert_eq!(current.try_recv().unwrap(), key);
+        drop(original);
+        assert!(!cache.claim(key, &third));
+        drop(current);
+        assert!(cache.claim(key, &third));
+    }
+
+    #[test]
+    fn compact_proposal_recovers_a_disconnected_pull_on_the_first_attempt() {
+        let cache = Cache::default();
+        let key = [2; 32];
+        assert!(!cache.request_missing(&[key], 0));
+        let (first, mut original) = cache.subscribe();
+        let (second, mut requests) = cache.subscribe();
+        assert!(cache.claim(key, &first));
+        assert!(cache.request_missing(&[key], 0));
+        assert!(original.try_recv().is_err());
+        assert!(requests.try_recv().is_err());
+        drop(original);
+        assert!(cache.request_missing(&[key], 0));
+        assert_eq!(requests.try_recv().unwrap(), key);
+        assert!(!cache.claim(key, &second));
+    }
+
+    #[test]
+    fn a_full_request_table_allows_replacement_and_throttles_sweeps() {
+        let cache = Cache::default();
+        let (first, original) = cache.subscribe();
+        let now = Instant::now();
+        let mut state = State::default();
+        state
+            .requested
+            .extend((0..MAX_KEYS).map(|i| (tx_hash(&i.to_be_bytes()), Request::new(now, &first))));
+        let extra = [42; 32];
+        assert!(!state.can_request(&extra, now, false));
+        drop(original);
+        assert!(state.can_request(&tx_hash(&0usize.to_be_bytes()), now, false));
+        assert!(!state.can_request(&extra, now + Duration::from_millis(999), false));
+        assert!(state.can_request(&extra, now + Duration::from_secs(1), false));
+    }
+
+    #[test]
+    fn live_claims_expire_after_five_seconds() {
+        let cache = Cache::default();
+        let (link, _requests) = cache.subscribe();
+        let now = Instant::now();
+        let request = Request::new(now, &link);
+        assert!(request.active(now + Duration::from_millis(4999)));
+        assert!(!request.active(now + Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn a_full_link_does_not_reserve_an_unsent_request() {
+        let cache = Cache::default();
+        let (link, _requests) = cache.subscribe();
+        for _ in 0..MAX_BLOCK_TXS {
+            link.try_send([0; 32]).unwrap();
+        }
+        let key = [3; 32];
+        assert!(cache.request_missing(&[key], 0));
+        let (other, _other_requests) = cache.subscribe();
+        assert!(cache.claim(key, &other));
+    }
+
+    #[test]
     fn only_requested_bytes_enter_the_cache_and_only_admitted_bytes_are_served() {
         let cache = Cache::default();
+        let (link, _requests) = cache.subscribe();
         let body = Bytes::from(vec![42; 512]);
         let hash = tx_hash(&body);
         assert!(!cache.receive(body.clone()));
-        assert!(cache.claim(hash));
-        assert!(!cache.claim(hash));
+        assert!(cache.claim(hash, &link));
+        assert!(!cache.claim(hash, &link));
         assert!(!cache.receive(Bytes::from(vec![43; 512])));
         assert!(cache.receive(body.clone()));
         assert!(!cache.receive(body.clone()));
@@ -295,7 +390,7 @@ mod tests {
         assert!(cache.serve(&hash).is_none());
         cache.remember(body.clone());
         assert_eq!(cache.serve(&hash), Some(body));
-        assert!(!cache.claim(hash));
+        assert!(!cache.claim(hash, &link));
     }
     #[tokio::test]
     async fn malformed_missing_or_duplicate_ids_never_produce_a_block() {
