@@ -11,6 +11,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
+use crate::matrict::{FLAG, ID};
 use crate::store::{Marker, Store};
 use crate::system;
 use crate::wire::{
@@ -52,35 +53,47 @@ pub struct Genesis {
 #[derive(Deserialize)]
 struct InitialState {
     hash: String,
-    #[serde(default, rename = "genesis", deserialize_with = "strict_genesis")]
+    #[serde(default, rename = "genesis", deserialize_with = "profile")]
+    profile: Profile,
+}
+
+#[derive(Default)]
+struct Profile {
+    flag: serde_json::Value,
+    pool_id: serde_json::Value,
     strict_accounts: bool,
 }
 
 // Keep the policy floor across restarts after the root has advanced.
-fn strict_genesis<'de, D: serde::Deserializer<'de>>(input: D) -> Result<bool, D::Error> {
+fn profile<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Profile, D::Error> {
     #[derive(Deserialize)]
     struct Entry {
         key: String,
         value: serde_json::Value,
     }
     // A genesis with many balances should not require a second in-memory
-    // copy of the complete state just to read one entry.
+    // copy of the complete state just to read three entries.
     struct Policy;
     impl<'de> serde::de::Visitor<'de> for Policy {
-        type Value = bool;
+        type Value = Profile;
 
         fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
             f.write_str("a list of genesis entries")
         }
 
-        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<bool, A::Error> {
-            let mut strict = false;
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Profile, A::Error> {
+            let mut profile = Profile::default();
             while let Some(entry) = seq.next_element::<Entry>()? {
-                if entry.key == xian_vm_core::validator::POLICY_KEY {
-                    strict = entry.value["version"] == 2;
+                match entry.key.as_str() {
+                    xian_vm_core::validator::POLICY_KEY => {
+                        profile.strict_accounts = entry.value["version"] == 2
+                    }
+                    FLAG => profile.flag = entry.value,
+                    ID => profile.pool_id = entry.value,
+                    _ => {}
                 }
             }
-            Ok(strict)
+            Ok(profile)
         }
     }
     input.deserialize_seq(Policy)
@@ -88,7 +101,20 @@ fn strict_genesis<'de, D: serde::Deserializer<'de>>(input: D) -> Result<bool, D:
 
 impl Genesis {
     pub fn strict_accounts(&self) -> bool {
-        self.abci_genesis.strict_accounts
+        self.abci_genesis.profile.strict_accounts
+    }
+
+    // Match persisted_profile on every reopen. An absent flag is distinct
+    // from an explicit false, including after the genesis root has advanced.
+    pub fn check_identity(&self, view: &StateView) -> Result<()> {
+        let profile = &self.abci_genesis.profile;
+        for (key, value) in [(FLAG, &profile.flag), (ID, &profile.pool_id)] {
+            ensure!(
+                system::get(view, key)? == policy::decoded(value)?,
+                "committed native XIAN pool identity differs from genesis"
+            );
+        }
+        Ok(())
     }
 
     pub fn read(home: &Path) -> Result<Self> {
@@ -108,7 +134,7 @@ impl Genesis {
     pub fn check(&mut self, parent: &Marker, strict: bool) -> Result<()> {
         self.source = Vec::new();
         ensure!(
-            !self.abci_genesis.strict_accounts || strict,
+            !self.strict_accounts() || strict,
             "strict account registry cannot return to legacy authorization"
         );
         if parent.checkpoint.height == 0 {
@@ -296,7 +322,45 @@ mod tests {
                 "hash":"01", "genesis":entries
             }))
             .unwrap();
-            assert!(!state.strict_accounts);
+            assert!(!state.profile.strict_accounts);
+        }
+    }
+
+    #[test]
+    fn reopening_preserves_the_exact_pool_flag_and_id() {
+        use crate::system::{tests::fixture, write};
+        use serde_json::json;
+        use xian_vm_core::VmValue as V;
+
+        let id = "ad".repeat(32);
+        for (rows, flag, pool_id) in [
+            (json!([]), V::None, V::None),
+            (json!([{"key":FLAG,"value":false}]), V::Bool(false), V::None),
+            (
+                json!([{"key":FLAG,"value":true},{"key":ID,"value":id}]),
+                V::Bool(true),
+                V::String(id),
+            ),
+        ] {
+            let genesis: Genesis = serde_json::from_value(json!({
+                "chain_id":"local", "genesis_time":"1970-01-01T00:00:00Z",
+                "abci_genesis":{"hash":"01","genesis":rows}
+            }))
+            .unwrap();
+            let view = fixture();
+            write(&view, FLAG, flag.clone()).unwrap();
+            write(&view, ID, pool_id).unwrap();
+            genesis.check_identity(&view).unwrap();
+            let other = if flag == V::None {
+                V::Bool(false)
+            } else {
+                V::None
+            };
+            write(&view, FLAG, other).unwrap();
+            assert!(genesis.check_identity(&view).is_err());
+            write(&view, FLAG, flag).unwrap();
+            write(&view, ID, V::String("ea".repeat(32))).unwrap();
+            assert!(genesis.check_identity(&view).is_err());
         }
     }
 

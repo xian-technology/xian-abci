@@ -1,6 +1,7 @@
 //! Compatibility checks for the same rooted records as execution_policy.py
 //! and fee_policy.py. Every batch reads its own committed parent.
 use super::{BlockPolicy, POLICY_KEY, StateView, VmValue, read};
+use crate::matrict;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::json;
@@ -57,12 +58,13 @@ fn check_execution(view: &StateView) -> Result<()> {
         record::<serde_json::Value>(view, EXECUTION)? == expected_execution()?,
         "incompatible execution policy"
     );
-    for key in ["__runtime_features.zk", "__runtime_features.matrict"] {
-        ensure!(
-            matches!(read(view, key)?, None | Some(VmValue::Bool(false))),
-            "unsupported feature {key}"
-        );
-    }
+    ensure!(
+        matches!(
+            read(view, "__runtime_features.zk")?,
+            None | Some(VmValue::Bool(false))
+        ),
+        "unsupported feature __runtime_features.zk"
+    );
     Ok(())
 }
 
@@ -178,12 +180,7 @@ impl Limits {
 
     /// Check related records together, after resolving any governed changes.
     pub(crate) fn from_state(get: impl Fn(&str) -> Result<Option<VmValue>>) -> Result<Self> {
-        let fees = Fees::parse(&get(FEES)?.context("missing fee policy")?)?;
-        let minimums = Minimums::parse(&get(MINIMUMS)?.context("missing chi minimums")?)?;
-        ensure!(
-            minimums.min_tx_chi <= fees.max_tx_chi,
-            "invalid transaction minimum"
-        );
+        let (fees, minimums) = Self::fee_limits(&get)?;
         let registry = get(POLICY_KEY)?
             .as_ref()
             .map(RegistryPolicy::parse)
@@ -194,13 +191,35 @@ impl Limits {
                 .is_none_or(|p| p.transition_chi <= fees.max_tx_chi),
             "registry transition exceeds the transaction chi cap"
         );
-        Ok(Self {
+        let limits = Self {
             registry,
             paid: fees.tx_fee_mode == "paid_metered",
             tx: fees.max_tx_chi,
             block: fees.max_block_chi,
             minimums,
-        })
+        };
+        if matrict::enabled(get(matrict::FLAG)?)? {
+            limits.require_pool_policy()?;
+        }
+        Ok(limits)
+    }
+
+    fn fee_limits(get: &impl Fn(&str) -> Result<Option<VmValue>>) -> Result<(Fees, Minimums)> {
+        let fees = Fees::parse(&get(FEES)?.context("missing fee policy")?)?;
+        let minimums = Minimums::parse(&get(MINIMUMS)?.context("missing chi minimums")?)?;
+        ensure!(
+            minimums.min_tx_chi <= fees.max_tx_chi,
+            "invalid transaction minimum"
+        );
+        Ok((fees, minimums))
+    }
+
+    fn require_pool_policy(&self) -> Result<()> {
+        ensure!(
+            self.paid && self.registry_version() == Some(2),
+            "native pool requires paid metering and strict accounts"
+        );
+        Ok(())
     }
 
     pub fn minimum(&self, len: usize) -> u64 {

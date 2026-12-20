@@ -398,3 +398,29 @@ fn pack_only_charges_accepted_bytes_and_chi() {
     assert_eq!(select(size - 1), std::slice::from_ref(&first));
     assert_eq!(select(size), [first, next]);
 }
+
+#[test]
+fn enabled_pool_requires_strict_paid_execution() {
+    let f = Fixture::new();
+    f.put(
+        "_accounts.policy",
+        json!({"version":2,"transition_chi":500}),
+    );
+    f.put("__matrict_pool_id", json!("ab".repeat(32)));
+    f.put("__runtime_features.matrict", json!(true));
+    assert!(policy(&f.view).unwrap().charge_fees);
+    f.put("__runtime_features.zk", json!(true));
+    assert!(policy(&f.view).is_err());
+    f.put("__runtime_features.zk", json!(false));
+    policy(&f.view).unwrap();
+    f.put("__runtime_features.matrict", json!(1));
+    assert!(policy(&f.view).is_err());
+    f.put("__runtime_features.matrict", json!(true));
+    f.put(
+        "__fee_policy",
+        json!({"tx_fee_mode":"free_metered","max_tx_chi":500,"max_block_chi":900}),
+    );
+    assert!(policy(&f.view).is_err());
+    f.put("__runtime_features.matrict", json!(false));
+    assert!(!policy(&f.view).unwrap().charge_fees);
+}

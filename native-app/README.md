@@ -111,7 +111,7 @@ Use height zero or the latest committed height with `prove=false`. A read
 between FinalizeBlock and CommitBlock still sees the previous parent. The
 private profile covers health, ping, disabled performance reporting, stored
 values, key pages, next nonces, contract metadata, validator views, evidence
-and retention policy, patch inventories and disabled MatRiCT status. Resume
+and retention policy, patch inventories and MatRiCT ledger pages. Resume
 key pages with `next_after_hex` as `after_hex` for unambiguous storage keys.
 
 Send one JSON call in the data of `/simulate_tx` or its hexadecimal bytes in
@@ -127,9 +127,35 @@ until execution actually finishes. Shutdown waits for workers to release
 their snapshots before unlocking the store. Ordinary queries still share the
 application thread with consensus.
 
-Use disposable local chains only. BDS, historical reads, proof queries and
-enabled optional features are outside this profile. The tests check response
-bytes and state. They do not establish latency under production load.
+Use disposable local chains only. BDS, historical reads and Merkle proof
+queries are outside this profile. The tests check response bytes and state.
+They do not establish latency under production load.
+
+## Optional native XIAN pool
+
+The default genesis leaves the pool disabled. For a private rehearsal, use
+the local MatRiCT genesis profile. It requires a unique nonzero pool ID,
+strict accounts, ML-DSA-65 validators, paid metering and an empty ledger.
+InitChain checks the pool and currency sources against the pinned versions
+and recompiles both to verify the declared executables. On restart, the
+stored feature flag and pool ID must still match genesis.
+
+The Rust VM verifies deposits, payments and withdrawals during execution.
+A successful admission check does not guarantee a successful payment.
+Simulation executes the same calls without consuming notes. A governed
+patch cannot change the pool identity, ledger or escrow permissions. With
+the pool enabled, activation also rejects changes to currency metadata or
+code and attempts to turn off paid metering.
+
+Read the committed ledger through `/matrict/status`, `/matrict/notes` and
+`/matrict/serials`. For example, `/matrict/notes/start=0/limit=16` returns
+the first page. Resume at `next` and check the returned height and app hash
+when combining pages. The default and maximum page sizes are 16 and 32
+notes or 128 and 256 serials.
+
+The historical BN254 `zk` feature remains retired. An enabled historical
+chain requires its original release. This rehearsal does not change the
+launch profile or qualify the privacy properties of the pool.
 
 ## Native genesis
 

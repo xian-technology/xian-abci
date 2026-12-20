@@ -1,16 +1,17 @@
-//! Committed evidence and retention limits, patch inventory and disabled pool status.
+//! Committed evidence and retention limits, patch inventory and pool ledger pages.
 
 use super::{Context, V, dict, int, text};
 use crate::system::evidence;
 
 mod inventory;
+mod pool;
 
 pub(super) fn query(ctx: &Context<'_>) -> Result<V, String> {
     match ctx.route {
         "evidence_policy" | "retention_policy" => limits(ctx),
         "state_patch_bundles" => inventory::local(ctx),
         "scheduled_state_patches" => inventory::scheduled(ctx),
-        "matrict" => pool(ctx),
+        "matrict" => pool::query(ctx),
         _ => Err(String::new()),
     }
 }
@@ -67,46 +68,5 @@ fn limits(ctx: &Context<'_>) -> Result<V, String> {
     Ok(V::Dict(fields))
 }
 
-// The current replay profile rejects enabled optional features on open.
-fn pool(ctx: &Context<'_>) -> Result<V, String> {
-    let marker = ctx.app.store.committed();
-    let mut fields = vec![
-        (text("chain_id"), text(&ctx.app.genesis.chain_id)),
-        (text("pool_id"), V::None),
-        (text("suite"), text("xian-matrict-n50-v1")),
-        (text("enabled"), V::Bool(false)),
-        (text("height"), int(marker.checkpoint.height)),
-        (
-            text("app_hash"),
-            text(hex::encode(&marker.checkpoint.app_hash)),
-        ),
-        (text("note_count"), int(0)),
-        (text("serial_count"), int(0)),
-    ];
-    let max = match ctx.key {
-        "status" if ctx.parts.len() == 2 => return Ok(V::Dict(fields)),
-        "notes" => 32,
-        "serials" => 256,
-        _ => return Err(String::new()),
-    };
-    if !valid_page(ctx, max) {
-        return Err(String::new());
-    }
-    fields.extend([
-        (text("start"), int(0)),
-        (text("next"), int(0)),
-        (text(ctx.key), V::List(vec![])),
-    ]);
-    Ok(V::Dict(fields))
-}
-
-fn valid_page(ctx: &Context<'_>, max: u16) -> bool {
-    ctx.parts.len() == 2 + ctx.params.len()
-        && ctx.params.iter().all(|(name, arg)| match *name {
-            "start" => *arg == "0",
-            "limit" => arg
-                .parse::<u16>()
-                .is_ok_and(|n| (1..=max).contains(&n) && n.to_string() == *arg),
-            _ => false,
-        })
-}
+#[cfg(test)]
+mod pool_tests;

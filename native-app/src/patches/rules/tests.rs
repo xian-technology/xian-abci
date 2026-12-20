@@ -170,3 +170,31 @@ fn strict_accounts_and_validator_suite_are_independent_authority_gates() {
     assert!(apply("validators.config:unbonding_period_days", json!(4)).is_err());
     apply("other.validators", json!(true)).unwrap();
 }
+
+#[test]
+fn enabled_pool_pins_currency_and_paid_mode_at_activation() {
+    let view = fixture();
+    stage(&view, "__fee_policy", fees(500));
+    stage(&view, "__chi_minimums", minimums(100));
+    stage(
+        &view,
+        "_accounts.policy",
+        json!({"version":2,"transition_chi":500}),
+    );
+    let mut free = fees(500);
+    free["tx_fee_mode"] = json!("free_metered");
+    let apply = |items: &[(&str, Value)]| check(&view, &changes(items));
+    let source = ("currency.__source__", json!("new source"));
+    apply(std::slice::from_ref(&source)).unwrap();
+    apply(&[("__fee_policy", free.clone())]).unwrap();
+    stage(&view, "__runtime_features.matrict", json!(true));
+    assert!(apply(&[("a.b", json!(1)), source]).is_err());
+    assert!(apply(&[("currency.__owner__", json!("alice"))]).is_err());
+    assert!(apply(&[("__fee_policy", free)]).is_err());
+    apply(&[
+        ("__fee_policy", fees(600)),
+        ("currency.balances:alice", json!(1)),
+    ])
+    .unwrap();
+    apply(&[("my_currency.__source__", json!("source"))]).unwrap();
+}

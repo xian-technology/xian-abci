@@ -5,6 +5,7 @@ use crate::{
         policy::{EXECUTION, FEES, Fees, Limits, MINIMUMS, Minimums},
         strict,
     },
+    matrict,
     system::{
         evidence::{PERIOD, required},
         get,
@@ -27,15 +28,8 @@ fn storable(key: &str) -> Result<()> {
 }
 
 fn protected(key: &str) -> bool {
-    matches!(
-        key,
-        EXECUTION
-            | SUITE
-            | "__evidence_policy"
-            | "__matrict_pool_id"
-            | "currency.balances:con_native_shielded_pool"
-    ) || key.starts_with("con_native_shielded_pool.")
-        || key.starts_with("currency.approvals:con_native_shielded_pool:")
+    matches!(key, EXECUTION | SUITE | "__evidence_policy")
+        || matrict::protected(key)
         || (key.starts_with("_accounts.") && key != POLICY_KEY)
 }
 
@@ -92,12 +86,26 @@ pub(crate) fn check(view: &StateView, changes: &[(String, V)]) -> Result<()> {
             None => view.get(key).map_err(anyhow::Error::msg),
         })?;
     }
+    if changes
+        .iter()
+        .any(|(key, _)| key.starts_with("currency.__"))
+    {
+        let flag = view.get(matrict::FLAG).map_err(anyhow::Error::msg)?;
+        ensure!(
+            !matrict::enabled(flag)?,
+            "native pool requires canonical currency"
+        );
+    }
     if let Some(next) = candidate(POLICY_KEY) {
         ensure!(
             strict(view)? == (policy_version(next) == Some(2)),
             "cannot change strict account mode"
         );
     }
+    check_validator_authority(view, changes)
+}
+
+fn check_validator_authority(view: &StateView, changes: &[(String, V)]) -> Result<()> {
     let protected = changes
         .iter()
         .any(|(key, _)| key.starts_with("validators.") || key.starts_with("validator_key_proofs."));

@@ -1,5 +1,7 @@
 //! Validate both the declared genesis rows and the effective state. Rewards
 //! are applied last and must not hide an invalid declaration.
+mod pool;
+
 use std::collections::HashMap;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -25,7 +27,6 @@ use crate::{
 
 const EVIDENCE: &str = "__evidence_policy";
 const ZK: &str = "__runtime_features.zk";
-const POOL: &str = "__runtime_features.matrict";
 
 type Entries<'a> = HashMap<&'a str, &'a Value>;
 
@@ -42,6 +43,8 @@ pub(super) fn validate(block: &Value, view: &StateView) -> Result<()> {
     staged_policy(view)?;
     valid_chi_rate(get(view, CHI_RATE_KEY)?).context("invalid genesis chi rate")?;
     evidence(&entries, rewards)?;
+    // staged_policy enforces strict accounts and paid metering for a live pool.
+    pool::validate(&entries)?;
     accounts(&entries, view, rows.iter().chain(rewards))
 }
 
@@ -64,20 +67,15 @@ fn protected(key: &str) -> bool {
         key,
         FEES | MINIMUMS
             | ZK
-            | POOL
             | "currency.__source__"
             | "currency.__xian_ir_v1__"
             | "validators.consensus_key_type"
-            | "currency.balances:con_native_shielded_pool"
     ) || key.starts_with("_accounts.")
-        || key.starts_with("currency.approvals:con_native_shielded_pool:")
+        || crate::matrict::protected(key)
 }
 
 fn permitted(key: &str, value: &Value) -> Result<()> {
-    if key == "__matrict_pool_id" || key.starts_with("con_native_shielded_pool.") {
-        bail!("unsupported native pool state")
-    }
-    if matches!(key, ZK | POOL) {
+    if key == ZK {
         ensure!(value == false, "unsupported genesis feature {key}");
     }
     Ok(())
@@ -138,6 +136,10 @@ fn address(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+fn canonical_id(text: &str) -> bool {
+    address(text) && !text.bytes().any(|b| b.is_ascii_uppercase())
+}
+
 fn records(entries: &Entries, view: &StateView) -> Result<()> {
     let registry = entries.get(POLICY_KEY);
     ensure!(
@@ -152,7 +154,7 @@ fn records(entries: &Entries, view: &StateView) -> Result<()> {
             .strip_prefix("_accounts.records:")
             .context("invalid account registry entry")?;
         ensure!(
-            registry.is_some() && address(owner) && !owner.bytes().any(|b| b.is_ascii_uppercase()),
+            registry.is_some() && canonical_id(owner),
             "invalid genesis account record key"
         );
         validate_record(&get(view, key)?)?;

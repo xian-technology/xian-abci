@@ -1,6 +1,7 @@
 //! Experimental offline replica for certified restore and proposal rehearsal.
 mod admission;
 mod genesis;
+mod matrict;
 mod patches;
 mod query;
 mod receipt;
@@ -78,6 +79,7 @@ impl Replica {
         let store = Store::open(&home.join("xian/lmdb"))?;
         if store.initialized() {
             let view = store.view();
+            genesis.check_identity(&view)?;
             genesis.check(store.committed(), admission::strict(&view)?)?;
             admission::policy(&view)?;
         }

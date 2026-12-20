@@ -193,3 +193,147 @@ fn strict_accounts_distinguish_hex_from_contract_balances() {
     block["rewards"] = json!([row(&format!("currency.balances:\x1f{ADDRESS}"), json!(1))]);
     assert!(check(&block).is_err());
 }
+
+fn pool_genesis() -> Value {
+    let mut block = genesis();
+    block["genesis"].as_array_mut().unwrap().extend([
+        row("__runtime_features.matrict", json!(true)),
+        row("__matrict_pool_id", json!("ab".repeat(32))),
+        row(
+            "_accounts.policy",
+            json!({"version":2,"transition_chi":500}),
+        ),
+        row("validators.consensus_key_type", json!("ml_dsa_65")),
+        row("con_native_shielded_pool.note_count", json!(0)),
+        row("con_native_shielded_pool.serial_count", json!(0)),
+        row("con_native_shielded_pool.escrow_atoms", json!(0)),
+    ]);
+    block
+}
+
+#[test]
+fn enabled_genesis_requires_the_pinned_programs() {
+    let mut block = pool_genesis();
+    assert!(
+        check(&block)
+            .unwrap_err()
+            .to_string()
+            .contains("missing con_native_shielded_pool source")
+    );
+    block["genesis"].as_array_mut().unwrap().push(row(
+        "con_native_shielded_pool.__source__",
+        json!("incorrect"),
+    ));
+    assert!(
+        check(&block)
+            .unwrap_err()
+            .to_string()
+            .contains("unrecognized con_native_shielded_pool source")
+    );
+}
+
+#[test]
+fn genesis_counters_and_escrow_distinguish_zero_from_missing_or_empty_values() {
+    for name in ["escrow_atoms", "serial_count", "note_count"] {
+        let key = format!("con_native_shielded_pool.{name}");
+        let mut block = pool_genesis();
+        block["genesis"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|v| v["key"] != key);
+        for value in [
+            Value::Null,
+            json!(false),
+            json!(1),
+            json!({"__fixed__":"0"}),
+        ] {
+            block["genesis"]
+                .as_array_mut()
+                .unwrap()
+                .push(row(&key, value));
+            assert!(check(&block).unwrap_err().to_string().contains(name));
+            block["genesis"].as_array_mut().unwrap().pop();
+        }
+        assert!(check(&block).unwrap_err().to_string().contains(name));
+    }
+    for (balance, accepted) in [
+        (json!({"__fixed__":"0"}), true),
+        (json!(0), true),
+        (json!(1), false),
+        (Value::Null, false),
+        (json!(""), false),
+    ] {
+        let mut block = pool_genesis();
+        block["genesis"].as_array_mut().unwrap().extend([
+            row("con_native_shielded_pool.__owner__", Value::Null),
+            row("currency.balances:con_native_shielded_pool", balance),
+        ]);
+        assert_eq!(
+            check(&block)
+                .unwrap_err()
+                .to_string()
+                .contains("missing con_native_shielded_pool source"),
+            accepted
+        );
+    }
+}
+
+#[test]
+fn pool_metadata_is_protected_even_when_values_are_identical() {
+    for key in [
+        "__matrict_pool_id",
+        "con_native_shielded_pool.__owner__",
+        "con_native_shielded_pool.note_count",
+    ] {
+        let mut block = pool_genesis();
+        let entry = block["genesis"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["key"] == key)
+            .cloned()
+            .unwrap_or_else(|| row(key, Value::Null));
+        block["rewards"] = json!([entry]);
+        assert!(
+            check(&block)
+                .unwrap_err()
+                .to_string()
+                .contains("rewards cannot override")
+        );
+        block["genesis"]
+            .as_array_mut()
+            .unwrap()
+            .extend([entry.clone(), entry]);
+        assert!(
+            check(&block)
+                .unwrap_err()
+                .to_string()
+                .contains("duplicate genesis key")
+        );
+    }
+}
+
+#[test]
+fn enabled_genesis_requires_a_nonzero_lowercase_hex_pool_id() {
+    for id in [
+        "00".repeat(32),
+        "AB".repeat(32),
+        "gg".repeat(32),
+        "ab".repeat(31),
+    ] {
+        let mut block = pool_genesis();
+        let entry = block["genesis"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["key"] == "__matrict_pool_id")
+            .unwrap();
+        entry["value"] = json!(id);
+        assert!(
+            check(&block)
+                .unwrap_err()
+                .to_string()
+                .contains("invalid native XIAN genesis pool ID")
+        );
+    }
+}

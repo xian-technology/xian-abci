@@ -13,7 +13,10 @@ Main areas:
   application thread with consensus. Queue checks, proposal packing and
   queries read committed state until CommitBlock publishes the new parent.
   Simulation workers pin the selected parent and fork an isolated VM view
-  for each estimate trial. They cannot publish writes.
+  for each estimate trial. They cannot publish writes. The optional native
+  XIAN pool uses the existing Rust VM verifier. Genesis pins the pool and
+  currency programs, and restart checks the committed pool identity.
+  Wallet proof generation and BDS indexing run outside the validator.
 - `src/xian/xian_abci.py`: runtime assembly, startup wiring, and ABCI dispatch
 - `src/xian/malachite_application.py`: Malachite genesis, proposal boundary,
   and application restart validation
