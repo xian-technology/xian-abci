@@ -258,7 +258,7 @@ fn int(n: i64) -> V {
     V::Int(n.into())
 }
 
-fn number(value: &V, min: i64) -> Result<i64> {
+pub(crate) fn number(value: &V, min: i64) -> Result<i64> {
     let V::Int(n) = value else {
         bail!("expected integer in system state")
     };
@@ -267,7 +267,7 @@ fn number(value: &V, min: i64) -> Result<i64> {
     Ok(n)
 }
 
-fn field<'a>(value: &'a V, name: &str) -> Result<&'a V> {
+pub(crate) fn field<'a>(value: &'a V, name: &str) -> Result<&'a V> {
     let V::Dict(entries) = value else {
         bail!("expected system record for {name}")
     };

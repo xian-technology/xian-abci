@@ -167,3 +167,30 @@ def test_native_replay_and_recovery(tmp_path):
     # Unix socket paths are short on Darwin.
     with tempfile.TemporaryDirectory(dir="/tmp") as directory:
         asyncio.run(run(Path(directory) / "replica"))
+
+
+def test_snapshot_home_pins_genesis_and_waits_for_install(tmp_path):
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        home = Path(directory) / "replica"
+        genesis = node_constants(tmp_path, local_genesis()).GENESIS
+
+        def command(*args, succeeds=True):
+            result = subprocess.run(
+                [BINARY, *args, home], env=NATIVE_ENV, capture_output=True, timeout=5
+            )
+            assert (result.returncode == 0) == succeeds, result.stderr
+
+        command("init-snapshot", genesis)
+        pin = (home / "replay-seed").read_text()
+        assert pin == hashlib.sha256(genesis.read_bytes()).hexdigest()
+        assert home.stat().st_mode & 0o777 == 0o700
+        command("check-home")
+        command("serve", succeeds=False)
+        command("init", genesis, succeeds=False)
+        command("init-snapshot", genesis, succeeds=False)
+        assert not (home / "xian/lmdb/data.mdb").exists()
+        assert not (home / "replay.sock").exists()
+        config = home / "config/genesis.json"
+        assert config.read_bytes() == genesis.read_bytes()
+        config.write_bytes(genesis.read_bytes() + b"\n")
+        command("check-home", succeeds=False)

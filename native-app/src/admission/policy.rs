@@ -53,11 +53,16 @@ pub(crate) fn staged_policy(view: &StateView) -> Result<()> {
     check_execution(view)
 }
 
-fn check_execution(view: &StateView) -> Result<()> {
+pub(crate) fn validate_execution(view: &StateView) -> Result<()> {
     ensure!(
         record::<serde_json::Value>(view, EXECUTION)? == expected_execution()?,
         "incompatible execution policy"
     );
+    Ok(())
+}
+
+fn check_execution(view: &StateView) -> Result<()> {
+    validate_execution(view)?;
     ensure!(
         matches!(
             read(view, "__runtime_features.zk")?,

@@ -42,21 +42,37 @@ fn checkpoint_heights(view: &StateView) -> Result<(V, i64, Option<i64>)> {
     Ok((value, height, previous))
 }
 
-impl Retention {
-    pub(super) fn read(view: &StateView) -> Result<Self> {
+fn checkpoint_times<T>(value: &V, clock: impl Fn(&V) -> Result<T>) -> Result<(T, T)> {
+    let start = clock(field(value, "growth_start_nanos")?)?;
+    let nanos = clock(field(value, "security_checkpoint_nanos")?)?;
+    Ok((start, nanos))
+}
+
+impl<T> Retention<T> {
+    fn parse(view: &StateView, clock: impl Fn(&V) -> Result<T>) -> Result<Self> {
         let (value, height, previous) = checkpoint_heights(view)?;
         let read = |name, min| number(field(&value, name)?, min);
         let base = read("base_max_age_duration", 1)?;
+        let blocks = read("max_age_num_blocks", 1)?;
+        let bytes = read("max_bytes", 0)?;
+        let target = read("target_max_age_duration", base)?;
+        let (start, nanos) = checkpoint_times(&value, clock)?;
         Ok(Self {
-            blocks: read("max_age_num_blocks", 1)?,
+            blocks,
             base,
-            bytes: read("max_bytes", 0)?,
-            target: read("target_max_age_duration", base)?,
-            start: read("growth_start_nanos", i64::MIN)?,
+            bytes,
+            target,
+            start,
             height,
-            nanos: read("security_checkpoint_nanos", i64::MIN)?,
+            nanos,
             previous,
         })
+    }
+}
+
+impl Retention {
+    pub(super) fn read(view: &StateView) -> Result<Self> {
+        Self::parse(view, |value| number(value, i64::MIN))
     }
 
     pub(super) fn record(&self) -> V {
@@ -111,11 +127,39 @@ pub(crate) fn committed_limits(
 
 pub fn consensus_params(view: &StateView, height: i64, nanos: i64) -> Result<ConsensusParams> {
     let policy = Retention::read(view)?;
+    check_period(view, policy.target)?;
+    policy.params(height, nanos)
+}
+
+fn check_period(view: &StateView, target: i64) -> Result<()> {
     let period = get(view, PERIOD)?;
-    if period != V::None && required(&period)? > policy.target {
+    if period != V::None && required(&period)? > target {
         bail!("unbonding period exceeds evidence retention");
     }
-    policy.params(height, nanos)
+    Ok(())
+}
+
+// The offline Python reader accepts the full protobuf Timestamp domain,
+// even for checkpoints beyond the live application's i64 nanosecond clock.
+pub(crate) fn timestamp(value: &V) -> Result<i128> {
+    let V::Int(n) = value else {
+        bail!("expected integer timestamp")
+    };
+    let n = i128::try_from(n)?;
+    ensure!(
+        (-62_135_596_800_000_000_000..=253_402_300_799_999_999_999).contains(&n),
+        "invalid evidence timestamp"
+    );
+    Ok(n)
+}
+
+pub(crate) fn validate_snapshot(view: &StateView, height: i64, nanos: i128) -> Result<()> {
+    let policy = Retention::parse(view, timestamp)?;
+    ensure!(
+        policy.covers(height, nanos),
+        "invalid evidence evaluation point"
+    );
+    check_period(view, policy.target)
 }
 
 pub(super) fn stage(

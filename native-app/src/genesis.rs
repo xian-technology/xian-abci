@@ -22,11 +22,25 @@ use xian_vm_core::validator::{StateView, parse_wire_json};
 /// Prepare a new private home without committing any application state.
 /// Write the identity marker last so an interrupted setup cannot be opened.
 pub fn create(source: &Path, home: &Path) -> Result<()> {
+    prepare(source, home, Store::create)
+}
+
+/// A snapshot installs its own data.mdb. Leave the destination absent so
+/// startup fails until the certified installation has completed.
+pub fn prepare_snapshot(source: &Path, home: &Path) -> Result<()> {
+    prepare(source, home, |_| Ok(()))
+}
+
+pub fn check_home(home: &Path) -> Result<()> {
+    Genesis::read(home).map(drop)
+}
+
+fn prepare(source: &Path, home: &Path, initialize: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
     let bytes = fs::read(source)?;
     let _: Genesis = serde_json::from_slice(&bytes)?;
     create_directories(home)?;
     fs::write(home.join("config/genesis.json"), &bytes)?;
-    Store::create(&home.join("xian/lmdb"))?;
+    initialize(&home.join("xian/lmdb"))?;
     fs::write(
         home.join("replay-seed"),
         hex::encode(Sha256::digest(&bytes)),

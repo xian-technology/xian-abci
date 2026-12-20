@@ -71,6 +71,28 @@ valid calls in the same batch, fees, nonces and recovery on both stores.
    Only LMDB is authoritative. The Python application rebuilds the derived
    latest-block JSON file when reopening the store.
 
+## Inspect or install a full-store snapshot
+
+Use `xian-replay --inspect-malachite-lmdb PATH` on a stopped copy of the
+LMDB directory. It opens the database read-only without a lock file,
+checks execution and evidence policy and recomputes the state root. It
+prints the committed height, application hash, consensus block ID and
+nanosecond timestamp as JSON. This check alone does not authenticate a
+chain or a snapshot archive.
+
+For [certified snapshots](../malachite-node/README.md#certified-snapshots-and-retention),
+pass `--app-bin /absolute/path/to/xian-replay` to both `xian-malachite
+snapshot-export` and `snapshot-restore`. Keep using the node's independent
+checkpoint and archive trust inputs. The default inspector is still
+`xian-abci`.
+
+Prepare a fresh non-signing destination with `xian-replay init-snapshot
+GENESIS APP_HOME`. This pins the original genesis bytes and leaves the
+database absent until the node installs it. `xian-replay check-home APP_HOME`
+checks the pin without opening the store. Use the same `APP_HOME` for
+`--app-home` and for `xian-replay serve` after a successful restore. Keep
+the replica stopped during verification and any interrupted-install retry.
+
 ## Rehearse admission and proposals
 
 Use a fresh private home as above. Run `xian-replay serve HOME` to keep

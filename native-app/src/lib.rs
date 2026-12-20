@@ -1,6 +1,7 @@
 //! Experimental offline replica for certified restore and proposal rehearsal.
 mod admission;
 mod genesis;
+pub mod inspection;
 mod matrict;
 mod patches;
 mod query;
@@ -13,8 +14,8 @@ mod wire {
 }
 
 use anyhow::{Context, Result, bail, ensure};
-pub use genesis::create;
 use genesis::{Genesis, timestamp};
+pub use genesis::{check_home, create, prepare_snapshot};
 use std::{os::unix::net::UnixListener, path::Path, sync::Arc};
 use store::Store;
 use wire::{request::Value as Request, response::Value as Reply};

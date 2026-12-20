@@ -249,3 +249,121 @@ fn genesis_requires_the_store_to_stay_empty_until_commit() -> Result<()> {
     assert_eq!(store.env.read(|txn| txn.entries())?, 1);
     Ok(())
 }
+
+fn inspection_fixture(days: Option<u32>) -> Result<(TempDir, String)> {
+    use serde_json::json;
+
+    let dir = tempdir()?;
+    let path = dir.path();
+    let env = LmdbEnv::open(path, OPTIONS)?;
+    let policy = crate::admission::policy::expected_execution()?;
+    let evidence = json!({
+        "version": 2, "max_age_num_blocks": 100, "max_bytes": 10,
+        "base_max_age_duration": 86_400_000_000_000_i64,
+        "target_max_age_duration": 86_400_000_000_000_i64,
+        "growth_start_nanos": 1, "security_checkpoint_height": 0,
+        "security_checkpoint_nanos": 1, "previous_security_checkpoint_height": null
+    });
+    env.write(|txn| {
+        txn.put(b"__execution_policy", policy.to_string().as_bytes())?;
+        txn.put(b"__evidence_policy", evidence.to_string().as_bytes())?;
+        if let Some(days) = days {
+            txn.put(
+                crate::system::evidence::PERIOD.as_bytes(),
+                days.to_string().as_bytes(),
+            )?;
+        }
+        Ok(())
+    })?;
+    let tree = storage_state_root(&env, &hashed_keys()).unwrap();
+    let root = hex::encode(tree.root_hash());
+    let marker = json!({
+        "consensus_block_id": "DE \t".repeat(32), "height": 1,
+        "hash": root.to_uppercase(), "nanos": {"__big_int__": TIME.to_string()},
+        "extra": true
+    })
+    .to_string();
+    assert!(Marker::decode(marker.as_bytes()).is_err());
+    env.write(|txn| txn.put(LATEST, marker.as_bytes()))?;
+    Ok((dir, root))
+}
+
+// Inspection follows Python's offline marker contract. Opening the live
+// replica still requires canonical bytes suitable for its parent check.
+#[test]
+fn inspect_checkpoint_without_lock_file_or_marker_rewrite() -> Result<()> {
+    use serde_json::json;
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let (dir, root) = inspection_fixture(None)?;
+    let path = dir.path();
+    fs::remove_file(path.join("lock.mdb"))?;
+    let data = path.join("data.mdb");
+    fs::set_permissions(&data, fs::Permissions::from_mode(0o444))?;
+    let before = fs::read(&data)?;
+    let expected = json!({
+        "height": 1, "app_hash": root, "block_id": hex::encode(ID), "time_nanos": TIME
+    });
+    for _ in 0..2 {
+        assert_eq!(
+            serde_json::to_value(crate::inspection::inspect(path)?)?,
+            expected
+        );
+    }
+    assert_eq!(fs::read(data)?, before);
+    assert!(!path.join("lock.mdb").exists());
+    Ok(())
+}
+
+#[test]
+fn inspect_checkpoint_rejects_bad_markers_and_root_mismatch() -> Result<()> {
+    use crate::inspection::inspect;
+    use serde_json::json;
+
+    let (dir, root) = inspection_fixture(None)?;
+    let path = dir.path();
+    let marker = json!({
+        "height": 1, "hash": root, "nanos": 1, "consensus_block_id": hex::encode(ID)
+    });
+    let put = |value: &serde_json::Value| {
+        LmdbEnv::open(path, OPTIONS)?.write(|txn| txn.put(LATEST, value.to_string().as_bytes()))
+    };
+    put(&marker)?;
+    assert_eq!(inspect(path)?.time_nanos, 1);
+    for (field, invalid) in [
+        ("height", json!(0)),
+        ("height", json!(true)),
+        ("nanos", json!(0)),
+        ("nanos", json!("1")),
+        ("consensus_block_id", json!("DE".repeat(31))),
+        ("consensus_block_id", json!("D E".repeat(32))),
+        ("hash", json!("00".repeat(32))),
+    ] {
+        let mut bad = marker.clone();
+        bad[field] = invalid;
+        put(&bad)?;
+        assert!(inspect(path).is_err(), "unexpected acceptance of {bad}");
+    }
+    put(&marker)?;
+    LmdbEnv::open(path, OPTIONS)?.write(|txn| txn.put(b"demo.value", b"42"))?;
+    assert_eq!(
+        inspect(path).unwrap_err().to_string(),
+        "snapshot application root mismatch"
+    );
+    Ok(())
+}
+
+#[test]
+fn inspect_checkpoint_requires_coverage_for_the_unbonding_period() -> Result<()> {
+    use crate::inspection::inspect;
+
+    // One day of retention covers zero days of unbonding plus the margin.
+    let (covered, root) = inspection_fixture(Some(0))?;
+    assert_eq!(inspect(covered.path())?.app_hash, root);
+    let (short, _) = inspection_fixture(Some(1))?;
+    assert_eq!(
+        inspect(short.path()).unwrap_err().to_string(),
+        "unbonding period exceeds evidence retention"
+    );
+    Ok(())
+}

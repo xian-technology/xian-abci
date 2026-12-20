@@ -16,8 +16,9 @@ pub use marker::Marker;
 #[cfg(test)]
 mod tests;
 
-const LATEST: &[u8] = b"__latest_block";
-const OPTIONS: OpenOptions = OpenOptions {
+pub(crate) const LATEST_KEY: &str = "__latest_block";
+const LATEST: &[u8] = LATEST_KEY.as_bytes();
+pub(crate) const OPTIONS: OpenOptions = OpenOptions {
     map_size: 4 * 1024 * 1024 * 1024,
     max_dbs: 1,
     readahead: true,
@@ -29,7 +30,7 @@ const OPTIONS: OpenOptions = OpenOptions {
 };
 
 // xian.state_root.HASHED_NODE_KEYS and HASHED_NODE_PREFIXES.
-fn hashed_keys() -> HashedKeys {
+pub(crate) fn hashed_keys() -> HashedKeys {
     HashedKeys::new(
         [
             "__execution_policy",
@@ -42,6 +43,13 @@ fn hashed_keys() -> HashedKeys {
         .into(),
         vec!["__n.".into(), "__runtime_features.".into()],
     )
+}
+
+pub(crate) fn state_tree(
+    env: &LmdbEnv,
+    keys: &HashedKeys,
+) -> Result<xian_vm_core::state_root::StateRootTree> {
+    storage_state_root(env, keys).map_err(|error| anyhow!("reading state root: {error:?}"))
 }
 
 struct Pending {
@@ -100,8 +108,7 @@ impl Store {
         let env = LmdbEnv::open(lmdb, OPTIONS)?;
         let committed = read_marker(&env)?;
         let keys = hashed_keys();
-        let tree = storage_state_root(&env, &keys)
-            .map_err(|error| anyhow!("reading state root: {error:?}"))?;
+        let tree = state_tree(&env, &keys)?;
         ensure!(
             committed.checkpoint.app_hash.is_empty()
                 || tree.root_hash() == committed.checkpoint.app_hash.as_slice(),

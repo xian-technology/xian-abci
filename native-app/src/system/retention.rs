@@ -4,20 +4,26 @@
 pub(super) const DAY: i64 = 86_400_000_000_000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) struct Retention {
+pub(super) struct Retention<T = i64> {
     pub blocks: i64,
     pub base: i64,
     pub bytes: i64,
     pub target: i64,
-    pub start: i64,
+    pub start: T,
     pub height: i64,
-    pub nanos: i64,
+    pub nanos: T,
     pub previous: Option<i64>,
+}
+
+impl<T: Ord> Retention<T> {
+    pub fn covers(&self, height: i64, nanos: T) -> bool {
+        height >= self.height && nanos >= self.start && nanos >= self.nanos
+    }
 }
 
 impl Retention {
     pub fn limits(&self, height: i64, nanos: i64) -> Option<(i64, i64)> {
-        if height < self.height || nanos < self.start.max(self.nanos) {
+        if !self.covers(height, nanos) {
             return None;
         }
         let floor = self.previous.unwrap_or(self.height);
@@ -76,6 +82,7 @@ mod tests {
     fn rejects_backwards_checkpoint_and_avoids_overflow() {
         let start = initial();
         assert_eq!(start.limits(0, 4), None);
+        assert_eq!(start.limits(0, 5), Some((10, DAY)));
         let late = start.advance(12, i64::MAX, 0).unwrap();
         assert_eq!(late.limits(11, i64::MAX), None);
         assert_eq!(late.limits(12, i64::MAX - 1), None);
