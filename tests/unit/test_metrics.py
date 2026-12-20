@@ -18,6 +18,7 @@ def test_metrics_parser_uses_its_config_defaults():
 
     assert CustomMetricsConfig.from_runtime_settings({}) == CustomMetricsConfig()
 
+
 class BdsMetricsRefreshTests(unittest.IsolatedAsyncioTestCase):
     async def test_refresh_uses_the_lightweight_monitoring_path(self):
         status = {"db_status": "ok", "height_lag": 2}
@@ -46,7 +47,7 @@ class BdsMetricsCollectorTests(unittest.TestCase):
             execution_runtime=SimpleNamespace(mode="xian_vm_v2"),
             bds_enabled=False,
             enable_tx_fee=True,
-            current_block_meta={"height": 129},
+            committed_block_meta=lambda: {"height": 129},
             profiler=SimpleNamespace(
                 snapshot=lambda: {
                     "recent_blocks": [
@@ -75,11 +76,7 @@ class BdsMetricsCollectorTests(unittest.TestCase):
         )
 
         families = list(XianMetricsCollector(service).collect())
-        samples = [
-            sample
-            for family in families
-            for sample in getattr(family, "samples", [])
-        ]
+        samples = [sample for family in families for sample in getattr(family, "samples", [])]
         latest_metadata = {
             sample.labels["field"]: sample.value
             for sample in samples
@@ -95,7 +92,7 @@ class BdsMetricsCollectorTests(unittest.TestCase):
             execution_runtime=SimpleNamespace(mode="xian_vm_v2"),
             bds_enabled=True,
             enable_tx_fee=True,
-            current_block_meta={"height": 128},
+            committed_block_meta=lambda: {"height": 128},
             profiler=SimpleNamespace(
                 snapshot=lambda: {
                     "recent_blocks": [],
@@ -155,11 +152,7 @@ class BdsMetricsCollectorTests(unittest.TestCase):
         )
 
         families = list(XianMetricsCollector(service).collect())
-        samples = [
-            sample
-            for family in families
-            for sample in getattr(family, "samples", [])
-        ]
+        samples = [sample for family in families for sample in getattr(family, "samples", [])]
         sample_by_name: dict[str, list] = {}
         for sample in samples:
             sample_by_name.setdefault(sample.name, []).append(sample)
@@ -169,8 +162,7 @@ class BdsMetricsCollectorTests(unittest.TestCase):
         self.assertEqual(bds_info.labels["db_status"], "ok")
 
         bds_metrics = {
-            sample.labels["field"]: sample.value
-            for sample in sample_by_name["xian_bds_metric"]
+            sample.labels["field"]: sample.value for sample in sample_by_name["xian_bds_metric"]
         }
         self.assertEqual(bds_metrics["enabled"], 1.0)
         self.assertEqual(bds_metrics["refresh_success"], 1.0)

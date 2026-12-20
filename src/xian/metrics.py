@@ -114,12 +114,9 @@ class XianMetricsCollector:
     def _collect_current_height(self, app) -> GaugeMetricFamily:
         height_family = GaugeMetricFamily(
             "xian_current_block_height",
-            "Current finalized block height seen by the Xian app.",
+            "Last block height committed by the Xian app.",
         )
-        current_height = None
-        if isinstance(app.current_block_meta, dict):
-            current_height = app.current_block_meta.get("height")
-        _add_metric_if_present(height_family, [], current_height)
+        height_family.add_metric([], app.committed_block_meta()["height"])
         return height_family
 
     def _collect_perf_globals(self, perf_snapshot: dict[str, Any]) -> GaugeMetricFamily:

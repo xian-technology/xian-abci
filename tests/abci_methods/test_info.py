@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import unittest
 from unittest.mock import patch
@@ -28,6 +29,18 @@ class TestInfo(unittest.IsolatedAsyncioTestCase):
         self.app.current_block_meta = {"height": 0, "nanos": 0}
 
         self.app.merkle_root_hash = b""
+
+    async def test_metrics_height_tracks_only_durable_commits(self):
+        registry = self.app.metrics_service.registry
+
+        async def scrape_height():
+            return await asyncio.to_thread(registry.get_sample_value, "xian_current_block_height")
+
+        self.app.current_block_meta = {"height": 1, "nanos": 100}
+        before = await scrape_height()
+        await self.app.commit()
+        after = await scrape_height()
+        self.assertEqual((before, after), (0, 1))
 
     async def test_info(self):
 
