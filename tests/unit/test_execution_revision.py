@@ -19,7 +19,7 @@ def policy_state(value=None):
 
 def test_policy_requires_exact_current_identifiers():
     expected = {
-        "account_authorization_revision": "xian-account-authorization-2",
+        "account_authorization_revision": "xian-account-authorization-3",
         "execution_revision": "xvm-execution-21",
         "gas_schedule": "xvm-gas-8",
         "bytecode_version": "xvm-2",
@@ -39,6 +39,7 @@ def test_policy_requires_exact_current_identifiers():
         expected | {"gas_schedule": "xvm-gas-1"},
         expected | {"compiler_admission_revision": "xian-admission-6"},
         expected | {"tx_admission_revision": "xian-fastpath-admission-5"},
+        expected | {"account_authorization_revision": "xian-account-authorization-2"},
         expected | {"extra": 1},
     ):
         with pytest.raises(ValueError, match="execution policy"):

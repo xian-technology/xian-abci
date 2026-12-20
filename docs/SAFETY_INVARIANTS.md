@@ -22,8 +22,10 @@ This file records the runtime properties that must hold before an
   writes and events while retaining consumed chi for normal failure accounting.
   This check does not restrict return-only values: transaction results continue
   to render those values as text.
-- A sender's nonce must increase in proposal order from its last committed
-  value. Gaps are valid. The highest nonce committed for a sender invalidates
+- A sender's first nonce must be in 0–1,023. Each subsequent nonce must
+  increase by 1–1,024 from the previous nonce in proposal order or the last
+  committed nonce. Pending transactions never advance the admission window.
+  The highest nonce committed for a sender invalidates
   every lower nonce, including queued transactions. A committed call consumes
   its nonce even when execution fails.
 - Paid and free metered transactions require a positive `chi_supplied` at
@@ -169,7 +171,8 @@ This file records the runtime properties that must hold before an
   genesis, snapshots, and bindings must agree on the execution revision, gas
   schedule, bytecode version, and set codec.
 - The committed execution policy also identifies the ABCI account authorization
-  rules. Revision `xian-account-authorization-2` requires the current recovery
+  rules. Revision `xian-account-authorization-3` bounds nonce jumps for all
+  senders, including account transitions. It requires the current recovery
   credential to authorize either `rotate` or `recover`. Both replacement
   credentials must prove possession. Historical genesis, stores and snapshots
   missing this revision require their pinned older release. Activate the new

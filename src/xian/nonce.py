@@ -1,16 +1,17 @@
 """Read and advance the committed nonce for each sender."""
 
 from contracting.constants import DELIMITER, INDEX_SEPARATOR
+from xian_vm_core import validate_nonce as validate_native_nonce
 
 from xian.constants import Constants
 from xian.exceptions import TransactionException
 
 
 def validate_nonce(nonce: int, latest: int | None) -> None:
-    if latest is not None and nonce <= latest:
-        raise TransactionException(
-            f"Transaction nonce is invalid. Must be greater than {latest}, got {nonce}"
-        )
+    try:
+        validate_native_nonce(nonce, latest)
+    except ValueError as exc:
+        raise TransactionException(str(exc)) from exc
 
 
 class NonceStorage:

@@ -232,9 +232,29 @@ class TestCheckTx(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.check_tx.code, self.constants.OkCode)
             self.assertEqual(self.app.nonce_storage.get_next_nonce(SENDER), committed_nonce + 1)
 
-    async def test_check_tx_accepts_largest_wire_nonce(self):
-        request = self.make_request(make_signed_tx_bytes(nonce=2**53 - 1))
-        self.assertEqual((await self.process_request(request)).check_tx.code, self.constants.OkCode)
+    async def test_check_tx_bounds_nonce_jump_against_committed_state(self):
+        latest = VALID_NONCE - 1
+        limit = make_signed_tx_bytes(nonce=latest + 1024)
+        beyond = make_signed_tx_bytes(nonce=latest + 1025)
+        maximum = make_signed_tx_bytes(nonce=2**53 - 1)
+        for cache in (self.app.transaction_admission_cache, None):
+            with (
+                self.subTest(native=cache is not None),
+                patch.object(self.app, "transaction_admission_cache", cache),
+            ):
+                self.assertEqual((await self.app.check_tx(limit)).code, 0)
+                for raw in (beyond, maximum):
+                    rejected = await self.app.check_tx(raw)
+                    self.assertNotEqual(rejected.code, 0)
+                    self.assertIn("nonce", rejected.log)
+                self.assertEqual(self.app.nonce_storage.get_nonce(SENDER), latest)
+
+        self.app.nonce_storage.set_nonce(SENDER, latest + 1)
+        self.app.client.raw_driver.commit()
+        self.assertEqual((await self.app.check_tx(beyond, recheck=True)).code, 0)
+        self.app.nonce_storage.set_nonce(SENDER, 2**53 - 2)
+        self.app.client.raw_driver.commit()
+        self.assertEqual((await self.app.check_tx(maximum)).code, 0)
 
     async def test_check_tx_accepts_identical_retransmission(self):
 

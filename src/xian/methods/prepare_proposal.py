@@ -25,13 +25,15 @@ class _ProposalOrder:
         self._latest = {}
         self._sender = None
         self._spends = {}
+        self._highest = None
         self.txs = []
 
     def flush(self):
         if self._spends:
             ordered = sorted(self._spends)
             self.txs.extend(self._spends[n] for n in ordered)
-            self._latest[self._sender] = ordered[-1]
+            self._latest[self._sender] = self._highest
+            self._highest = None
             self._spends.clear()
             self._sender = None
 
@@ -43,15 +45,25 @@ class _ProposalOrder:
             self.flush()
         if sender not in self._latest:
             self._latest[sender] = self._get_nonce(sender)
-        validate_nonce(nonce, self._latest[sender])
+        latest = self._latest[sender]
         if compact:
-            if nonce in self._spends:
-                raise TransactionException("Duplicate spend nonce")
-            self._sender = sender
-            self._spends[nonce] = raw
+            self._buffer_spend(sender, nonce, latest, raw)
         else:
+            validate_nonce(nonce, latest)
             self._latest[sender] = nonce
             self.txs.append(raw)
+
+    def _buffer_spend(self, sender, nonce, latest, raw):
+        if nonce in self._spends:
+            raise TransactionException("Duplicate spend nonce")
+        if self._highest is None or nonce > self._highest:
+            validate_nonce(nonce, latest if self._highest is None else self._highest)
+            self._highest = nonce
+        elif latest is not None and nonce <= latest:
+            validate_nonce(nonce, latest)
+        # Inserting between validated endpoints only shortens the two jumps.
+        self._sender = sender
+        self._spends[nonce] = raw
 
 
 def _admit(

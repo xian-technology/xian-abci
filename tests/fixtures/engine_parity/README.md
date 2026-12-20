@@ -46,6 +46,10 @@ adds.
 
 ## Approved changes since the corpora were frozen
 
+`xian-account-authorization-3` bounds each sender's nonce jump. The genesis
+policy changes only the nine application hashes and their copies in the
+serialized responses in `system_blocks.json`. All other corpus bytes match.
+
 `xian-fastpath-admission-6` requires binary native pay records in strict
 account transactions. The rooted genesis policy changes nine application
 hashes and the same hashes in the serialized responses in

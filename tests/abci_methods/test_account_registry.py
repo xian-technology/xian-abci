@@ -572,18 +572,46 @@ def transfer(to: str, amount: int):
             proposal = await self.app.process_proposal(RequestProcessProposal(txs=[bad]))
             self.assertEqual(proposal.status, 2)
 
+    def compact_spend(self, nonce):
+        tx = self.hybrid_tx(nonce)
+        return hybrid.compact_transaction(
+            canonical_json_text(tx["payload"]).encode(),
+            bytes.fromhex(tx["metadata"]["auth"]["signature"]),
+        )
+
+    async def test_strict_nonce_jump_applies_to_cached_spends_and_recovery(self):
+        self.driver.set(POLICY_KEY, {"version": 2, "transition_chi": 1000})
+        self.driver.set(RECORD_PREFIX + self.sender, self.current.to_dict())
+        self.driver.commit()
+        limit, beyond = map(self.compact_spend, (1027, 1028))
+        self.assertEqual((await self.app.check_tx(limit)).code, 0)
+        self.assertNotEqual((await self.app.check_tx(beyond)).code, 0)
+        candidate, active, recovery = record(1)
+        for nonce, accepted in ((1027, True), (1028, False)):
+            change = wire(self.transition("recover", nonce, candidate, active, recovery))
+            self.assertEqual((await self.app.check_tx(change)).code == 0, accepted)
+        self.app.nonce_storage.set_nonce(self.sender, 4)
+        self.driver.commit()
+        self.assertEqual((await self.app.check_tx(beyond, recheck=True)).code, 0)
+
+    async def test_adjacent_compact_nonce_jumps_follow_included_spends(self):
+        self.driver.set(POLICY_KEY, {"version": 2, "transition_chi": 1000})
+        self.driver.set(RECORD_PREFIX + self.sender, self.current.to_dict())
+        self.driver.commit()
+        a, b, c, far = map(self.compact_spend, (1027, 1028, 2051, 3076))
+        prepared = await self.app.prepare_proposal(
+            RequestPrepareProposal(txs=[a, c, far, b], max_tx_bytes=100000)
+        )
+        self.assertEqual(list(prepared.txs), [a, b, c])
+        accepted = await self.app.process_proposal(RequestProcessProposal(txs=prepared.txs))
+        self.assertEqual(accepted.status, 1)
+
     async def test_proposer_orders_adjacent_compact_spends_after_relay_inversion(self):
         self.driver.set(POLICY_KEY, {"version": 2, "transition_chi": 1000})
         self.driver.set(RECORD_PREFIX + self.sender, self.current.to_dict())
         self.driver.commit()
 
-        def compact(nonce):
-            tx = self.hybrid_tx(nonce)
-            return hybrid.compact_transaction(
-                canonical_json_text(tx["payload"]).encode(),
-                bytes.fromhex(tx["metadata"]["auth"]["signature"]),
-            )
-
+        compact = self.compact_spend
         stale, low, middle, high = map(compact, (3, 4, 5, 7))
         for raw in (middle, high, low):
             self.assertEqual((await self.app.check_tx(raw)).code, 0)

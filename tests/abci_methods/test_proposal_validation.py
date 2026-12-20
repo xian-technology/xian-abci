@@ -423,6 +423,35 @@ class TestProposalValidation(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(response.process_proposal.status, status)
 
+    async def test_nonce_jump_is_bounded_per_sender_in_block_order(self):
+        first, second = (make_signed_tx_bytes(nonce=n) for n in (1023, 2047))
+        too_high = make_signed_tx_bytes(nonce=2048)
+        other = make_signed_tx_bytes(nonce=1024, seed=bytes(32))
+        prepared = await self.app.prepare_proposal(
+            RequestPrepareProposal(txs=[first, other, too_high, second], max_tx_bytes=100000)
+        )
+        self.assertEqual(list(prepared.txs), [first, second])
+        for txs, status in (
+            ([first, second], ResponseProcessProposal.ACCEPT),
+            ([first, too_high], ResponseProcessProposal.REJECT),
+            ([first, other], ResponseProcessProposal.REJECT),
+            ([second], ResponseProcessProposal.REJECT),
+        ):
+            with self.subTest(status=status):
+                result = await self.app.process_proposal(RequestProcessProposal(txs=txs))
+                self.assertEqual(result.status, status)
+
+    async def test_finalize_rejects_excessive_first_nonce_without_consuming_it(self):
+        self.app.tx_fee_policy = TxFeePolicy.free_metered()
+        raw = make_signed_tx_bytes(nonce=1024, contract="con_missing", function="any")
+        response = await self.app.finalize_block(RequestFinalizeBlock(txs=[raw], height=1))
+        await self.app.commit()
+        sender = nacl.signing.SigningKey(SEED).verify_key.encode().hex()
+        self.assertIsNone(self.app.nonce_storage.get_nonce(sender))
+        result = response.tx_results[0]
+        self.assertNotEqual(result.code, 0)
+        self.assertIn("nonce", json.loads(result.data)["error"])
+
     async def test_process_proposal_rejects_duplicate_nonce(self):
         tx_one = make_signed_tx_bytes(nonce=0)
         tx_two = make_signed_tx_bytes(nonce=0)
