@@ -47,7 +47,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: xian-technology/xian-py
-          ref: 65f6778279175d733afbb645bed727213db94df7
+          ref: 264f06dc8e923b431a94545af9e2dc6649089552
           path: xian-py
 
       - name: Check out xian-js
@@ -108,13 +108,17 @@ jobs:
           UV_PROJECT_ENVIRONMENT: ${{ runner.temp }}/xian-abci-locked
           XIAN_CONFIGS_DIR: ${{ github.workspace }}/xian-configs
         run: |
-          uv sync --locked --no-editable --group dev
+          # The submission source can change without a package version bump.
+          uv sync --locked --no-editable --group dev --reinstall-package xian-tech-contracting
           uv run --no-sync python - <<'PYTHON'
           from importlib.metadata import entry_points
 
           entry_points(group="console_scripts")["xian-abci"].load()
           PYTHON
-          uv run --no-sync pytest tests/unit/test_admission_parity.py tests/integration/test_crash_replay.py
+          uv run --no-sync pytest \
+            tests/unit/test_current_genesis_fixtures.py \
+            tests/unit/test_admission_parity.py \
+            tests/integration/test_crash_replay.py
 
       - name: Validate repository
         working-directory: xian-abci
