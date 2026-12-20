@@ -46,6 +46,21 @@ adds.
 
 ## Approved changes since the corpora were frozen
 
+The built-in submission contract validates developer reward accounts before
+writing metadata. Three captures with the new source and IR agreed. All
+nine system blocks change only their application roots and the copies in
+serialized responses. Reading the larger submission module adds 7–8 chi
+to typical paid deployments and 15–16 chi to four metered simulations.
+The successful developer change now costs 2,632 chi (previously 2,606).
+The receipt statuses, errors, events, reward recipients and non-balance
+writes are unchanged. Fee and reward amounts and later balances reflect
+the new metering. The VM pricing rules and reward split are unchanged.
+
+The companion block executor scan and log fixtures were captured twice.
+The paid deployment moves from 57,771 to 57,779 chi, with corresponding
+changes in reward amounts, balance reads and pending state. Free metered
+logs add 16 chi. The missing-source simulation now costs 97 chi, up from 82.
+
 The Malachite system corpus uses eligible Ed25519 keys and duplicate votes
 from previously committed heights. Its two deterministic captures agreed.
 All nine blocks retain their previous receipt statuses and validator power

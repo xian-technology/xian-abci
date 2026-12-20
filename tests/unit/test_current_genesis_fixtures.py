@@ -3,16 +3,29 @@
 import json
 from pathlib import Path
 
+from contracting.artifacts import compile_contract_source
+from contracting.local import BUILTIN_SUBMISSION_SOURCE_PATH
 from xian_runtime_types.encoding import convert_dict
 
 from xian.evidence_policy import validate_genesis_evidence_policy
 from xian.execution_policy import validate_genesis_execution_policy
 from xian.state_root import StateRootCache
 
+GENESIS = Path(__file__).resolve().parents[1] / "fixtures/node/config/genesis.json"
+
+
+def test_current_genesis_installs_the_builtin_submission_contract():
+    state = json.loads(GENESIS.read_bytes())["abci_genesis"]["genesis"]
+    entries = {item["key"]: item["value"] for item in state}
+    expected = compile_contract_source(
+        module_name="submission", source=BUILTIN_SUBMISSION_SOURCE_PATH.read_text()
+    )
+    assert entries["submission.__source__"] == expected["source"]
+    assert entries["submission.__xian_ir_v1__"] == expected["vm_ir_json"]
+
 
 def test_current_genesis_fixture_policy_and_canonical_hash():
-    path = Path(__file__).resolve().parents[1] / "fixtures/node/config/genesis.json"
-    genesis = json.loads(path.read_text())
+    genesis = json.loads(GENESIS.read_bytes())
     validate_genesis_execution_policy(genesis)
     validate_genesis_evidence_policy(genesis)
     state = genesis["abci_genesis"]
