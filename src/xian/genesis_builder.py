@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import tempfile
 from copy import deepcopy
@@ -22,7 +23,7 @@ from xian_runtime_types.encoding import decode_wire_numbers, encode, encode_wire
 from xian_runtime_types.time import Datetime
 from xian_vm_core import execute_tx
 
-from xian.account_registry import RegistryPolicy, require_custody, stage_account_genesis
+from xian.account_registry import POLICY_KEY, RegistryPolicy, require_custody, stage_account_genesis
 from xian.config_paths import (
     resolve_contracts_dir as resolve_configs_contracts_dir,
 )
@@ -98,6 +99,14 @@ def resolve_contracts_dir(contracts_dir: Path | None = None) -> Path:
     return resolve_configs_contracts_dir()
 
 
+def _check_bundle_keys(pairs):
+    seen = set()
+    for key, _ in pairs:
+        if key in seen:
+            raise ValueError(f"duplicate contract bundle key {key!r}")
+        seen.add(key)
+
+
 def load_contract_bundle_config(
     network: str,
     *,
@@ -106,7 +115,10 @@ def load_contract_bundle_config(
     resolved_contracts_dir = resolve_contracts_dir(contracts_dir)
     config_path = resolved_contracts_dir / f"contracts_{network}.json"
     with open(config_path, "r", encoding="utf-8") as handle:
-        return loads_wire_json(handle.read())
+        raw = handle.read()
+    # Check keys before the wire decoder collapses repeated custody records.
+    json.loads(raw, object_pairs_hook=_check_bundle_keys)
+    return loads_wire_json(raw)
 
 
 def normalize_genesis_time(value: str | None = None) -> str:
@@ -220,6 +232,23 @@ def _genesis_contract_name(contract: dict[str, Any], substitutions: dict[str, st
     return contract_name
 
 
+def _bundle_accounts(bundle: dict, policy: dict | None, records: dict | None):
+    if "account_registry" not in bundle:
+        return policy, records
+    if policy is not None or records is not None:
+        raise ValueError("cannot override a bundle account_registry")
+    registry = bundle["account_registry"]
+    if (
+        not isinstance(registry, dict)
+        or registry.keys() != {"policy", "records"}
+        or not isinstance(registry["records"], dict)
+    ):
+        raise ValueError("bundle account_registry requires policy and records objects")
+    if RegistryPolicy.parse(registry["policy"]).version != 2:
+        raise ValueError("bundle account_registry requires strict policy v2")
+    return registry["policy"], registry["records"]
+
+
 def deploy_bundle_contracts(
     driver: Driver,
     *,
@@ -231,6 +260,8 @@ def deploy_bundle_contracts(
     matrict_pool_id: str | None = None,
     submission_time: Datetime | None = None,
     fee_policy: dict[str, Any] | None = None,
+    account_policy: dict[str, Any] | None = None,
+    account_records: dict[str, dict] | None = None,
 ) -> None:
     """Stage submission and deploy a network bundle's contracts into ``driver``.
 
@@ -271,6 +302,34 @@ def deploy_bundle_contracts(
         contracts_dir=contracts_dir,
     )
 
+    policy, records = _bundle_accounts(contract_config, account_policy, account_records)
+    _deploy_bundle_sources(
+        driver,
+        contract_config,
+        contracts_dir,
+        founder_private_key,
+        constructor_overrides,
+        submission_time,
+    )
+
+    for entry in genesis_runtime_feature_entries(resolved_runtime_features):
+        driver.set(entry["key"], entry["value"])
+    minimums = ChiMinimums().to_state()
+    TxFeePolicy.from_chain_state(resolved_fee_policy, minimums)
+    driver.set(FEE_POLICY_KEY, resolved_fee_policy)
+    driver.set(CHI_MINIMUMS_KEY, minimums)
+    _require_chi_rate(driver)
+    stage_account_genesis(driver, policy, records)
+
+
+def _deploy_bundle_sources(
+    driver: Driver,
+    contract_config: dict,
+    contracts_dir: Path,
+    founder_private_key: str,
+    constructor_overrides: dict[str, dict[str, Any]] | None,
+    submission_time: Datetime,
+) -> None:
     wallet = Ed25519Account(founder_private_key)
     substitutions = {
         "founder_privkey": founder_private_key,
@@ -307,14 +366,6 @@ def deploy_bundle_contracts(
                 constructor_args=constructor_args,
                 submission_time=submission_time,
             )
-
-    for entry in genesis_runtime_feature_entries(resolved_runtime_features):
-        driver.set(entry["key"], entry["value"])
-    minimums = ChiMinimums().to_state()
-    TxFeePolicy.from_chain_state(resolved_fee_policy, minimums)
-    driver.set(FEE_POLICY_KEY, resolved_fee_policy)
-    driver.set(CHI_MINIMUMS_KEY, minimums)
-    _require_chi_rate(driver)
 
 
 def _require_chi_rate(driver: Driver) -> None:
@@ -431,8 +482,10 @@ def _build_genesis_block(
             matrict_pool_id=matrict_pool_id,
             fee_policy=fee_policy,
             submission_time=submission_time,
+            account_policy=account_policy,
+            account_records=account_records,
         )
-        stage_account_genesis(driver, account_policy, account_records)
+        account_policy = driver.get(POLICY_KEY)
         if account_policy is not None and RegistryPolicy.parse(account_policy).version == 2:
             # This signature is historical export metadata. Strict genesis trust
             # comes from independently authenticated genesis bytes.

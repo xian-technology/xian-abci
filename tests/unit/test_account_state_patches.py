@@ -189,3 +189,98 @@ def test_strict_genesis_rejects_noncanonical_funded_keys(section, address, custo
     state[section].append({"key": "currency.balances:" + address, "value": 1})
     with pytest.raises(ValueError, match="canonical lowercase"):
         validate_account_genesis(state)
+
+
+@pytest.fixture
+def strict_bundle(tmp_path, custody_record):
+    import json
+    import shutil
+
+    from xian_accounts import hybrid
+
+    contracts = tmp_path / "contracts"
+    shutil.copytree(Path(__file__).resolve().parents[3] / "xian-configs" / "contracts", contracts)
+    path = contracts / "contracts_local.json"
+    bundle = json.loads(path.read_text())
+    args = next(c["constructor_args"] for c in bundle["contracts"] if c["name"] == "validators")
+    [operator] = args["genesis_nodes"]
+    public, _ = hybrid.backend().generate_keypair()
+    args["genesis_consensus_keys"] = {operator: public.hex()}
+    bundle["account_registry"] = {
+        "policy": {"version": 2, "transition_chi": 1000},
+        "records": {operator: custody_record},
+    }
+    path.write_text(json.dumps(bundle))
+    return path, bundle
+
+
+def test_bundle_genesis_commits_strict_account_registry(strict_bundle):
+    from xian.genesis_builder import build_bundle_network_genesis
+
+    path, bundle = strict_bundle
+    registry = bundle["account_registry"]
+    [operator] = registry["records"]
+    genesis = build_bundle_network_genesis(
+        network="local",
+        chain_id="strict-fixture",
+        contracts_dir=path.parent,
+        genesis_time="2026-02-01T00:00:00Z",
+    )
+    state = {e["key"]: e["value"] for e in genesis["abci_genesis"]["genesis"]}
+    assert state["_accounts.policy"] == registry["policy"]
+    assert state["_accounts.records:" + operator] == registry["records"][operator]
+    assert genesis["consensus_params"]["validator"]["pub_key_types"] == ["ml_dsa_65"]
+
+
+@pytest.mark.parametrize(
+    ("registry", "error"),
+    [
+        (None, "account_registry"),
+        ({"policy": {}, "records": {}, "unexpected": True}, "account_registry"),
+        (
+            {
+                "policy": {"version": 1, "transition_chi": 1000, "enrollment_open": True},
+                "records": {},
+            },
+            "strict policy v2",
+        ),
+        ({"policy": {}, "records": {}}, "account registry policy"),
+        ({"policy": {"version": 2, "transition_chi": 1000}, "records": []}, "account_registry"),
+        ({"policy": {"version": 2, "transition_chi": 1000}, "records": {}}, "custody"),
+    ],
+)
+def test_bundle_registry_cannot_silently_fall_back_to_legacy(strict_bundle, registry, error):
+    import json
+
+    from xian.genesis_builder import build_genesis_block
+
+    path, bundle = strict_bundle
+    path.write_text(json.dumps(bundle | {"account_registry": registry}))
+    with pytest.raises(ValueError, match=error):
+        build_genesis_block(
+            network="local", contracts_dir=path.parent, founder_private_key="13" * 32
+        )
+
+
+@pytest.mark.parametrize("overrides", [{"account_policy": {}}, {"account_records": {}}])
+def test_bundle_registry_refuses_overrides(strict_bundle, overrides):
+    from xian.genesis_builder import build_genesis_block
+
+    path, bundle = strict_bundle
+    with pytest.raises(ValueError, match="override"):
+        build_genesis_block(
+            network="local",
+            contracts_dir=path.parent,
+            founder_private_key="13" * 32,
+            **overrides,
+        )
+
+
+def test_duplicate_registry_address_cannot_replace_the_approved_keys(strict_bundle):
+    from xian.genesis_builder import load_contract_bundle_config
+
+    path, bundle = strict_bundle
+    [operator] = bundle["account_registry"]["records"]
+    path.write_text(path.read_text().replace('"records": {', f'"records": {{"{operator}": null, '))
+    with pytest.raises(ValueError, match="duplicate"):
+        load_contract_bundle_config(network="local", contracts_dir=path.parent)

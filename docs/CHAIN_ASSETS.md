@@ -18,6 +18,16 @@ Active network assets live in `xian-configs`:
 - Keep genesis resolution and contract loading pointed at canonical paths in
   `xian-configs`.
 
+## Bundled account authority
+
+A contract bundle can commit a top-level `account_registry` with exactly
+`policy` and `records`. Use strict policy version 2 and a map from account
+handles to public hybrid account records. The builder checks duplicate JSON
+keys and refuses registry overrides. The network builder requires ML-DSA-65
+consensus keys and checks custody for funded public keys, validator accounts
+and their reward keys. For operator inputs see
+[the bundle schema](../../xian-configs/contracts/README.md#validator-and-account-keys).
+
 ## Native private XIAN genesis
 
 The native pool is disabled in ordinary local and public templates. To rehearse it on a fresh network, use the `local-matrict` bundle with strict version-two accounts, ML-DSA-65 validators, paid metering, and a unique nonzero 32-byte `matrict_pool_id` in lowercase hex. Set `runtime_features={"matrict":true,"zk":false}` in the public genesis builder inputs. The node verifies the canonical source and executable for both native currency and the pool. The escrow, public note index and spent-serial index must start empty.
