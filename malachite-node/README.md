@@ -257,6 +257,13 @@ authenticates historical validator context and receipts. Validation checks that
 each compact historical evidence record resolves to a retained validator roster
 and verifies the digest and encoding of each roster.
 
+If installation is interrupted, keep both processes stopped and repeat
+`snapshot-restore` with the same archive and trusted checkpoint. The installer
+checks existing files against the verified copies, then publishes the proof,
+chain and finally `data.mdb` using atomic renames that refuse to overwrite
+existing files. Use a filesystem that supports this operation. If an earlier
+restore left a hard-linked `data.mdb`, restore into a fresh replica home.
+
 Nodes keep full history by default. A stopped replica's `prune-history`
 command verifies its published application checkpoint and rooted evidence
 window. It retains historical validator and time metadata for proof

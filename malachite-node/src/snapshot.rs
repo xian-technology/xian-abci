@@ -1,5 +1,6 @@
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::Command;
 
@@ -7,6 +8,8 @@ use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
 use malachitebft_app_channel::app::types::codec::Codec;
 use malachitebft_core_types::CommitCertificate;
+use rustix::fs::{CWD, RenameFlags, renameat_with};
+use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -219,19 +222,7 @@ pub async fn restore(
     let mut file = File::create_new(&proof)?;
     file.write_all(&postcard::to_allocvec(&header)?)?;
     file.sync_all()?;
-    let files = [
-        (stores.application.path().join(LMDB), lmdb.join(LMDB)),
-        (stores.chain.path().join(DB), settings.data_dir.join(DB)),
-        (proof, settings.data_dir.join(RECOVERY_PROOF)),
-    ];
-    // Check both destinations before publishing either. A crash between the two
-    // links can be retried with the same archive, without overwriting local state.
-    for (staged, target) in &files {
-        verify_destination(staged, target)?;
-    }
-    for (staged, target) in &files {
-        install(staged, target)?;
-    }
+    // Persist the directories before any checkpoint file becomes visible.
     for directory in [
         app_home.join("xian"),
         app_home.to_owned(),
@@ -239,6 +230,7 @@ pub async fn restore(
     ] {
         File::open(directory)?.sync_all()?;
     }
+    stores.publish(&settings.data_dir, &lmdb)?;
     Ok(header.report(&genesis, trust.sha256, floor))
 }
 
@@ -292,6 +284,26 @@ impl Staged {
             chain: TempDir::new_in(chain_dir)?,
             application: TempDir::new_in(app_dir)?,
         })
+    }
+
+    fn publish(&self, chain_dir: &Path, lmdb: &Path) -> Result<()> {
+        // Check every destination first. The native application can start
+        // once data.mdb exists, so publish it only after the chain and proof.
+        let files = [
+            (
+                self.chain.path().join(RECOVERY_PROOF),
+                chain_dir.join(RECOVERY_PROOF),
+            ),
+            (self.chain.path().join(DB), chain_dir.join(DB)),
+            (self.application.path().join(LMDB), lmdb.join(LMDB)),
+        ];
+        for (staged, target) in &files {
+            verify_destination(staged, target)?;
+        }
+        for (staged, target) in &files {
+            install(staged, target)?;
+        }
+        Ok(())
     }
 
     async fn verify(&self, genesis: &Genesis, header: &Header, app_bin: &Path) -> Result<u64> {
@@ -527,6 +539,11 @@ fn verify_destination(staged: &Path, target: &Path) -> Result<()> {
         "snapshot target is not a regular file: {}",
         target.display()
     );
+    ensure!(
+        !target.ends_with(LMDB) || metadata.nlink() == 1,
+        "snapshot requires a private LMDB copy: {}",
+        target.display()
+    );
     let fingerprint = |path| -> Result<_> {
         let mut reader = DigestReader {
             inner: File::open(path)?,
@@ -544,11 +561,11 @@ fn verify_destination(staged: &Path, target: &Path) -> Result<()> {
 }
 
 fn install(staged: &Path, target: &Path) -> Result<()> {
-    match fs::hard_link(staged, target) {
+    // Staging is on the destination filesystem. A hard link would leave a
+    // second name for the LMDB if interrupted before staging cleanup.
+    match renameat_with(CWD, staged, CWD, target, RenameFlags::NOREPLACE) {
         Ok(()) => (),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            verify_destination(staged, target)?
-        }
+        Err(Errno::EXIST) => verify_destination(staged, target)?,
         Err(error) => return Err(error.into()),
     }
     File::open(output_directory(target))?.sync_all()?;
@@ -777,13 +794,43 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_publication_keeps_application_unavailable_until_retry() {
+        let root = TempDir::new().unwrap();
+        let dir = root.path();
+        let staged = || {
+            let stores = Staged::new(dir, dir).unwrap();
+            fs::write(stores.application.path().join(LMDB), b"state").unwrap();
+            fs::write(stores.chain.path().join(RECOVERY_PROOF), b"proof").unwrap();
+            stores
+        };
+        let first = staged();
+        // Simulate an I/O failure installing the chain after preflight.
+        assert!(first.publish(dir, dir).is_err());
+        assert!(!dir.join(LMDB).exists());
+        assert_eq!(fs::read(dir.join(RECOVERY_PROOF)).unwrap(), b"proof");
+
+        let retry = staged();
+        fs::write(retry.chain.path().join(DB), b"chain").unwrap();
+        retry.publish(dir, dir).unwrap();
+        assert_eq!(fs::read(dir.join(DB)).unwrap(), b"chain");
+        assert_eq!(fs::read(dir.join(LMDB)).unwrap(), b"state");
+    }
+
+    #[test]
     fn installer_can_resume_without_replacing_existing_data() {
         let root = TempDir::new().unwrap();
         let source = root.path().join("source");
-        let target = root.path().join("target");
+        let target = root.path().join(LMDB);
         fs::write(&source, b"certified state").unwrap();
         install(&source, &target).unwrap();
-        install(&source, &target).unwrap();
+        // A crash leaves the staging directory behind. The native application
+        // must already have a private copy before any cleanup runs.
+        let installed = target.metadata().unwrap();
+        assert_eq!(installed.nlink(), 1);
+        let retry = root.path().join("retry");
+        fs::write(&retry, b"certified state").unwrap();
+        install(&retry, &target).unwrap();
+        assert_eq!(target.metadata().unwrap().ino(), installed.ino());
         let alternate = root.path().join("other-archive");
         fs::write(&alternate, b"other state").unwrap();
         assert!(
@@ -793,5 +840,23 @@ mod tests {
                 .contains("refusing")
         );
         assert_eq!(fs::read(&target).unwrap(), b"certified state");
+    }
+
+    #[test]
+    fn installer_rejects_an_existing_shared_lmdb_even_when_bytes_match() {
+        let root = TempDir::new().unwrap();
+        let dir = root.path();
+        let target = dir.join(LMDB);
+        let stores = Staged::new(dir, dir).unwrap();
+        let retry = stores.application.path().join(LMDB);
+        fs::write(&target, b"certified state").unwrap();
+        fs::hard_link(&target, dir.join("other-copy")).unwrap();
+        fs::write(&retry, b"certified state").unwrap();
+        fs::write(stores.chain.path().join(RECOVERY_PROOF), b"proof").unwrap();
+        fs::write(stores.chain.path().join(DB), b"chain").unwrap();
+        assert!(stores.publish(dir, dir).is_err());
+        assert!(!dir.join(RECOVERY_PROOF).exists());
+        assert!(!dir.join(DB).exists());
+        assert!(install(&retry, &target).is_err());
     }
 }

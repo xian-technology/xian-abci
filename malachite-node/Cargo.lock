@@ -5541,6 +5541,7 @@ dependencies = [
  "prost-types",
  "protoc-bin-vendored",
  "redb",
+ "rustix",
  "serde",
  "serde_bytes",
  "serde_json",
