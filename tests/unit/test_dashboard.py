@@ -21,12 +21,11 @@ from xian.dashboard.app import (
     DashboardConcurrencyLimiter,
     DashboardRateLimiter,
     SubscriptionManager,
-    _allowed_rpc_urls,
     _dashboard_listen_url,
     _decode_block_tx_entry,
     _handle_node_event,
-    _normalize_peer_rpc_url,
     _prune_closed_dashboard_ws_clients,
+    _request_rpc_url,
     _resolved_rpc_url_variants,
     create_app,
     dashboard_security_middleware,
@@ -37,9 +36,11 @@ from xian.dashboard.app import (
     handle_block_results,
     handle_contract,
     handle_index,
+    handle_monitoring,
     handle_recent_events,
     handle_tx,
     handle_validator_dashboard,
+    handle_validators,
     handle_ws,
     normalize_rpc_url,
 )
@@ -365,54 +366,6 @@ class DashboardTests(unittest.TestCase):
                     {"raw": encoded, "tx_hash": hashlib.sha256(raw).hexdigest().upper()},
                 )
 
-    def test_normalize_peer_rpc_url_uses_remote_ip_for_wildcard_host(
-        self,
-    ) -> None:
-        peer = {
-            "remote_ip": "10.0.0.25",
-            "node_info": {
-                "other": {
-                    "rpc_address": "tcp://0.0.0.0:26657",
-                }
-            },
-        }
-
-        self.assertEqual(
-            _normalize_peer_rpc_url(peer),
-            "http://10.0.0.25:26657",
-        )
-
-    def test_normalize_peer_rpc_url_brackets_ipv6_remote_ip(self) -> None:
-        peer = {
-            "remote_ip": "2001:db8::25",
-            "node_info": {
-                "other": {
-                    "rpc_address": "tcp://[::]:26657",
-                }
-            },
-        }
-
-        self.assertEqual(
-            _normalize_peer_rpc_url(peer),
-            "http://[2001:db8::25]:26657",
-        )
-
-    def test_normalize_peer_rpc_url_accepts_unbracketed_ipv6_rpc_address(
-        self,
-    ) -> None:
-        peer = {
-            "node_info": {
-                "other": {
-                    "rpc_address": "tcp://::1:26657",
-                }
-            },
-        }
-
-        self.assertEqual(
-            _normalize_peer_rpc_url(peer),
-            "http://[::1]:26657",
-        )
-
     def test_resolved_rpc_url_variants_include_dns_aliases(self) -> None:
         with patch(
             "xian.dashboard.app.socket.getaddrinfo",
@@ -433,34 +386,6 @@ class DashboardTests(unittest.TestCase):
 
     def test_dashboard_listen_url_brackets_ipv6_hosts(self) -> None:
         self.assertEqual(_dashboard_listen_url("::", 8080), "http://[::]:8080")
-
-    def test_allowed_rpc_urls_include_default_dns_aliases(self) -> None:
-        async def run_test() -> None:
-            async def fake_raw_rpc(_session, _rpc_url, path, params=None):
-                del params
-                if path == "status":
-                    return {"node_info": {"moniker": "node-0"}}
-                if path == "net_info":
-                    return {"peers": []}
-                raise AssertionError(f"unexpected path: {path}")
-
-            with (
-                patch("xian.dashboard.app._raw_rpc", side_effect=fake_raw_rpc),
-                patch(
-                    "xian.dashboard.app.socket.getaddrinfo",
-                    return_value=[(0, 0, 0, "", ("172.20.0.7", 26657))],
-                ),
-            ):
-                allowed = await _allowed_rpc_urls(
-                    object(),
-                    "http://node-0:26657",
-                )
-
-            self.assertIn("http://172.20.0.7:26657", allowed)
-
-        import asyncio
-
-        asyncio.run(run_test())
 
     def test_cli_main_runs_dashboard_app(self) -> None:
         with (
@@ -522,6 +447,116 @@ class DashboardTests(unittest.TestCase):
 
 
 class DashboardRouteTests(unittest.IsolatedAsyncioTestCase):
+    def node_request(self):
+        return SimpleNamespace(query={}, app={"session": object(), "rpc_url": "http://node:26657"})
+
+    async def test_consensus_proxies_native_readiness(self):
+        app = create_app("http://node:26657")
+        app.on_startup.clear()
+        app.on_cleanup.clear()
+        app["session"] = object()
+        async with TestClient(TestServer(app)) as client:
+            with patch("xian.dashboard.app._raw_rpc", return_value={"height": "21"}) as rpc:
+                response = await client.get("/api/consensus")
+                self.assertEqual(await response.json(), {"height": "21"})
+                rpc.assert_awaited_once_with(app["session"], app["rpc_url"], "ready", None)
+
+    async def test_full_validator_set_uses_one_height(self):
+        validators = [{"address": str(i), "voting_power": "2"} for i in range(256)]
+
+        async def page(_session, _rpc, path, params):
+            self.assertEqual(path, "validators")
+            number = params.get("page", 1)
+            self.assertEqual(params.get("height"), None if number == 1 else "81")
+            size = params["per_page"]
+            items = validators[(number - 1) * size : number * size]
+            return {
+                "validators": items,
+                "block_height": "81",
+                "total": "256",
+                "count": str(len(items)),
+            }
+
+        with patch("xian.dashboard.app._raw_rpc", side_effect=page):
+            result = json.loads((await handle_validators(self.node_request())).text)
+        self.assertEqual(
+            result, {"validators": validators, "block_height": "81", "total": "256", "count": "256"}
+        )
+
+    async def test_incomplete_validator_sets_are_unavailable(self):
+        first = {"validators": [{}] * 100, "total": "101", "block_height": "9"}
+        for last in [
+            {"error": "pruned"},
+            {**first, "validators": []},
+            {**first, "validators": [{}], "block_height": "10"},
+            {**first, "validators": [{}], "total": "102"},
+        ]:
+            with (
+                self.subTest(last=last),
+                patch("xian.dashboard.app._raw_rpc", side_effect=[first, last]),
+            ):
+                response = await handle_validators(self.node_request())
+                self.assertIn("error", json.loads(response.text))
+
+    async def test_monitoring_uses_totals_and_distinguishes_indexer_failure(self):
+        bds_log = "Unknown query path: bds_status"
+
+        async def rpc(_session, _rpc, path, params=None):
+            if path == "num_unconfirmed_txs":
+                return {"total": "45", "total_bytes": "7400"}
+            if params["path"] == '"/bds_status"':
+                return {"response": {"code": 1, "log": bds_log}}
+            return {"response": {"code": 1, "log": "unavailable"}}
+
+        with patch("xian.dashboard.app._raw_rpc", side_effect=rpc):
+            result = json.loads((await handle_monitoring(self.node_request())).text)
+            self.assertEqual(result["unconfirmed_txs"], {"total": "45", "total_bytes": "7400"})
+            self.assertEqual(result["bds"], {"enabled": False})
+            self.assertEqual(result["perf"]["enabled"], False)
+            self.assertIn("error", result["perf"])
+            bds_log = "timeout"
+            result = json.loads((await handle_monitoring(self.node_request())).text)
+            self.assertIn("error", result["bds"])
+
+    async def test_monitoring_preserves_independent_telemetry(self):
+        for perf in ({"enabled": False}, {"enabled": True, "recent_blocks": []}, None):
+            with (
+                patch("xian.dashboard.app._abci_query", side_effect=[perf, {"height_lag": 5}]),
+                patch("xian.dashboard.app._raw_rpc", side_effect=TimeoutError("timeout")),
+            ):
+                result = json.loads((await handle_monitoring(self.node_request())).text)
+            self.assertEqual(result["bds"], {"enabled": True, "status": {"height_lag": 5}})
+            self.assertEqual(result["unconfirmed_txs"], {"error": "timeout"})
+            if perf is None:
+                self.assertIn("error", result["perf"])
+            else:
+                self.assertEqual(result["perf"], {"enabled": perf["enabled"], "snapshot": perf})
+
+    async def test_validator_count_bounds(self):
+        for total in (0, 1, 100, 257):
+            with patch(
+                "xian.dashboard.app._raw_rpc",
+                return_value={"block_height": "9", "validators": [{}] * total, "total": str(total)},
+            ) as rpc:
+                response = await handle_validators(self.node_request())
+                self.assertEqual(response.status, 200 if total in (1, 100) else 502)
+                rpc.assert_awaited_once()
+
+    async def test_replica_can_load_policy_without_a_validator(self):
+        for info in (None, {"address": "A"}, {"pub_key": {}}, {"pub_key": {"value": "!"}}):
+            with (
+                patch("xian.dashboard.app._raw_rpc", return_value={"validator_info": info}),
+                patch(
+                    "xian.dashboard.app._abci_query",
+                    side_effect=[{"max_validators": 7}, [], [], {"items": [], "next_cursor": None}],
+                ),
+            ):
+                response = await handle_validator_dashboard(self.node_request())
+            payload = json.loads(response.text)
+            self.assertEqual(response.status, 200, payload)
+            self.assertIsNone(payload["local_account"])
+            self.assertEqual(payload["policy"]["max_validators"], 7)
+
     async def test_abci_query_preserves_typed_strings_and_handles_missing_values(self) -> None:
         request = SimpleNamespace(
             app={"session": object()}, match_info={"path": "get/con_settings.value"}
@@ -544,12 +579,17 @@ class DashboardRouteTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.status, 200)
                 self.assertEqual(json.loads(response.text)["response"]["value"], expected)
 
-    async def test_native_peers_do_not_imply_localnet_rpc_ports(self) -> None:
-        net_info = {"peers": [{"node_info": {"moniker": "node-1"}}]}
-        with patch("xian.dashboard.app._raw_rpc", return_value=net_info):
-            allowed = await _allowed_rpc_urls(object(), "http://127.0.0.1:37000")
-
-        self.assertEqual(allowed, {"http://127.0.0.1:37000"})
+    async def test_only_configured_rpc_and_its_dns_aliases_are_allowed(self):
+        request = self.node_request()
+        request.query["rpc"] = "http://172.20.0.7:26657"
+        with patch(
+            "xian.dashboard.app.socket.getaddrinfo",
+            return_value=[(0, 0, 0, "", ("172.20.0.7", 26657))],
+        ):
+            self.assertEqual(await _request_rpc_url(request), request.query["rpc"])
+            request.query["rpc"] = "http://peer:26657"
+            with self.assertRaises(web.HTTPBadRequest):
+                await _request_rpc_url(request)
 
     async def test_block_results_offer_a_hex_execution_root(self) -> None:
         request = SimpleNamespace(app={"session": object()}, match_info={"height": "12"})

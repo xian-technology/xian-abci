@@ -335,8 +335,10 @@ def _decode_abci_value(b64: str, *, info: str | None = None) -> str | dict | lis
 
 
 async def _local_validator_member(status, session, rpc) -> str | None:
-    info = status.get("validator_info", {}) if isinstance(status, dict) else {}
-    key = info.get("pub_key", {})
+    info = status.get("validator_info")
+    if not info:
+        return None
+    key = info.get("pub_key")
     if not isinstance(key, dict) or not key.get("value"):
         return None
     try:
@@ -350,35 +352,6 @@ async def _local_validator_member(status, session, rpc) -> str | None:
     if suite is ValidatorSuite.ED25519:
         return raw.hex()
     return await _abci_query(session, rpc, f"get/{ADDRESS_PREFIX}{consensus_address(raw).hex()}")
-
-
-def _normalize_peer_rpc_url(peer: dict) -> str | None:
-    node_info = peer.get("node_info", {}) if isinstance(peer, dict) else {}
-    other = node_info.get("other", {}) if isinstance(node_info, dict) else {}
-    rpc_address = other.get("rpc_address")
-    if not isinstance(rpc_address, str) or not rpc_address.strip():
-        return None
-
-    normalized = normalize_rpc_url(rpc_address)
-    parsed = urlsplit(normalized)
-    host = parsed.hostname or ""
-    if host in {"0.0.0.0", "::", "127.0.0.1", "localhost"}:
-        remote_ip = peer.get("remote_ip")
-        if isinstance(remote_ip, str) and remote_ip.strip():
-            host = remote_ip.strip()
-
-    if not host:
-        return None
-
-    port = parsed.port
-    if port is None:
-        return None
-
-    return urlunsplit((parsed.scheme or "http", format_url_netloc(host, port), "", "", ""))
-
-
-def _netloc_for_host_port(host: str, port: int) -> str:
-    return format_url_netloc(host, port)
 
 
 def _resolved_rpc_url_variants(rpc_url: str) -> set[str]:
@@ -406,7 +379,7 @@ def _resolved_rpc_url_variants(rpc_url: str) -> set[str]:
             urlunsplit(
                 (
                     scheme,
-                    _netloc_for_host_port(resolved_host, port),
+                    format_url_netloc(resolved_host, port),
                     "",
                     "",
                     "",
@@ -414,24 +387,6 @@ def _resolved_rpc_url_variants(rpc_url: str) -> set[str]:
             )
         )
     return variants
-
-
-async def _allowed_rpc_urls(
-    session: aiohttp.ClientSession,
-    rpc_url: str,
-) -> set[str]:
-    allowed = {rpc_url}
-    allowed.update(_resolved_rpc_url_variants(rpc_url))
-    try:
-        net_info = await _raw_rpc(session, rpc_url, "net_info")
-    except Exception:
-        return allowed
-
-    for peer in net_info.get("peers", []) or []:
-        peer_rpc_url = _normalize_peer_rpc_url(peer)
-        if peer_rpc_url:
-            allowed.add(peer_rpc_url)
-    return allowed
 
 
 async def _request_rpc_url(request: web.Request) -> str:
@@ -444,7 +399,7 @@ async def _request_rpc_url(request: web.Request) -> str:
     if normalized_requested_rpc_url == default_rpc_url:
         return default_rpc_url
 
-    allowed_rpc_urls = await _allowed_rpc_urls(request.app["session"], default_rpc_url)
+    allowed_rpc_urls = await asyncio.to_thread(_resolved_rpc_url_variants, default_rpc_url)
     if normalized_requested_rpc_url not in allowed_rpc_urls:
         raise web.HTTPBadRequest(text=f"Unsupported rpc target: {normalized_requested_rpc_url}")
 
@@ -1190,32 +1145,51 @@ async def handle_favicon(request: web.Request) -> web.Response:
     )
 
 
-async def handle_status(request: web.Request) -> web.Response:
-    return await _proxy(
-        request.app["session"],
-        await _request_rpc_url(request),
-        "status",
-    )
+def _rpc_handler(method: str):
+    async def handler(request: web.Request) -> web.Response:
+        return await _proxy(request.app["session"], await _request_rpc_url(request), method)
+
+    return handler
 
 
 async def handle_config(request: web.Request) -> web.Response:
     return web.json_response({"default_rpc_url": request.app["rpc_url"]})
 
 
-async def handle_net_info(request: web.Request) -> web.Response:
-    return await _proxy(
-        request.app["session"],
-        await _request_rpc_url(request),
-        "net_info",
-    )
+# Native RPC caps pages at 100 and the chain caps the committee at 256.
+_VALIDATOR_PAGE_SIZE = 100
+_MAX_VALIDATORS = 256
+
+
+async def _validator_set(session, rpc):
+    params = {"per_page": _VALIDATOR_PAGE_SIZE}
+    first = await _raw_rpc(session, rpc, "validators", params)
+    total = int(first["total"])
+    if not 1 <= total <= _MAX_VALIDATORS:
+        raise ValueError("Invalid validator count")
+    validators = list(first["validators"])
+    # The unqualified request targets the next height, which can move between pages.
+    for offset in range(_VALIDATOR_PAGE_SIZE, total, _VALIDATOR_PAGE_SIZE):
+        page = await _raw_rpc(
+            session,
+            rpc,
+            "validators",
+            {**params, "height": first["block_height"], "page": offset // _VALIDATOR_PAGE_SIZE + 1},
+        )
+        if page["block_height"] != first["block_height"] or page["total"] != first["total"]:
+            raise ValueError("Validator set changed during pagination")
+        validators.extend(page["validators"])
+    if len(validators) != total:
+        raise ValueError("Incomplete validator set")
+    return {**first, "validators": validators, "count": str(total)}
 
 
 async def handle_validators(request: web.Request) -> web.Response:
-    return await _proxy(
-        request.app["session"],
-        await _request_rpc_url(request),
-        "validators",
-    )
+    rpc = await _request_rpc_url(request)
+    try:
+        return web.json_response(await _validator_set(request.app["session"], rpc))
+    except (aiohttp.ClientError, TimeoutError, KeyError, TypeError, ValueError):
+        return web.json_response({"error": "Validator set unavailable"}, status=502)
 
 
 async def handle_validator_dashboard(request: web.Request) -> web.Response:
@@ -1294,14 +1268,6 @@ async def handle_validator_dashboard(request: web.Request) -> web.Response:
         )
     except Exception as exc:
         return web.json_response({"error": str(exc)}, status=500)
-
-
-async def handle_consensus(request: web.Request) -> web.Response:
-    return await _proxy(
-        request.app["session"],
-        await _request_rpc_url(request),
-        "consensus_state",
-    )
 
 
 async def handle_blockchain(request: web.Request) -> web.Response:
@@ -1425,16 +1391,6 @@ async def handle_tx(request: web.Request) -> web.Response:
         )
     except Exception as exc:
         return web.json_response({"error": str(exc)}, status=500)
-
-
-async def handle_unconfirmed(
-    request: web.Request,
-) -> web.Response:
-    return await _proxy(
-        request.app["session"],
-        await _request_rpc_url(request),
-        "unconfirmed_txs",
-    )
 
 
 async def handle_contract(request: web.Request) -> web.Response:
@@ -1663,50 +1619,26 @@ async def handle_monitoring(request: web.Request) -> web.Response:
     session = request.app["session"]
     rpc = await _request_rpc_url(request)
 
-    async def fetch_decoded_query(path: str) -> dict:
-        result = await _raw_rpc(
-            session,
-            rpc,
-            "abci_query",
-            {"path": f'"/{path}"'},
-        )
-        response = result.get("response", {})
-        decoded = None
-        if response.get("value"):
-            decoded = _decode_abci_value(response["value"])
-        return {"code": response.get("code"), "value": decoded}
-
-    async def fetch_perf() -> dict:
+    async def telemetry(path: str, field: str) -> dict:
         try:
-            perf_query = await fetch_decoded_query("perf_status")
-            if perf_query["code"] != 0 or perf_query["value"] is None:
-                return {"enabled": False}
-            snapshot = perf_query["value"]
-            return {
-                "enabled": bool(snapshot.get("enabled", False)),
-                "snapshot": snapshot,
-            }
+            snapshot = await _abci_query(session, rpc, path)
+            if not isinstance(snapshot, dict):
+                raise ValueError("Missing telemetry")
+            return {"enabled": snapshot.get("enabled", True), field: snapshot}
         except Exception as exc:
-            return {"enabled": False, "error": str(exc)}
-
-    async def fetch_bds() -> dict:
-        try:
-            bds_query = await fetch_decoded_query("bds_status")
-            if bds_query["code"] != 0 or not isinstance(bds_query["value"], dict):
+            if path == "bds_status" and str(exc) == "Unknown query path: bds_status":
                 return {"enabled": False}
-            return {"enabled": True, "status": bds_query["value"]}
-        except Exception:
-            return {"enabled": False}
+            return {"enabled": False, "error": str(exc)}
 
     async def fetch_unconfirmed() -> dict:
         try:
-            return await _raw_rpc(session, rpc, "unconfirmed_txs")
+            return await _raw_rpc(session, rpc, "num_unconfirmed_txs")
         except Exception as exc:
             return {"error": str(exc)}
 
     perf, bds, unconfirmed = await asyncio.gather(
-        fetch_perf(),
-        fetch_bds(),
+        telemetry("perf_status", "snapshot"),
+        telemetry("bds_status", "status"),
         fetch_unconfirmed(),
     )
     return web.json_response(
@@ -1805,16 +1737,16 @@ def create_app(
     app.router.add_get("/explorer/{_path:.+}", handle_index)
     app.router.add_get("/ws", handle_ws)
     app.router.add_get("/api/config", handle_config)
-    app.router.add_get("/api/status", handle_status)
-    app.router.add_get("/api/net_info", handle_net_info)
+    app.router.add_get("/api/status", _rpc_handler("status"))
+    app.router.add_get("/api/net_info", _rpc_handler("net_info"))
     app.router.add_get("/api/validators", handle_validators)
     app.router.add_get("/api/validator_dashboard", handle_validator_dashboard)
-    app.router.add_get("/api/consensus", handle_consensus)
+    app.router.add_get("/api/consensus", _rpc_handler("ready"))
     app.router.add_get("/api/blockchain", handle_blockchain)
     app.router.add_get("/api/block/{height}", handle_block)
     app.router.add_get("/api/block_results/{height}", handle_block_results)
     app.router.add_get("/api/tx/{hash}", handle_tx)
-    app.router.add_get("/api/unconfirmed_txs", handle_unconfirmed)
+    app.router.add_get("/api/unconfirmed_txs", _rpc_handler("unconfirmed_txs"))
     app.router.add_get("/api/monitoring", handle_monitoring)
     app.router.add_get("/api/contract/{name}", handle_contract)
     app.router.add_get("/api/address/{address}", handle_address)
