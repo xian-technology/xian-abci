@@ -1,15 +1,14 @@
 from collections import Counter
 
+import xian_vm_core
 from loguru import logger
 
 from abci.malachite.v1.types_pb2 import ResponsePrepareProposal
-from xian.account_registry import COMPACT_PREFIX, registry_for_app
+from xian.account_registry import COMPACT_PREFIX
 from xian.app_logging import build_log_fields
 from xian.exceptions import TransactionException
+from xian.methods.batch_admission import BatchAdmission
 from xian.nonce import validate_nonce
-from xian.utils.tx import (
-    decode_and_validate_transaction_static_bytes,
-)
 
 
 class _ProposalOrder:
@@ -37,10 +36,9 @@ class _ProposalOrder:
             self._spends.clear()
             self._sender = None
 
-    def include(self, tx, raw):
+    def include(self, tx, raw, compact):
         sender = tx["payload"]["sender"]
         nonce = tx["payload"]["nonce"]
-        compact = raw.startswith(COMPACT_PREFIX)
         if not compact or sender != self._sender:
             self.flush()
         if sender not in self._latest:
@@ -66,77 +64,56 @@ class _ProposalOrder:
         self._spends[nonce] = raw
 
 
-def _admit(
-    self,
-    raw_tx: bytes,
-    block_chi_supplied: int,
-    chi_remaining: int | None,
-    order,
-    account_registry,
-) -> tuple[str, int]:
-    """Classify one mempool transaction for this proposal: ``included`` or a skip reason.
-
-    Skipped transactions cost no log record each: under load the mempool holds
-    many blocks' worth of transactions, and a record per skip made proposal
-    preparation outlast the propose timeout.
-    """
+def _admit(batch, order, raw, chi_left, compact_prefix):
     try:
-        tx = decode_and_validate_transaction_static_bytes(
-            raw_tx,
-            chain_id=self.chain_id,
-            max_raw_tx_bytes=self.max_tx_bytes,
-            admission_cache=self.transaction_admission_cache,
-            account_registry=account_registry,
-            proposal_chi_remaining=chi_remaining,
-        )
-        if tx is not None:
-            self.tx_fee_policy.validate_tx(tx, wire_bytes=len(raw_tx))
+        tx = batch.decode(raw, chi_left)
+        if tx is None:
+            return "skipped_over_block_chi", 0
+        cost = batch.cost(tx, len(raw))
     except Exception:
-        return "skipped_invalid", block_chi_supplied
-    if tx is None:
-        return "skipped_over_block_chi", block_chi_supplied
-    next_block_chi_supplied = block_chi_supplied + self.tx_fee_policy.tx_chi_supplied(tx)
-    if not self.tx_fee_policy.fits_block(next_block_chi_supplied):
-        # Keep looking for a smaller transaction, as for the byte budget.
-        return "skipped_over_block_chi", block_chi_supplied
+        return "skipped_invalid", 0
+    if chi_left is not None and cost > chi_left:
+        return "skipped_over_block_chi", 0
     try:
-        order.include(tx, raw_tx)
+        order.include(tx, raw, raw.startswith(compact_prefix))
     except TransactionException:
-        return "skipped_nonce", block_chi_supplied
-    account_registry.accept(tx)
-    return "included_txs", next_block_chi_supplied
+        return "skipped_nonce", 0
+    batch.accept(tx)
+    return "included_txs", cost
+
+
+def _select_python(raws, batch, byte_limit, compact_prefix):
+    """Compatibility path for VM builds before native proposal selection."""
+    order = _ProposalOrder(batch.get_nonce)
+    counts = Counter()
+    chi_left = batch.chi_limit
+    bytes_left = byte_limit
+    for raw in raws:
+        if bytes_left == 0 or chi_left == 0:
+            break
+        if len(raw) > bytes_left:
+            counts["skipped_over_block_bytes"] += 1
+            continue
+        outcome, cost = _admit(batch, order, raw, chi_left, compact_prefix)
+        counts[outcome] += 1
+        if outcome == "included_txs":
+            bytes_left -= len(raw)
+            if chi_left is not None:
+                chi_left -= cost
+    order.flush()
+    return order.txs, counts
+
+
+select_proposal = getattr(xian_vm_core, "select_proposal", _select_python)
 
 
 async def prepare_proposal(self, req) -> ResponsePrepareProposal:
-    account_registry = registry_for_app(self)
-    order = _ProposalOrder(self.nonce_storage.get_nonce)
-    counts = Counter()
-    block_chi_supplied = 0
-    block_tx_bytes = 0
-    chi_limit = self.tx_fee_policy.max_block_chi if self.tx_fee_policy.meter_execution else None
-
-    for raw_tx in req.txs:
-        # A valid wire transaction takes bytes and, on metered chains, positive chi.
-        if block_tx_bytes == req.max_tx_bytes or block_chi_supplied == chi_limit:
-            break
-        next_block_tx_bytes = block_tx_bytes + len(raw_tx)
-        if next_block_tx_bytes > req.max_tx_bytes:
-            # Keep looking for a smaller transaction without advancing nonce
-            # or chi accounting for a transaction that cannot be included.
-            counts["skipped_over_block_bytes"] += 1
-            continue
-        chi_remaining = None if chi_limit is None else chi_limit - block_chi_supplied
-        outcome, block_chi_supplied = _admit(
-            self, raw_tx, block_chi_supplied, chi_remaining, order, account_registry
-        )
-        counts[outcome] += 1
-        if outcome == "included_txs":
-            block_tx_bytes = next_block_tx_bytes
-
-    order.flush()
-    txs = order.txs
+    txs, counts = select_proposal(
+        req.txs, BatchAdmission(self, preparing=True), req.max_tx_bytes, COMPACT_PREFIX
+    )
+    # Report once per block. Logging each rejection can exceed the proposal timeout.
     if len(txs) != len(req.txs):
-        counts["skipped_at_capacity"] = len(req.txs) - counts.total()
+        counts["skipped_at_capacity"] = len(req.txs) - sum(counts.values())
         logger.bind(
             **build_log_fields(
                 stage="prepare_proposal",

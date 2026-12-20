@@ -23,7 +23,7 @@ from abci.malachite.v1.types_pb2 import (
     ResponseProcessProposal,
 )
 from xian.fee_policy import DEFAULT_MAX_BLOCK_CHI, DEFAULT_MAX_TX_CHI, TxFeePolicy
-from xian.methods import prepare_proposal
+from xian.methods import batch_admission
 from xian.perf import PerfTracker
 from xian.utils import tx as tx_utils
 from xian.utils.encoding import encode_transaction_bytes
@@ -188,8 +188,9 @@ class TestProposalValidation(unittest.IsolatedAsyncioTestCase):
                 counts["skipped_nonce"],
                 counts["skipped_invalid"],
                 counts["skipped_over_block_bytes"],
+                counts["skipped_at_capacity"],
             ),
-            (1, 1, 1, 1, 1),
+            (1, 1, 1, 1, 1, 0),
         )
 
     async def test_prepare_proposal_does_not_admit_candidates_after_exact_chi_fill(self):
@@ -205,12 +206,16 @@ class TestProposalValidation(unittest.IsolatedAsyncioTestCase):
             txs=[first, too_expensive, fits, tail, b"invalid"],
             max_tx_bytes=1_000_000,
         )
-        with patch.object(prepare_proposal, "_admit", wraps=prepare_proposal._admit) as admit:
+        with patch.object(
+            batch_admission,
+            "decode_and_validate_transaction_static_bytes",
+            wraps=batch_admission.decode_and_validate_transaction_static_bytes,
+        ) as admit:
             response = await self.app.prepare_proposal(request)
 
         self.assertEqual(list(response.txs), [first, fits])
         self.assertEqual(
-            [call.args[1] for call in admit.call_args_list], [first, too_expensive, fits]
+            [call.args[0] for call in admit.call_args_list], [first, too_expensive, fits]
         )
 
     async def test_prepare_proposal_does_not_admit_candidates_after_exact_byte_fill(self):
@@ -219,11 +224,15 @@ class TestProposalValidation(unittest.IsolatedAsyncioTestCase):
             txs=[first, b""],
             max_tx_bytes=len(first),
         )
-        with patch.object(prepare_proposal, "_admit", wraps=prepare_proposal._admit) as admit:
+        with patch.object(
+            batch_admission,
+            "decode_and_validate_transaction_static_bytes",
+            wraps=batch_admission.decode_and_validate_transaction_static_bytes,
+        ) as admit:
             response = await self.app.prepare_proposal(request)
 
         self.assertEqual(list(response.txs), [first])
-        self.assertEqual([call.args[1] for call in admit.call_args_list], [first])
+        self.assertEqual([call.args[0] for call in admit.call_args_list], [first])
 
     async def test_prepare_proposal_budget_filter_matches_original_order(self):
         if tx_utils._decode_transaction_for_proposal is None:
@@ -497,14 +506,11 @@ class TestProposalValidation(unittest.IsolatedAsyncioTestCase):
             }
         )
 
-        with (
-            patch.object(
-                self.app.tx_processor,
-                "process_block",
-                side_effect=lambda txs, _raw, **_kw: [ok_result for _ in txs],
-            ) as process_block,
-            patch.object(self.app.nonce_storage, "set_nonce_by_tx"),
-        ):
+        with patch.object(
+            self.app.tx_processor,
+            "process_block",
+            side_effect=lambda txs, _raw, **_kw: [ok_result for _ in txs],
+        ) as process_block:
             finalized = await self.app._finalize_block(RequestFinalizeBlock(txs=txs))
 
         process_block.assert_called_once()
@@ -562,14 +568,11 @@ class TestProposalValidation(unittest.IsolatedAsyncioTestCase):
                 "result": "ok",
             }
         )
-        with (
-            patch.object(
-                self.app.tx_processor,
-                "process_block",
-                side_effect=lambda txs, _raw, **_kw: [ok_result for _ in txs],
-            ) as process_block,
-            patch.object(self.app.nonce_storage, "set_nonce_by_tx") as set_nonce,
-        ):
+        with patch.object(
+            self.app.tx_processor,
+            "process_block",
+            side_effect=lambda txs, _raw, **_kw: [ok_result for _ in txs],
+        ) as process_block:
             response = await self.app._finalize_block(RequestFinalizeBlock(txs=[tx_one, tx_two]))
 
         self.assertEqual(len(response.tx_results), 2)
@@ -580,7 +583,10 @@ class TestProposalValidation(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Must be greater than 0, got 0", error_payload["error"])
         process_block.assert_called_once()
         self.assertEqual(len(process_block.call_args.args[0]), 1)
-        set_nonce.assert_called_once()
+        sender = nacl.signing.SigningKey(SEED).verify_key.encode().hex()
+        self.assertIsNone(self.app.nonce_storage.get_nonce(sender))
+        await self.app.commit()
+        self.assertEqual(self.app.nonce_storage.get_nonce(sender), 0)
 
     async def test_fee_covered_transfer_can_fail_in_execution_without_spending(self):
         driver = self.app.client.raw_driver
@@ -708,7 +714,7 @@ class TestProposalValidation(unittest.IsolatedAsyncioTestCase):
         with patch.object(self.app.tx_processor, "process_block", side_effect=OSError("disk")):
             with self.assertRaises(OSError):
                 await self.app._finalize_block(RequestFinalizeBlock(txs=[tx], height=1))
-        self.assertIsNone(self.app._pending_commit_driver_state)
+        self.assertFalse(self.app._block_session.has_pending)
         self.assertFalse(self.app._state_transition_lock.locked())
 
     async def _fund_deployment_signer(self):
@@ -836,6 +842,10 @@ class TestProposalValidation(unittest.IsolatedAsyncioTestCase):
         tx = make_signed_tx_bytes(nonce=0, contract="con_missing", function="any")
         self.app.max_tx_bytes = len(tx) - 1
 
+        prepared = await self.app.prepare_proposal(
+            RequestPrepareProposal(txs=[tx], max_tx_bytes=len(tx))
+        )
+        self.assertEqual(list(prepared.txs), [])
         process_response = await self.app._process_proposal(RequestProcessProposal(txs=[tx]))
         self.assertEqual(
             process_response.status,
