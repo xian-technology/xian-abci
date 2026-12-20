@@ -66,7 +66,6 @@ class BdsConfig:
     # exhausted pool fails fast instead of hanging the ABCI app.
     acquire_timeout_ms: int = 10_000
     application_name: str = "xian-bds"
-    queue_max_size: int = 128
     catchup_enabled: bool = True
     catchup_poll_seconds: float = 1.0
     rpc_url: str | None = None
@@ -97,7 +96,8 @@ class BdsConfig:
         settings = runtime.get("bds", {})
         if not isinstance(settings, Mapping):
             settings = {}
-        unknown = sorted(set(settings) - {field.name for field in fields(cls)})
+        # Existing node configs may still specify the retired in-memory queue size.
+        unknown = sorted(set(settings) - {field.name for field in fields(cls)} - {"queue_max_size"})
         if unknown:
             raise ValueError(f"unknown bds key(s): {', '.join(unknown)}")
         dsn = _optional_str(settings.get("dsn"))
@@ -130,9 +130,6 @@ class BdsConfig:
                 _first_non_empty(
                     settings.get("application_name"), default=defaults.application_name
                 )
-            ),
-            queue_max_size=_coerce_int(
-                settings.get("queue_max_size"), default=defaults.queue_max_size
             ),
             catchup_enabled=str(catchup_enabled).lower() not in {"0", "false", "no", "off"},
             catchup_poll_seconds=_coerce_float(

@@ -110,6 +110,7 @@ class BdsMetricsCollectorTests(unittest.TestCase):
             last_bds_status={
                 "worker_running": True,
                 "catchup_running": True,
+                "index_ready": True,
                 "queue_depth": 4,
                 "queue_capacity": 16,
                 "queue_utilization": 0.25,
@@ -178,7 +179,15 @@ class BdsMetricsCollectorTests(unittest.TestCase):
         self.assertEqual(bds_metrics["catching_up"], 1.0)
         self.assertEqual(bds_metrics["db_ok"], 1.0)
         self.assertEqual(bds_metrics["alert_count"], 1.0)
-        self.assertEqual(bds_metrics["last_enqueue_error_present"], 1.0)
+        self.assertEqual(bds_metrics["index_ready"], 1.0)
+        self.assertTrue(
+            {
+                "queue_depth",
+                "queue_capacity",
+                "queue_utilization",
+                "last_enqueue_error_present",
+            }.isdisjoint(bds_metrics)
+        )
         self.assertEqual(bds_metrics["pool_size"], 8.0)
         self.assertEqual(bds_metrics["pool_idle"], 3.0)
         self.assertEqual(bds_metrics["pool_in_use"], 5.0)

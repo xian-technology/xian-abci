@@ -255,9 +255,7 @@ class XianMetricsCollector:
             for field, value in (
                 ("catchup_running", bds_status.get("catchup_running")),
                 ("worker_running", bds_status.get("worker_running")),
-                ("queue_depth", bds_status.get("queue_depth")),
-                ("queue_capacity", bds_status.get("queue_capacity")),
-                ("queue_utilization", bds_status.get("queue_utilization")),
+                ("index_ready", bds_status.get("index_ready")),
                 ("spool_pending_count", bds_status.get("spool_pending_count")),
                 ("spool_total_bytes", bds_status.get("spool_total_bytes")),
                 (
@@ -287,10 +285,6 @@ class XianMetricsCollector:
                 ("catching_up", bds_status.get("catching_up")),
                 ("db_ok", bds_status.get("db_status") == "ok"),
                 ("alert_count", len(bds_status.get("alerts", []))),
-                (
-                    "last_enqueue_error_present",
-                    bds_status.get("last_enqueue_error") is not None,
-                ),
                 ("indexed_block_count", indexed.get("indexed_block_count")),
                 ("indexed_height", indexed.get("indexed_height")),
                 ("indexed_tx_count", indexed.get("indexed_tx_count")),

@@ -37,7 +37,7 @@ def _indexed_span(height):
 
 class _RecordingBDS(BDS):
     def __init__(self, spool_dir: str, *, indexed_height: int | None = 0):
-        super().__init__(BdsConfig(queue_max_size=4, spool_dir=spool_dir))
+        super().__init__(BdsConfig(spool_dir=spool_dir))
         self.persisted_heights = []
         self._indexed_height = indexed_height
 
@@ -341,7 +341,15 @@ class BdsWorkerTests(unittest.IsolatedAsyncioTestCase):
                 },
             )
             self.assertIsInstance(status["alerts"], list)
-            self.assertIsNone(status["last_enqueue_error"])
+            self.assertFalse(status["index_ready"])
+            self.assertTrue(
+                {
+                    "queue_depth",
+                    "queue_capacity",
+                    "queue_utilization",
+                    "last_enqueue_error",
+                }.isdisjoint(status)
+            )
 
     async def test_status_alerts_when_indexed_height_is_ahead_of_chain(self):
         with TemporaryDirectory() as spool_dir:
@@ -460,7 +468,6 @@ class BdsWorkerTests(unittest.IsolatedAsyncioTestCase):
     async def test_drain_spool_times_out_when_only_future_blocks_remain(self):
         with TemporaryDirectory() as spool_dir:
             bds = _RecordingBDS(spool_dir, indexed_height=10)
-            bds.config = BdsConfig(queue_max_size=1, spool_dir=spool_dir)
             _legacy_spool(bds, _payload(12, "FUTURE"))
             bds.db.fetchval = AsyncMock(return_value=10)
             bds.db.fetchrow = AsyncMock(side_effect=[_indexed_span(10), None])

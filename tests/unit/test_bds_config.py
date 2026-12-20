@@ -30,6 +30,10 @@ class BdsConfigTests(unittest.TestCase):
             config = BdsConfig.from_runtime_settings({"bds": {"host": "configured-db"}})
         self.assertEqual(config.host, "configured-db")
 
+    def test_old_queue_setting_does_not_prevent_a_follower_from_starting(self):
+        settings = {"bds": {"queue_max_size": 42}}
+        self.assertEqual(BdsConfig.from_runtime_settings(settings), BdsConfig())
+
     def test_unknown_bds_settings_are_rejected_without_echoing_values(self):
         with self.assertRaises(ValueError) as raised:
             BdsConfig.from_runtime_settings({"bds": {"typo": "secret", "another": "private"}})
@@ -105,7 +109,6 @@ class BdsConfigTests(unittest.TestCase):
                     "pool_max_size": 6,
                     "statement_timeout_ms": 5000,
                     "application_name": "xian-bds-test",
-                    "queue_max_size": 42,
                     "catchup_enabled": False,
                     "catchup_poll_seconds": 2.5,
                     "rpc_url": "http://127.0.0.1:26657",
@@ -126,7 +129,6 @@ class BdsConfigTests(unittest.TestCase):
         self.assertEqual(config.pool_max_size, 6)
         self.assertEqual(config.statement_timeout_ms, 5000)
         self.assertEqual(config.application_name, "xian-bds-test")
-        self.assertEqual(config.queue_max_size, 42)
         self.assertFalse(config.catchup_enabled)
         self.assertEqual(config.catchup_poll_seconds, 2.5)
         self.assertEqual(config.rpc_url, "http://127.0.0.1:26657")

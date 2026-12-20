@@ -141,9 +141,6 @@ class _FakeBDS:
     async def get_status(self, current_block_height=None):
         return {
             "worker_running": True,
-            "queue_depth": 2,
-            "queue_capacity": 128,
-            "queue_utilization": 2 / 128,
             "spool_dir": "/tmp/xian-bds-spool",
             "spool_pending_count": 2,
             "spool_oldest_pending": {
