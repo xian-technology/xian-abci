@@ -28,6 +28,16 @@ consensus keys and checks custody for funded public keys, validator accounts
 and their reward keys. For operator inputs see
 [the bundle schema](../../xian-configs/contracts/README.md#validator-and-account-keys).
 
+## Local validator configuration
+
+With the standard local bundle, `build_local_network_genesis` supplies the
+validator contract with the same powers as the consensus declaration.
+Use `validator_constructor_overrides={"power_mode": "requested"}` for
+unequal powers. Equal mode rejects powers that conflict with its policy.
+Each validator's optional `reward_key` defaults to its account. Setting
+a different recipient changes the committed state and the application hash.
+Strict accounts require custody records for the recipient as well.
+
 ## Native private XIAN genesis
 
 The native pool is disabled in ordinary local and public templates. To rehearse it on a fresh network, use the `local-matrict` bundle with strict version-two accounts, ML-DSA-65 validators, paid metering, and a unique nonzero 32-byte `matrict_pool_id` in lowercase hex. Set `runtime_features={"matrict":true,"zk":false}` in the public genesis builder inputs. The node verifies the canonical source and executable for both native currency and the pool. The escrow, public note index and spent-serial index must start empty.

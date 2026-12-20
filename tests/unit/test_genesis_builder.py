@@ -1016,3 +1016,60 @@ def test_network_genesis_rejects_an_exported_checkpoint(tmp_path):
     with pytest.raises(ValueError, match="fresh genesis"):
         update_network_genesis(path, abci_genesis=checkpoint)
     assert path.read_text() == original
+
+
+def _local_validator_powers(mode):
+    members = [Ed25519Account(byte * 32).public_key for byte in ("11", "22", "33")]
+    return build_local_network_genesis(
+        chain_id="xian-local-1",
+        founder_private_key="11" * 32,
+        validators=[
+            {"account_public_key": member, "validator_public_key_hex": member, "power": power}
+            for member, power in zip(members, [1, "2", 3], strict=True)
+        ],
+        validator_constructor_overrides={"power_mode": mode},
+    )
+
+
+def test_local_requested_powers_reach_both_contract_and_consensus():
+    genesis = _local_validator_powers("requested")
+    state = {e["key"]: e["value"] for e in genesis["abci_genesis"]["genesis"]}
+    members = state["validators.active_validators"]
+    assert [v["power"] for v in genesis["validators"]] == ["1", "2", "3"]
+    assert [state[f"validators.powers:{m}"] for m in members] == [1, 2, 3]
+
+
+def test_local_equal_mode_rejects_mismatched_powers_before_init_chain():
+    with pytest.raises(ValueError, match="Genesis power mode mismatch"):
+        _local_validator_powers("equal")
+
+
+def test_local_validator_reward_destination_changes_only_when_requested():
+    member = Ed25519Account("11" * 32).public_key
+    recipient = Ed25519Account("22" * 32).public_key
+    key = f"validators.reward_keys:{member}"
+
+    def build(**metadata):
+        return build_local_network_genesis(
+            chain_id="xian-local-1",
+            founder_private_key="11" * 32,
+            validators=[
+                {
+                    "account_public_key": member,
+                    "validator_public_key_hex": member,
+                    **metadata,
+                }
+            ],
+            genesis_time="2026-01-02T03:04:05.123456Z",
+        )
+
+    default = build()
+    assert default == build(reward_key=member)
+    redirected = build(reward_key=recipient)
+    assert redirected["validators"] == default["validators"]
+    state = {e["key"]: e["value"] for e in default["abci_genesis"]["genesis"]}
+    assert state[key] == member
+    state[key] = recipient
+    assert {e["key"]: e["value"] for e in redirected["abci_genesis"]["genesis"]} == state
+    assert redirected["app_hash"] != default["app_hash"]
+    assert redirected["app_hash"] == redirected["abci_genesis"]["hash"]

@@ -688,6 +688,38 @@ def build_single_validator_genesis(
     )
 
 
+def _local_validator_seed(
+    validators: list[dict[str, Any]],
+    seeded_args: dict[str, Any],
+    registration_fee: int,
+    *,
+    founder: str,
+    strict_accounts: bool,
+    account_records: dict[str, dict] | None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    nodes = []
+    entries = []
+    powers = {}
+    reward_keys = {}
+    for validator in validators:
+        member = validator["account_public_key"]
+        entry = _local_validator_entry(validator)
+        nodes.append(member)
+        entries.append(entry)
+        powers[member] = int(entry["power"])
+        reward_keys[member] = validator.get("reward_key") or member
+    if strict_accounts:
+        require_custody([founder, *nodes, *reward_keys.values()], account_records or {})
+    overrides = {"genesis_nodes": nodes, "genesis_registration_fee": registration_fee}
+    # The standard local bundle sets power_mode and leaves both optional
+    # maps empty. Minimal test contracts can accept just the two base args.
+    if "power_mode" in seeded_args or "genesis_powers" in seeded_args:
+        overrides["genesis_powers"] = powers
+    if "power_mode" in seeded_args or "genesis_reward_keys" in seeded_args:
+        overrides["genesis_reward_keys"] = reward_keys
+    return entries, overrides
+
+
 def build_local_network_genesis(
     *,
     chain_id: str,
@@ -715,35 +747,20 @@ def build_local_network_genesis(
     validators_contract = _find_validators_contract(contract_config)
     seeded_validator_args = validators_contract.get("constructor_args") or {}
     founder_wallet = Ed25519Account(founder_private_key)
-    genesis_nodes = [validator["account_public_key"] for validator in validators]
-    genesis_powers = {
-        validator["account_public_key"]: validator.get("power", 10) for validator in validators
-    }
-    genesis_reward_keys = {
-        validator["account_public_key"]: (
-            validator.get("reward_key") or validator["account_public_key"]
-        )
-        for validator in validators
-    }
-    validator_overrides = {
-        "genesis_nodes": genesis_nodes,
-        "genesis_registration_fee": registration_fee,
-    }
-    if "genesis_powers" in seeded_validator_args:
-        validator_overrides["genesis_powers"] = genesis_powers
-    if "genesis_reward_keys" in seeded_validator_args:
-        validator_overrides["genesis_reward_keys"] = genesis_reward_keys
-    if validator_constructor_overrides:
-        validator_overrides.update(validator_constructor_overrides)
     strict_accounts = (
         account_policy is not None and RegistryPolicy.parse(account_policy).version == 2
     )
-    if strict_accounts:
-        require_custody(
-            [founder_wallet.public_key, *genesis_nodes, *genesis_reward_keys.values()],
-            account_records or {},
-        )
-    validator_entries = [_local_validator_entry(validator) for validator in validators]
+    validator_entries, validator_overrides = _local_validator_seed(
+        validators,
+        seeded_validator_args,
+        registration_fee,
+        founder=founder_wallet.public_key,
+        strict_accounts=strict_accounts,
+        account_records=account_records,
+    )
+    genesis_nodes = validator_overrides["genesis_nodes"]
+    if validator_constructor_overrides:
+        validator_overrides.update(validator_constructor_overrides)
     public_keys = [entry["pub_key"] for entry in validator_entries]
     suites = {ValidatorSuite.from_json_key(key) for key in public_keys}
     if len(suites) != 1:
