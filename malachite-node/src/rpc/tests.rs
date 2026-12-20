@@ -1028,5 +1028,21 @@ async fn signer_metrics_share_one_openmetrics_document_with_consensus() {
     ] {
         assert_eq!(output.lines().filter(|l| *l == line).count(), 1, "{line}");
     }
+    let mut families = 0;
+    for line in output
+        .lines()
+        .filter(|s| s.starts_with("# TYPE xian_validator_"))
+    {
+        let name = line.split_whitespace().nth(2).unwrap();
+        let prefix = format!("# HELP {name} ");
+        assert!(
+            output.lines().any(|s| s
+                .strip_prefix(&prefix)
+                .is_some_and(|text| !text.trim().is_empty())),
+            "{name}"
+        );
+        families += 1;
+    }
+    assert_eq!(families, 9);
     assert_eq!(output.lines().last(), Some("# EOF"));
 }

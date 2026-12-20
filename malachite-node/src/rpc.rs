@@ -731,20 +731,58 @@ fn signing_metrics(status: &NodeStatus) -> String {
 
     let signing = &status.signing;
     let gauges = [
-        ("expected", u64::from(signing.expected)),
-        ("expected_since_height", signing.expected_since_height),
-        ("head_height", header_height(status.latest.as_ref())),
-        ("catching_up", u64::from(status.catching_up)),
-        ("remote", u64::from(signing.mode == Mode::Remote)),
-        ("session_up", u64::from(signing.session_up)),
-        ("last_prevote_height", signing.last_prevote_height),
-        ("last_precommit_height", signing.last_precommit_height),
+        (
+            "expected",
+            "Whether this node currently expects to sign votes.",
+            u64::from(signing.expected),
+        ),
+        (
+            "expected_since_height",
+            "Baseline height for the current period of signing duty.",
+            signing.expected_since_height,
+        ),
+        (
+            "head_height",
+            "Latest locally published block height.",
+            header_height(status.latest.as_ref()),
+        ),
+        (
+            "catching_up",
+            "Whether the node is synchronizing blocks.",
+            u64::from(status.catching_up),
+        ),
+        (
+            "remote",
+            "Whether this node uses a remote signer.",
+            u64::from(signing.mode == Mode::Remote),
+        ),
+        (
+            "session_up",
+            "Whether the configured signer is available.",
+            u64::from(signing.session_up),
+        ),
+        (
+            "last_prevote_height",
+            "Highest prevote height signed successfully since startup.",
+            signing.last_prevote_height,
+        ),
+        (
+            "last_precommit_height",
+            "Highest precommit height signed successfully since startup.",
+            signing.last_precommit_height,
+        ),
     ];
     let mut output = String::new();
-    for (name, value) in gauges {
+    for (name, help, value) in gauges {
+        writeln!(output, "# HELP xian_validator_{name} {help}").unwrap();
         writeln!(output, "# TYPE xian_validator_{name} gauge").unwrap();
         writeln!(output, "xian_validator_{name} {value}").unwrap();
     }
+    writeln!(
+        output,
+        "# HELP xian_validator_signing_failures Failed signing operations since startup."
+    )
+    .unwrap();
     writeln!(output, "# TYPE xian_validator_signing_failures counter").unwrap();
     writeln!(
         output,
