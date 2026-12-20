@@ -368,12 +368,14 @@ def _assemble_tx_results(
     *,
     height: int,
     block_hash: str,
-):
-    tx_results = []
+) -> ResponseFinalizeBlock:
+    # Add each result directly to its final protobuf arena. Passing a list
+    # to the block constructor would copy the entire batch of receipts.
+    response = ResponseFinalizeBlock()
     with self.profiler.scope("finalize_result_assembly", block_scoped=True):
         for entry in processed_entries:
             if "error" in entry:
-                tx_results.append(entry["error"])
+                response.tx_results.append(entry["error"])
                 continue
 
             block_tx_index = entry["block_tx_index"]
@@ -382,7 +384,8 @@ def _assemble_tx_results(
 
             tx_hash = tx_result["hash"]
             self.nonce_storage.set_nonce_by_tx(tx)
-            parsed_tx_result = entry["receipt"]
+            # The evidence-policy pass only needs the outcome and writes.
+            parsed_tx_result = entry.pop("receipt")
             if self.transaction_trace_debug_logging:
                 logger.bind(
                     **build_log_fields(
@@ -416,16 +419,14 @@ def _assemble_tx_results(
                     )
                 ).trace("Encoded finalized transaction receipt")
 
-            tx_results.append(
-                ExecTxResult(
-                    code=tx_result["status"],
-                    data=parsed_tx_result,
-                    gas_used=0,
-                    events=_build_tx_events(tx_result),
-                )
+            response.tx_results.add(
+                code=tx_result["status"],
+                data=parsed_tx_result,
+                gas_used=0,
+                events=_build_tx_events(tx_result),
             )
 
-    return tx_results
+    return response
 
 
 def _apply_evidence(
@@ -505,7 +506,7 @@ def _finish_finalize_logging(
     *,
     decoded_entries: list[dict],
     decoded_txs: list[dict],
-    tx_results: list[ExecTxResult],
+    result_count: int,
     height: int,
     block_hash: str,
 ):
@@ -513,7 +514,7 @@ def _finish_finalize_logging(
     self.profiler.set_block_metadata(
         decoded_tx_count=len(decoded_txs),
         error_tx_count=rejected_tx_count,
-        finalized_tx_result_count=len(tx_results),
+        finalized_tx_result_count=result_count,
     )
     logger.bind(
         **build_log_fields(
@@ -523,7 +524,7 @@ def _finish_finalize_logging(
             extra={
                 "decoded_tx_count": len(decoded_txs),
                 "rejected_tx_count": rejected_tx_count,
-                "finalized_tx_result_count": len(tx_results),
+                "finalized_tx_result_count": result_count,
                 "app_hash": self.merkle_root_hash.hex().upper(),
             },
         )
@@ -555,7 +556,7 @@ async def finalize_block(self, req) -> ResponseFinalizeBlock:
             height=height,
             block_hash=block_hash,
         )
-        tx_results = _assemble_tx_results(
+        response = _assemble_tx_results(
             self,
             processed_entries,
             height=height,
@@ -577,16 +578,13 @@ async def finalize_block(self, req) -> ResponseFinalizeBlock:
         self,
         decoded_entries=decoded_entries,
         decoded_txs=decoded_txs,
-        tx_results=tx_results,
+        result_count=len(response.tx_results),
         height=height,
         block_hash=block_hash,
     )
 
+    response.validator_updates.extend(validator_updates)
+    response.consensus_param_updates.CopyFrom(consensus_updates)
+    response.app_hash = self.merkle_root_hash
     self._stage_pending_commit_driver_state()
-
-    return ResponseFinalizeBlock(
-        validator_updates=validator_updates,
-        consensus_param_updates=consensus_updates,
-        tx_results=tx_results,
-        app_hash=self.merkle_root_hash,
-    )
+    return response

@@ -57,6 +57,16 @@ Public application reads use independent, bounded read sessions and the RPC
 checks their height against the Rust publication head. Read sessions can
 close independently of the consensus session.
 
+The [private transport](../src/abci/README.md) keeps the wire format of
+a single finalization reply. The VM releases compact success values after
+encoding their receipts. The application adds each receipt to the final
+protobuf once, retaining the state changes needed by evidence policy.
+The writer sends the envelope and nested messages in bounded chunks.
+Malachite can borrow receipt data from the received frame while decoding.
+The full decision still goes into the journal. During checkpoint import,
+replay compares the entire regenerated decision with the archived one
+before releasing the duplicate and staging the verified original.
+
 The consensus host checks parent votes and evidence and prepares the
 finalization request before acquiring exclusive application access.
 Finalization, durable staging, commit, publication and mempool reconciliation

@@ -329,7 +329,7 @@ def test_trace_logs_receipt_summary_without_payload(tmp_path):
     }
     configure_logging(SimpleNamespace(STORAGE_HOME=tmp_path), {"app_log_level": "TRACE"})
     try:
-        results = _assemble_tx_results(app, [entry], height=7, block_hash="cd" * 32)
+        response = _assemble_tx_results(app, [entry], height=7, block_hash="cd" * 32)
         logger.complete()
     finally:
         logger.remove()
@@ -338,6 +338,13 @@ def test_trace_logs_receipt_summary_without_payload(tmp_path):
     assert "stage=finalize_tx_result" in text
     assert "receipt_bytes=" in text
     assert "state_write_count=1" in text
+    # The policy pass still needs the writes but must not retain a second
+    # copy of the encoded receipt while the block is being finalized.
+    assert "receipt" not in entry
+    assert entry["tx_result"]["state"] == [{"key": "private", "value": "secret-state-value"}]
+    results = response.tx_results
+    assert len(results) == 1
+    assert results[0].gas_used == 0
     assert b"secret-state-value" in results[0].data
     assert b"secret-return-value" in results[0].data
 
