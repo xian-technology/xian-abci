@@ -215,15 +215,16 @@ def _normalize_change(bundle_file: Path, raw_change: object) -> dict[str, Any]:
     if not isinstance(key, str) or key == "":
         raise ValueError(f"{bundle_file} contains a patch change with no key")
     _validate_patch_key(bundle_file, key)
+    # Generated IR embeds this comment as text. Displaying an object would
+    # depend on field order even though the approval hash sorts object keys.
+    comment = raw_change.get("comment", "")
+    if key.partition(".")[2] == "__source__" and not isinstance(comment, str):
+        raise ValueError(f"{bundle_file} requires a plain text comment for {key}")
     # The bundle hash sorts object keys recursively. LMDB preserves their
     # order, so apply that same canonical representation on every validator.
     value = loads_wire_json(_canonical_json(raw_change.get("value")))
     _validate_patch_value(bundle_file, key, decode_wire_numbers(value))
-    return {
-        "key": key,
-        "value": value,
-        "comment": raw_change.get("comment", ""),
-    }
+    return {"key": key, "value": value, "comment": comment}
 
 
 def _normalize_changes(bundle_file: Path, changes: object) -> list[dict[str, Any]]:
@@ -594,7 +595,7 @@ class StatePatchManager:
                     {
                         "key": f"{contract_name}.{XIAN_VM_V1_IR_KEY}",
                         "value": vm_ir_json,
-                        "comment": f"Persisted VM IR for {change.get('comment', '')}",
+                        "comment": f"Persisted VM IR for {change['comment']}",
                     }
                 )
 

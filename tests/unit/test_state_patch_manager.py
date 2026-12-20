@@ -3,9 +3,7 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
-from xian.runtime_features import RuntimeFeatureUnsupportedError
 from xian.utils.state_patches import StatePatchManager, hash_from_state_changes
 
 
@@ -159,6 +157,7 @@ class StatePatchManagerTests(unittest.TestCase):
 
     def test_equivalent_patch_files_commit_identical_state_roots(self):
         from contracting.storage.driver import Driver
+
         from xian.state_root import compute_driver_state_root
 
         def apply(name, nested):
@@ -200,6 +199,64 @@ class StatePatchManagerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "__source__"):
             self.manager.load_patches(path)
 
+    def source_bundle(self, **metadata):
+        return self.write_bundle(
+            "patch-source.json",
+            {
+                "version": 1,
+                "patch_id": "abc",
+                "activation_height": 1,
+                "chain_id": "local",
+                "governance_contract": "council",
+                "uri": "local://patch",
+                "changes": [
+                    {
+                        "key": "con_test.__source__",
+                        "value": "@export\ndef check():\n    return 17\n",
+                        **metadata,
+                    }
+                ],
+            },
+        )
+
+    def test_inventory_requires_a_change_object_with_a_key(self):
+        for change in (None, {}, {"key": ""}, {"key": 1}):
+            with self.subTest(change=change):
+                path = self.write_bundle(
+                    "change.json",
+                    {"version": 1, "patch_id": "abc", "activation_height": 1, "changes": [change]},
+                )
+                with self.assertRaisesRegex(ValueError, "patch change"):
+                    self.manager.load_patches(path)
+
+    def test_source_comment_rejects_non_text_values(self):
+        # The two objects used to have identical approval hashes but produced
+        # different execution hashes from the generated IR comment.
+        for comment in ({"a": 1, "z": 2}, {"z": 2, "a": 1}, [{"a": 1}], None, 0, False):
+            with self.subTest(comment=comment):
+                with self.assertRaisesRegex(ValueError, "comment"):
+                    self.manager.load_patches(self.source_bundle(comment=comment))
+                self.assertFalse(self.manager.loaded)
+
+    def test_source_comment_preserves_approval_hashes(self):
+        empty = "2d0000d48265f7f0b4ba5ffa058951c2abb140bce0c4a6c3f4caf296ce84632b"
+        for metadata, expected in (
+            ({}, empty),
+            ({"comment": ""}, empty),
+            (
+                {"comment": "new 😀"},
+                "542d623ec0f032ba0c7ebec62d720e5db9e566cd790e8f5c181c21c807ad2767",
+            ),
+        ):
+            with self.subTest(metadata=metadata):
+                self.manager.load_patches(self.source_bundle(**metadata))
+                bundle = self.manager.local_bundles["abc"]
+                self.assertEqual(bundle.bundle_hash, expected)
+                self.assertEqual(
+                    bundle.applied_changes[1]["comment"],
+                    f"Persisted VM IR for {metadata.get('comment', '')}",
+                )
+
     def test_inventory_rejects_source_that_would_fail_at_activation(self):
         path = self.write_bundle(
             "patch-source.json",
@@ -238,7 +295,7 @@ class StatePatchManagerTests(unittest.TestCase):
                 "patch_id": "patch-source",
                 "activation_height": 44,
                 "changes": [
-                    {"key": "con_patchable.flag", "value": True},
+                    {"key": "con_patchable.flag", "value": True, "comment": {"reason": "metadata"}},
                     {"key": "con_patchable.value", "value": 11},
                     {
                         "key": "con_patchable.__source__",

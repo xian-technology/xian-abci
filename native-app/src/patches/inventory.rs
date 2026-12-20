@@ -200,6 +200,10 @@ impl Changes {
     }
 
     fn compile(&mut self, contract: &str, change: &Object, doc: &mut Value) -> Result<VmValue> {
+        // The generated IR comment must be independent of object field order.
+        let comment = doc["comment"]
+            .as_str()
+            .context("source patch comment must be plain text")?;
         let options = CompileOptions {
             vm_profile: XIAN_VM_V2_PROFILE.to_owned(),
         };
@@ -210,20 +214,13 @@ impl Changes {
                 compiler_error_message(&e)
             )
         })?;
-        doc["value"] = Value::String(artifact.source.clone());
         let key = format!("{contract}.__xian_ir_v1__");
-        // The generated IR comment uses the Python display of the original
-        // metadata, including the input order for object comments.
-        let comment = change
-            .get("comment")
-            .map(crate::receipt::text::state)
-            .transpose()?
-            .unwrap_or_default();
         let ir = json!({
             "key": key,
             "value": artifact.vm_ir_json,
             "comment": format!("Persisted VM IR for {comment}"),
         });
+        doc["value"] = Value::String(artifact.source.clone());
         self.expanded
             .insert(key, (ir, VmValue::String(artifact.vm_ir_json)));
         Ok(VmValue::String(artifact.source))

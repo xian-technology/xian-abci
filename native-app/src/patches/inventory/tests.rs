@@ -143,16 +143,40 @@ fn invalid_bundle_fields_fail_at_load() {
 }
 
 #[test]
-fn generated_ir_comment_uses_original_metadata_order() {
+fn source_comments_reject_all_non_text_values() {
     let dir = tempdir().unwrap();
-    let raw = SOURCE.replace("\"new 😀\"", r#"{"z":[null, true, "é"],"a":1}"#);
-    fs::write(dir.path().join("contract.json"), raw).unwrap();
-    let inventory = Inventory::load(dir.path()).unwrap();
-    let b = inventory.get("abc").unwrap();
-    assert_eq!(
-        b.execution_hash(88, true),
-        "b34988657c48b86af109e62060dbc744ff14e4ae9cb4235b3ce00c4c9d1fdbe7"
-    );
+    let path = dir.path().join("contract.json");
+    for comment in [
+        r#"{"z":2,"a":1}"#,
+        r#"{"a":1,"z":2}"#,
+        r#"[{"a":1}]"#,
+        "0",
+        "false",
+        "null",
+    ] {
+        fs::write(&path, SOURCE.replace("\"new 😀\"", comment)).unwrap();
+        let err = Inventory::load(&path).err().expect(comment);
+        assert!(format!("{err:#}").contains("comment"));
+    }
+}
+
+#[test]
+fn omitted_and_empty_source_comments_have_the_same_hashes() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("contract.json");
+    for comment in ["", r#","comment":"""#] {
+        fs::write(&path, SOURCE.replace(r#","comment":"new 😀""#, comment)).unwrap();
+        let inventory = Inventory::load(&path).unwrap();
+        let b = inventory.get("abc").unwrap();
+        assert_eq!(
+            b.bundle_hash,
+            "2d0000d48265f7f0b4ba5ffa058951c2abb140bce0c4a6c3f4caf296ce84632b"
+        );
+        assert_eq!(
+            b.execution_hash(88, true),
+            "5ff3a33f0404099cdbd963a6252a6718fff158f7c2d5e377eb2e969fc1efa7d1"
+        );
+    }
 }
 
 #[test]
@@ -164,7 +188,10 @@ fn patch_metadata_stays_untyped() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("test.json");
     let id = "1".repeat(128);
-    let payload = RAW.replace("a_0-hash", &id).replace("\"unhashed\"", "-0");
+    let payload = RAW
+        .replace("a_0-hash", &id)
+        .replace("\"©\"", r#"{"reason":"metadata"}"#)
+        .replace("\"unhashed\"", "-0");
     fs::write(&path, &payload).unwrap();
     assert!(Inventory::load(&path).is_err());
     fs::write(&path, payload.replace("-0", "0")).unwrap();

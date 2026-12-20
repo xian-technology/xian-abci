@@ -89,10 +89,11 @@ derived VM artifacts directly.
 
 The node compiles replacement source when it loads the inventory. Compilation
 errors and extra path segments after `.__source__` invalidate the bundle.
-Use a string for the source change's optional `comment`. The generated IR
-comment includes the displayed text of the original comment. Object field
-order can affect that text even when the approval hash matches. Distribute
-identical files to every validator and preserve them for checkpoint restore.
+For a source change, omit `comment` or supply a JSON string. Omission and
+an empty string are equivalent. The node embeds this text in the generated
+IR comment and rejects other types, including `null`, at inventory load.
+Distribute identical files to every validator and preserve them for
+checkpoint restore.
 
 At activation, the node persists the compiled artifacts:
 
