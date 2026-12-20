@@ -24,6 +24,8 @@ pub const MAX_VALIDATORS: usize = 256;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
+    #[serde(default)]
+    pub retention: crate::store::Retention,
     pub genesis_path: PathBuf,
     pub data_dir: PathBuf,
     pub peer_tls: Option<crate::peer_tls::PeerTls>,
@@ -87,6 +89,7 @@ impl Settings {
         if let Some(tls) = &mut settings.peer_tls {
             tls.key = base.join(&tls.key);
         }
+        settings.retention.keep_blocks(settings.has_validator())?;
         settings.check_endpoints()?;
         Ok(settings)
     }

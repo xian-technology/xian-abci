@@ -169,6 +169,7 @@ pub struct NodeStatus {
     pub latest: Option<BlockHeader>,
     pub catching_up: bool,
     pub validator_info: Option<Value>,
+    pub signing: crate::consensus::telemetry::SigningStatus,
 }
 
 impl NodeStatus {
@@ -192,6 +193,7 @@ impl NodeStatus {
                 "latest_app_hash": header_app_hash(self.latest.as_ref()),
             },
             "validator_info": self.validator_info,
+            "signing": self.signing,
         })
     }
 }

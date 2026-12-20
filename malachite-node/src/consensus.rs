@@ -13,6 +13,7 @@ mod codec;
 mod evidence;
 mod keys;
 mod signing;
+pub(crate) mod telemetry;
 #[cfg(test)]
 mod tests;
 

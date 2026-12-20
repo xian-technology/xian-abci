@@ -15,6 +15,7 @@ use malachitebft_signing::{
 };
 use serde::Serialize;
 
+use super::telemetry::{Observer, Progress};
 use super::{
     Address, BlockId, Height, PrivateKey, Proposal, ProposalPart, PublicKey, Signature,
     SignatureSuite, ValidatorSet, Vote, XianContext,
@@ -94,6 +95,7 @@ fn valid_proposal_scope(height: Height, round: Round, pol_round: Round) -> bool 
 pub struct XianSigner {
     domain: [u8; 32],
     key: SigningKey,
+    progress: Arc<Progress>,
     public_key: PublicKey,
     address: Address,
 }
@@ -119,6 +121,7 @@ impl XianSigner {
         let address = Address::from_public_key(&public_key);
         Self {
             domain,
+            progress: Arc::default(),
             key: SigningKey::Local(Arc::new(key), fence),
             public_key,
             address,
@@ -139,12 +142,21 @@ impl XianSigner {
             domain,
             address,
             public_key,
+            progress: Arc::default(),
             key: SigningKey::Remote(client),
         })
     }
 
     pub fn public_key(&self) -> &PublicKey {
         &self.public_key
+    }
+
+    pub(crate) fn observer(&self) -> Observer {
+        Observer::new(
+            self.address,
+            self.progress.clone(),
+            self.remote_signer_failure(),
+        )
     }
 
     pub fn remote_signer_failure(&self) -> Option<tokio::sync::watch::Receiver<bool>> {
@@ -192,6 +204,18 @@ impl XianSigner {
     }
 
     async fn sign(
+        &self,
+        step: Step,
+        height: Height,
+        round: Round,
+        bytes: Vec<u8>,
+    ) -> Result<Signature, SigningError> {
+        let result = self.sign_checked(step, height, round, bytes).await;
+        self.progress.record(step, height.0, result.is_ok());
+        result
+    }
+
+    async fn sign_checked(
         &self,
         step: Step,
         height: Height,

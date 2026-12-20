@@ -120,3 +120,61 @@ application state and historical evidence context, while deleting eligible
 consensus block bodies and execution receipts together. Local historical
 rebuilds use the retained window. Replay and reindexing need the corresponding
 block bodies, locally or from an appropriate archival source.
+
+### Online pruning
+
+By default, the node keeps all available history. The optional
+[`retention` policy](../malachite-node/README.md#automatic-retention)
+selects an automatic `validator` or `replica` profile with an explicit
+archive confirmation and a minimum number of retained blocks. An archive
+must independently retain the range users need for replay and recovery.
+
+For either pruning path, the application reports the committed height, time,
+block ID, state root, effective evidence limits and BDS status through
+`/retention_policy`. A checkpoint mismatch stops that pass. Expiration
+requires the block to be **strictly older** than both the age in blocks and
+the age in chain time. With BDS enabled, its verified indexed tip must
+remain readable for startup verification. Missing or unverified progress
+prevents an advance. Only an explicit null indexed height means BDS is
+disabled. A remote indexer needs its own suitably retained source.
+
+Online maintenance uses one atomic database write per bounded batch.
+It updates the public history floor and preserves compact evidence metadata.
+A pending decision or a new head invalidates the plan. The next pass retries
+against the new state. Measure retained history and free space under sustained
+load. The limits of 64 blocks, 8,192 transactions and a target of 16 MiB per
+batch (one larger decision allowed) can leave a backlog. Space may be reused
+within the file. Budget separately for the application, evidence history,
+WAL, signing journal, index and snapshots.
+
+### Offline inspection and pruning
+
+Stop the native node. Inspect a clean consensus database before maintenance.
+
+```bash
+xian-malachite --config ./node.json inspect-store
+```
+
+Inspection opens the file read-only with the database lock and refuses
+repair. It compares retained endpoints with the committed checkpoint, checks
+compact evidence history and reports the pending decision flag, floor,
+height, hashes, store size and retention profile. It does not replay blocks,
+verify the application state or approve a signer restart.
+
+For manual pruning, use a stopped, non-signing replica with its own local
+application running on the configured private socket. Preview a candidate
+first retained height, then independently verify archive coverage before
+applying it. Reopen the private application between commands if it exits
+when the consensus stream closes.
+
+```bash
+xian-malachite --config ./node.json prune-history --retain-from "$FIRST" --dry-run
+xian-malachite --config ./node.json prune-history --retain-from "$FIRST" --archive-confirmed
+```
+
+The preview checks checkpoint and cutoff eligibility. It reports the
+existing floor and `would_prune_blocks` without modifying the store. A
+manual cutoff is independent of the automatic count. The apply command
+checks the current checkpoint again. It commits eligible removals before
+attempting file compaction. If compaction fails, inspect the floor before
+retrying. Never remove the signing journal or WAL to free space.

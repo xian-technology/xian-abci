@@ -15,7 +15,8 @@ use crate::abci::{Admission, Application, ReadApplication, wire};
 use crate::chain::{ExtendedCertificate, format_time};
 use crate::config::{Genesis, MAX_TX_BYTES, read_validator_updates};
 use crate::consensus::{
-    Address, BlockId, BlockValue, MAX_BLOCK_TXS, Validator, ValidatorSet, XianCodec,
+    BlockId, BlockValue, MAX_BLOCK_TXS, Validator, ValidatorSet, XianCodec, XianSigner,
+    telemetry::Observer,
 };
 use crate::gossip::RelayTx;
 use crate::mempool::{Insert, Pool};
@@ -76,7 +77,7 @@ struct Inner {
     pub store: Store,
     pub genesis: Genesis,
     pub pool: RwLock<Pool>,
-    address: Option<Address>,
+    signer: Option<Observer>,
     node_id: String,
     moniker: String,
     network: mpsc::Sender<NetworkRequest>,
@@ -91,11 +92,11 @@ impl Backend {
         admission: Admission,
         store: Store,
         genesis: Genesis,
-        identity: (Option<Address>, String, String),
+        identity: (Option<&XianSigner>, String, String),
         network: mpsc::Sender<NetworkRequest>,
         outbound: broadcast::Sender<RelayTx>,
     ) -> Self {
-        let (address, node_id, moniker) = identity;
+        let (signer, node_id, moniker) = identity;
         Self(Arc::new(Inner {
             relays: Inflight::default(),
             cache: Default::default(),
@@ -104,7 +105,7 @@ impl Backend {
             admission: Mutex::new(admission),
             store,
             genesis,
-            address,
+            signer: signer.map(XianSigner::observer),
             node_id,
             moniker,
             network,
@@ -153,7 +154,10 @@ impl Backend {
         .await
     }
 
-    pub fn set_catching_up(&self, catching_up: bool) {
+    pub fn update_progress(&self, state: &ChainState, catching_up: bool) {
+        if let Some(signer) = &self.0.signer {
+            signer.update(state.height, &state.current_validators, catching_up);
+        }
         self.0.catching_up.store(catching_up, Ordering::Relaxed);
     }
 
@@ -348,20 +352,28 @@ impl Backend {
                 })
             })
             .transpose()?;
-        let validator_info = state
-            .current_validators
-            .validators()
-            .iter()
-            .find(|entry| Some(entry.address) == self.0.address)
+        let validator_info = self
+            .0
+            .signer
+            .as_ref()
+            .and_then(|signer| signer.active(&state.current_validators))
             .map(Self::validator_view);
+        let catching_up = self.0.catching_up.load(Ordering::Relaxed);
+        let eligible_at = (validator_info.is_some() && !catching_up).then_some(state.height);
         Ok(NodeStatus {
             chain_id: self.0.genesis.chain_id.clone(),
             node_id: self.0.node_id.clone(),
             moniker: self.0.moniker.clone(),
-            catching_up: self.0.catching_up.load(Ordering::Relaxed),
+            catching_up,
             earliest,
             latest,
             validator_info,
+            signing: self
+                .0
+                .signer
+                .as_ref()
+                .map(|signer| signer.status(eligible_at))
+                .unwrap_or_default(),
         })
     }
 }
@@ -871,7 +883,7 @@ mod tests {
     #[tokio::test]
     async fn block_rpc_preserves_the_committed_duplicate_votes() {
         use crate::consensus::{
-            DuplicateVoteEvidence, Height, PrivateKey, XianContext, XianSigner,
+            Address, DuplicateVoteEvidence, Height, PrivateKey, XianContext, XianSigner,
         };
         use malachitebft_app_channel::app::types::SignedConsensusMsg;
         use malachitebft_core_types::{Context as _, NilOrVal, Round};

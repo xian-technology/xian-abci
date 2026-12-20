@@ -55,6 +55,8 @@ enum Command {
     SignerServe(consensus::SignerHome),
     /// Validate genesis and node identities without starting services.
     CheckConfig,
+    /// Check a stopped store without opening its signing material or writing files.
+    InspectStore,
     /// Export committed public chain history from a stopped node.
     CheckpointExport {
         #[arg(long)]
@@ -117,6 +119,9 @@ enum Command {
         /// Confirm a separate archival source retains the history being removed.
         #[arg(long)]
         archive_confirmed: bool,
+        /// Validate the requested floor without modifying the stopped store.
+        #[arg(long, conflicts_with = "archive_confirmed")]
+        dry_run: bool,
     },
 }
 
@@ -161,6 +166,10 @@ async fn main() -> Result<()> {
     let settings = config::Settings::read(&args.config.context("--config is required")?)?;
     match args.command {
         None => host::run(settings).await,
+        Some(Command::InspectStore) => {
+            println!("{}", store::inspect_store(&settings)?);
+            Ok(())
+        }
         Some(Command::CheckConfig) => {
             let genesis = config::Genesis::read(&settings.genesis_path)?;
             let suite = genesis.validators.suite();
@@ -251,12 +260,16 @@ async fn main() -> Result<()> {
         Some(Command::PruneHistory {
             retain_from,
             archive_confirmed,
+            dry_run,
         }) => {
             anyhow::ensure!(
-                archive_confirmed,
+                archive_confirmed || dry_run,
                 "verify the separate archive before pruning and pass --archive-confirmed"
             );
-            println!("{}", store::prune_history(&settings, retain_from).await?);
+            println!(
+                "{}",
+                store::prune_history(&settings, retain_from, dry_run).await?
+            );
             Ok(())
         }
         Some(

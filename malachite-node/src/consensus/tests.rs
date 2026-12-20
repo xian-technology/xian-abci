@@ -588,3 +588,45 @@ async fn repeated_mldsa_precommits_still_require_exact_proofs_and_current_quorum
     );
     host.verify_certificate(&cert, &set).await.unwrap();
 }
+
+#[tokio::test]
+async fn a_valid_commit_can_omit_any_one_of_five_healthy_signers() {
+    // All five signed this block. Distinct network arrival orders can produce
+    // different quorums for it. No omission proves that a signer was offline.
+    let domain = [2; 32];
+    let id = block().id();
+    let mut validators = Vec::new();
+    let mut votes = Vec::new();
+    for seed in 1..=5 {
+        let key = PrivateKey::from([seed; 32]);
+        let validator = Validator::new(key.public_key(), 1);
+        let vote =
+            XianContext.new_precommit(Height(7), Round::ZERO, NilOrVal::Val(id), validator.address);
+        votes.push(
+            XianSigner::new(domain, key)
+                .sign_vote(vote)
+                .await
+                .unwrap()
+                .unwrap(),
+        );
+        validators.push(validator);
+    }
+    let set = ValidatorSet::new(validators).unwrap();
+    let verifier = XianVerifier::new(domain);
+    for omitted in 0..votes.len() {
+        let mut quorum = votes.clone();
+        quorum.remove(omitted);
+        let mut certificate = CommitCertificate::new(Height(7), Round::ZERO, id, quorum);
+        verifier
+            .verify_certificate(&certificate, &set)
+            .await
+            .unwrap();
+        certificate.commit_signatures.pop();
+        assert!(
+            verifier
+                .verify_certificate(&certificate, &set)
+                .await
+                .is_err()
+        );
+    }
+}

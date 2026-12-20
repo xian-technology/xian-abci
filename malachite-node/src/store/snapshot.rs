@@ -54,30 +54,44 @@ impl Store {
             "snapshot contains local proposal, sync, or pending evidence records"
         );
 
-        let blocks = read.open_table(BLOCKS)?;
-        let floor = super::history_floor(&blocks)?;
-        ensure!(
-            state.height >= floor
-                && blocks.len()? == state.height - floor + 1
-                && blocks
-                    .last()?
-                    .is_some_and(|(key, _)| key.value() == state.height),
-            "snapshot does not contain contiguous retained blocks through its head"
-        );
-        let earliest = read_block(&blocks, floor)?;
-        let latest = read_block(&blocks, state.height)?;
-        ensure!(
-            state.earliest == Some((earliest.time_nanos, earliest.hash, earliest.app_hash))
-                && state.hash == Some(latest.hash)
-                && state.app_hash == latest.app_hash
-                && state.time_nanos == latest.time_nanos,
-            "snapshot blocks disagree with its chain state"
-        );
+        let floor = validate_retained(&read, &state, false)?;
         validate_history(&read, super::chain_key(&meta)?, floor)
     }
 }
 
-fn validate_history(read: &ReadTransaction, key: &str, floor: u64) -> Result<()> {
+/// Validate the same checkpoint for a certified snapshot and for an operator's
+/// stopped store. The latter can have one extra staged, unpublished row.
+pub(super) fn validate_retained(
+    read: &ReadTransaction,
+    state: &super::ChainState,
+    pending: bool,
+) -> Result<u64> {
+    let blocks = read.open_table(BLOCKS)?;
+    let floor = super::history_floor(&blocks)?;
+    let staged = pending && super::latest_visible_height(read)? != u64::MAX;
+    let last = state
+        .height
+        .checked_add(u64::from(staged))
+        .context("invalid staged height")?;
+    ensure!(
+        floor <= state.height
+            && blocks.len()? == last - floor + 1
+            && blocks.last()?.is_some_and(|(key, _)| key.value() == last),
+        "store does not contain contiguous retained blocks through its head"
+    );
+    let earliest = read_block(&blocks, floor)?;
+    let latest = read_block(&blocks, state.height)?;
+    ensure!(
+        state.earliest == Some((earliest.time_nanos, earliest.hash, earliest.app_hash))
+            && state.hash == Some(latest.hash)
+            && state.app_hash == latest.app_hash
+            && state.time_nanos == latest.time_nanos,
+        "retained blocks disagree with checkpoint"
+    );
+    Ok(floor)
+}
+
+pub(super) fn validate_history(read: &ReadTransaction, key: &str, floor: u64) -> Result<()> {
     let evidence = read.open_table(EVIDENCE_HISTORY)?;
     let rosters = read.open_table(EVIDENCE_ROSTERS)?;
     if key == CHAIN {

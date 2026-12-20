@@ -174,6 +174,34 @@ application checkpoints that have been published by the Rust node. A read that
 lands in the publication window waits up to 500 ms for Rust to publish that
 checkpoint, then returns a retryable RPC error if it remains unpublished.
 
+### Signing observations
+
+`GET /status` returns `result.signing` on every node. The same observations
+appear under `xian_validator_*` on the optional `metrics_addr` listener's
+`/metrics` endpoint. Keep this listener on the private monitoring network.
+
+- `mode` is `local`, `remote` or `replica`. A replica has no signer.
+  `session_up` reports a loaded local signer or a remote session with no
+  detected failure. It does not actively probe the signing host. Losing a
+  remote session stops the node, so monitor failed scrapes too.
+- `expected` is true at a positive committed height when the signer belongs
+  to the current validator set and the node is outside catch-up.
+  `expected_since_height` records the first such height after process
+  startup or roster entry. It reads zero while inactive or syncing. Brief
+  synchronization preserves the existing baseline when participation resumes.
+- `last_prevote_height` and `last_precommit_height` are the highest heights
+  successfully signed by this process, including nil votes. They may lead
+  the committed head by one and start at zero on restart. A failed operation
+  increments `failures_total` without advancing either height. The counter
+  covers consensus signing, including journal refusals and remote signing
+  errors, and resets on process restart.
+
+While the chain advances and signing is expected, compare the committed
+height with the greater of the precommit height and the participation
+baseline. Investigate sustained gaps alongside peer and signer health.
+These observations cannot establish vote delivery or justify penalties.
+Healthy votes can be absent from a quorum certificate.
+
 ### Transaction distribution
 
 Use matching node releases on all peers. The `XIANTX02` handshake binds
@@ -215,6 +243,45 @@ window. It retains historical validator and time metadata for proof
 verification, deletes eligible block and receipt records together, and
 advances the floor advertised by ValueSync and the RPC. Keep an archival
 source for the removed receipts and replay history.
+
+### Automatic retention
+
+Omit `retention` in `node.json` or set it to `{"profile":"archive"}` to keep
+all available history. This is the default even on signing validators.
+To opt in, first verify that an independent archive can serve older blocks
+and receipts. Add a field like this one to the node configuration.
+
+```json
+{
+  "retention": {
+    "profile": "validator",
+    "keep_blocks": 500000,
+    "archive_confirmed": true
+  }
+}
+```
+
+Use `validator` with a local or remote signer and `replica` on unsigned
+nodes. The example count is illustrative. The minimum accepted value is two.
+The archive flag records an operator assertion. The node does not probe
+the archive. Recheck its coverage regularly. Changing back to `archive`
+stops further automatic removal after restart. It cannot recover old rows.
+
+A background task checks eligibility every two seconds once the committed
+height exceeds `keep_blocks`. It waits at least 100 ms between productive
+passes. Each pass removes at most 64 blocks and 8,192 transaction entries.
+It targets 16 MiB of encoded decisions per pass and allows one larger
+block to make progress. Checkpoint drift, pending decisions and unavailable
+policy data defer maintenance. Both automatic and offline pruning preserve
+the live evidence window and the enabled BDS verification checkpoint.
+
+The retained count can exceed the requested minimum under sustained load.
+Watch the earliest and latest heights in `/status` and actual disk growth.
+Freed database pages can be reused internally. Online pruning does not
+compact files, reduce LMDB state, remove Postgres rows or reclaim signing
+history. Provision headroom for peaks, retained evidence and maintenance.
+See [pruning and inspection](../docs/SNAPSHOTS_AND_PRUNING.md#pruning)
+for cutoff rules, offline validation and compaction.
 
 ## Committed block and transaction feeds
 

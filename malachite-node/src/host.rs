@@ -87,6 +87,7 @@ impl NodeConfig for EngineConfig {
 }
 
 pub async fn run(settings: Settings) -> Result<()> {
+    let retention = settings.retention.keep_blocks(settings.has_validator())?;
     let genesis = Genesis::read(&settings.genesis_path)?;
     let keys = settings.keys(genesis.validators.suite())?;
     let mut transport = settings.transport(&keys, &genesis)?;
@@ -210,17 +211,20 @@ pub async fn run(settings: Settings) -> Result<()> {
         .map_err(|error| anyhow!("{error:#}"))?;
 
     let (outbound, _) = broadcast::channel(32);
+    let maintenance_reader = app.reader();
     let admission = app.admission().await?;
     let backend = Backend::new(
         app,
         admission,
         store,
         genesis,
-        (validator, peer.to_string(), moniker),
+        (signer.as_ref(), peer.to_string(), moniker),
         channels.net_requests.clone(),
         outbound.clone(),
     );
     let mut host = Host::new(backend.clone(), state, address, signer, verifier)?;
+    let maintenance =
+        crate::store::maintain_history(backend.clone(), maintenance_reader, retention);
     let snapshot = backend.clone();
     let admit = backend.clone();
     let gossip = crate::gossip::run(
@@ -239,10 +243,12 @@ pub async fn run(settings: Settings) -> Result<()> {
     );
     tracing::info!(%address, %peer, chain = %backend.genesis_data().chain_id, height = host.state.height, "starting Xian Malachite node");
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let backend = Arc::new(backend);
     let result = tokio::select! {
         result = host.drive(&mut channels, &mut transport) => result,
-        result = crate::rpc::serve(rpc_listener, Arc::new(backend)) => result.map_err(Into::into),
-        result = crate::rpc::serve_metrics(metrics_listener) => result.map_err(Into::into),
+        result = crate::rpc::serve(rpc_listener, backend.clone()) => result.map_err(Into::into),
+        result = crate::rpc::serve_metrics(metrics_listener, backend.clone()) => result.map_err(Into::into),
+        result = maintenance => result,
         result = gossip => result.map_err(Into::into),
         result = &mut engine.handle => result.context("Malachite engine task failed").and_then(|_| Err(anyhow!("Malachite engine stopped"))),
         result = remote_signer_failure(signer_failure) => result,
@@ -722,7 +728,7 @@ impl Host {
         let validity = self.validate_value(&value, id).await?;
         if validity == Validity::Valid {
             block_in_place(|| self.backend.store().save_synced(height.0, id, &bytes))?;
-            self.backend.set_catching_up(true);
+            self.backend.update_progress(&self.state, true);
         }
         Ok(SyncedValueOutcome::Verdict(ProposedValue {
             height,
@@ -777,7 +783,7 @@ impl Host {
         self.backend.recheck(&mut app, &next).await?;
         drop(admission);
         drop(app);
-        self.backend.set_catching_up(synced);
+        self.backend.update_progress(&next, synced);
         self.state = next;
         self.checked.clear();
         self.attempted_compact = false;
@@ -809,12 +815,12 @@ impl Host {
 
     fn read_decisions(&self, start: u64, end: u64) -> Result<Vec<RawDecidedValue<XianContext>>> {
         let store = self.backend.store();
-        if start < store.history_floor()? {
-            return Ok(Vec::new());
-        }
+        // Check the returned range itself. A separate floor lookup would
+        // race a concurrent retention pass and could skip the requested block.
         store
             .range(start..=end, 1)?
             .into_iter()
+            .filter(|decision| decision.height == start)
             .map(|decision| {
                 let certificate: ExtendedCertificate = XianCodec.decode(decision.certificate)?;
                 Ok(RawDecidedValue::new(decision.value, certificate))

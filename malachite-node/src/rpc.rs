@@ -690,24 +690,69 @@ pub async fn serve<B: RpcBackend>(listener: TcpListener, backend: Arc<B>) -> std
     axum::serve(listener, router(backend)).await
 }
 
-pub async fn serve_metrics(listener: Option<TcpListener>) -> std::io::Result<()> {
+pub async fn serve_metrics<B: RpcBackend>(
+    listener: Option<TcpListener>,
+    backend: Arc<B>,
+) -> std::io::Result<()> {
     let Some(listener) = listener else {
         return std::future::pending().await;
     };
-    let router = Router::new().route("/metrics", get(engine_metrics));
-    axum::serve(listener, router).await
+    axum::serve(listener, metrics_router(backend)).await
 }
 
-async fn engine_metrics() -> ([(header::HeaderName, &'static str); 1], String) {
-    let mut output = String::new();
+fn metrics_router<B: RpcBackend>(backend: Arc<B>) -> Router {
+    Router::new()
+        .route("/metrics", get(engine_metrics::<B>))
+        .with_state(backend)
+}
+
+async fn engine_metrics<B: RpcBackend>(
+    State(backend): State<Arc<B>>,
+) -> Result<impl axum::response::IntoResponse, StatusCode> {
+    let status = backend
+        .status()
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let mut output = signing_metrics(&status);
+    // The engine encoder terminates the entire document with # EOF.
     malachitebft_app_channel::app::metrics::export(&mut output);
-    (
+    Ok((
         [(
             header::CONTENT_TYPE,
             "application/openmetrics-text; version=1.0.0; charset=utf-8",
         )],
         output,
+    ))
+}
+
+fn signing_metrics(status: &NodeStatus) -> String {
+    use crate::consensus::telemetry::Mode;
+    use std::fmt::Write;
+
+    let signing = &status.signing;
+    let gauges = [
+        ("expected", u64::from(signing.expected)),
+        ("expected_since_height", signing.expected_since_height),
+        ("head_height", header_height(status.latest.as_ref())),
+        ("catching_up", u64::from(status.catching_up)),
+        ("remote", u64::from(signing.mode == Mode::Remote)),
+        ("session_up", u64::from(signing.session_up)),
+        ("last_prevote_height", signing.last_prevote_height),
+        ("last_precommit_height", signing.last_precommit_height),
+    ];
+    let mut output = String::new();
+    for (name, value) in gauges {
+        writeln!(output, "# TYPE xian_validator_{name} gauge").unwrap();
+        writeln!(output, "xian_validator_{name} {value}").unwrap();
+    }
+    writeln!(output, "# TYPE xian_validator_signing_failures counter").unwrap();
+    writeln!(
+        output,
+        "xian_validator_signing_failures_total {}",
+        signing.failures_total
     )
+    .unwrap();
+    output
 }
 
 fn router<B: RpcBackend>(backend: Arc<B>) -> Router {

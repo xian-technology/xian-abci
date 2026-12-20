@@ -11,10 +11,12 @@ use tokio::sync::watch;
 use crate::consensus::{Address, BlockId, DuplicateVoteEvidence, ProposalPart, ValidatorSet};
 
 mod evidence;
+mod inspect;
 mod retention;
 mod snapshot;
 
-pub use retention::prune_history;
+pub use inspect::inspect_store;
+pub use retention::{Retention, maintain_history, prune_history};
 
 const STATE: TableDefinition<&str, &[u8]> = TableDefinition::new("state");
 const BLOCKS: TableDefinition<u64, &[u8]> = TableDefinition::new("blocks");
@@ -311,7 +313,15 @@ impl Store {
         {
             let mut meta = write.open_table(STATE)?;
             let key = chain_key(&meta)?;
-            meta.insert(key, postcard::to_allocvec(state)?.as_slice())?;
+            // A background prune can advance the stored floor after the host
+            // reads its head. Finalization only updates the certificate.
+            let mut committed = read_chain(&meta)?.context("missing committed state")?;
+            ensure!(
+                state.height == committed.height && state.hash == committed.hash,
+                "cannot finalize another checkpoint"
+            );
+            committed.certificate = state.certificate.clone();
+            meta.insert(key, postcard::to_allocvec(&committed)?.as_slice())?;
         }
         write.commit()?;
         Ok(())
@@ -328,7 +338,7 @@ impl Store {
             decision.height == prior.height + 1,
             "decision does not extend chain store"
         );
-        let state = ChainState {
+        let mut state = ChainState {
             domain: prior.domain,
             height: decision.height,
             time_nanos: decision.time_nanos,
@@ -356,6 +366,9 @@ impl Store {
                 finish_pending(&write, pending.value(), decision, txs)?;
             }
             let key = chain_key(&meta)?;
+            if key == PRUNED_CHAIN {
+                state.earliest = read_chain(&meta)?.context("missing pruned state")?.earliest;
+            }
             meta.insert(key, postcard::to_allocvec(&state)?.as_slice())?;
             meta.remove(LOCAL_DRAFT)?;
             remove_proposal_inputs(&write, decision.height)?;
@@ -625,20 +638,52 @@ mod tests {
     }
 
     #[test]
-    fn pruning_preserves_historical_evidence_and_snapshots_exclude_local_state() {
-        let source = tempfile::tempdir().unwrap();
-        let mut store = Store::open(source.path()).unwrap();
+    fn offline_inspection_locks_and_never_mutates_the_store() {
+        let (directory, store) = pruned_store();
+        assert!(Store::inspect_only(directory.path()).is_err());
+        drop(store);
+        let path = directory.path().join("chain.redb");
+        let before = std::fs::read(&path).unwrap();
+        let inspect = Store::inspect_only(directory.path()).unwrap();
+        assert_eq!(inspect.history_floor().unwrap(), 3);
+        assert!(Store::open_existing(directory.path()).is_err());
+        drop(inspect);
+        assert_eq!(before, std::fs::read(path).unwrap());
+    }
+
+    #[test]
+    fn stale_consensus_copy_cannot_reset_pruned_floor_after_restart() {
+        let (dir, store) = pruned_store();
+        let mut stale = store.state().unwrap().unwrap();
+        let floor = stale.earliest.clone();
+        stale.earliest = None;
+        store.save_state(&stale).unwrap();
+        assert_eq!(store.state().unwrap().unwrap().earliest, floor);
+        let mut next = sample_decision();
+        next.height = 5;
+        next.time_nanos = 60;
+        next.previous_hash = stale.hash;
+        store.stage(&next, &[]).unwrap();
+        store.complete(&stale, &next, &[], &[]).unwrap();
+        drop(store);
+        let restarted = Store::open(dir.path()).unwrap();
+        assert_eq!(restarted.state().unwrap().unwrap().earliest, floor);
+        restarted.validate_snapshot().unwrap();
+    }
+
+    fn validator_history(source: &Path, tip: u64) -> (Store, ChainState) {
+        let store = Store::open(source).unwrap();
         let mut state = genesis();
         store.init(&state).unwrap();
         let signer = Address([1; 20]);
-        let wal = source.path().join("consensus.wal");
+        let wal = source.join("consensus.wal");
         store
             .bind_identity(b"old-peer", StoreIdentity::LocalSigner(signer), &wal)
             .unwrap();
         assert!(store.require_replica_identity(b"old-peer").is_err());
         store.mark_started().unwrap();
         store.save_synced(5, BlockId([41; 32]), b"scratch").unwrap();
-        for height in 1..=4 {
+        for height in 1..=tip {
             let raw = vec![height as u8];
             let mut decision = sample_decision();
             decision.height = height;
@@ -660,6 +705,102 @@ mod tests {
             state = store.complete(&state, &decision, &[raw], &[]).unwrap();
         }
 
+        (store, state)
+    }
+
+    fn policy(
+        state: &ChainState,
+        indexed_height: Option<u64>,
+        duration: u64,
+    ) -> retention::RetentionPolicy {
+        serde_json::from_value(serde_json::json!({
+            "schema_version":1,
+            "height":state.height.to_string(),
+            "last_block_nanos":state.time_nanos.to_string(),
+            "block_hash":hex::encode(state.hash.unwrap()),
+            "app_hash":hex::encode(&state.app_hash),
+            "indexed_height":indexed_height,
+            "evidence":{"max_age_duration":duration.to_string(),"max_age_num_blocks":"1"}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn pruning_has_bounded_writer_turns_and_preserves_the_requested_tail() {
+        let source = tempfile::tempdir().unwrap();
+        let (store, state) = validator_history(source.path(), 70);
+        let prune = || store.prune_batch(4, policy(&state, None, 1)).unwrap();
+        assert_eq!(prune(), 64);
+        assert_eq!(store.history_floor().unwrap(), 65);
+        assert_eq!(prune(), 2);
+        assert_eq!(prune(), 0);
+        assert_eq!(store.history_floor().unwrap(), 67);
+        assert!(store.transaction(&tx_hash(&[66])).unwrap().is_none());
+        assert!(store.transaction(&tx_hash(&[67])).unwrap().is_some());
+        assert!(store.transaction(&tx_hash(&[70])).unwrap().is_some());
+    }
+
+    #[test]
+    fn online_pruning_rejects_stale_checkpoints_and_pending_writes() {
+        let source = tempfile::tempdir().unwrap();
+        let (store, mut state) = validator_history(source.path(), 4);
+        assert!(store.prune_batch(2, policy(&state, Some(5), 1)).is_err());
+        let hash = state.hash;
+        state.hash = Some([255; 32]);
+        assert!(store.prune_batch(2, policy(&state, None, 1)).is_err());
+        state.hash = hash;
+        let mut next = sample_decision();
+        next.height = 5;
+        next.time_nanos = 60;
+        next.previous_hash = state.hash;
+        store.stage(&next, &[]).unwrap();
+        assert!(store.prune_batch(2, policy(&state, None, 1)).is_err());
+        assert_eq!(store.pending().unwrap().unwrap().height, 5);
+        store.complete(&state, &next, &[], &[]).unwrap();
+        assert!(store.prune_batch(2, policy(&state, None, 1)).is_err());
+        assert_eq!(store.history_floor().unwrap(), 1);
+        assert!(store.transaction(&tx_hash(&[1])).unwrap().is_some());
+    }
+
+    #[test]
+    fn online_pruning_preserves_signer_context_and_restarts_at_new_floor() {
+        let source = tempfile::tempdir().unwrap();
+        let (store, state) = validator_history(source.path(), 4);
+        let policy =
+            |indexed_height, max_age_duration| policy(&state, indexed_height, max_age_duration);
+        let keep = 2;
+        assert_eq!(store.prune_batch(keep, policy(Some(0u64), 1)).unwrap(), 0);
+        assert_eq!(store.prune_batch(keep, policy(Some(4), 30)).unwrap(), 0);
+        assert_eq!(store.prune_batch(keep, policy(Some(2), 1)).unwrap(), 1);
+        assert!(store.block(2).unwrap().is_some());
+        assert_eq!(store.prune_batch(keep, policy(None, 1)).unwrap(), 1);
+        assert_eq!(store.prune_batch(keep, policy(None, 1)).unwrap(), 0);
+        assert!(store.transaction(&tx_hash(&[2])).unwrap().is_none());
+        assert!(store.transaction(&tx_hash(&[3])).unwrap().is_some());
+        std::fs::write(source.path().join("consensus.wal"), b"wal").unwrap();
+        drop(store);
+        let restarted = Store::open(source.path()).unwrap();
+        assert!(
+            restarted
+                .bind_identity(
+                    b"old-peer",
+                    StoreIdentity::LocalSigner(Address([1; 20])),
+                    &source.path().join("consensus.wal")
+                )
+                .unwrap()
+        );
+        assert_eq!(restarted.state_and_floor().unwrap().1, 3);
+        assert_eq!(
+            restarted.evidence_context(2).unwrap().unwrap(),
+            (30, validators())
+        );
+    }
+
+    #[test]
+    fn pruning_preserves_historical_evidence_and_snapshots_exclude_local_state() {
+        let source = tempfile::tempdir().unwrap();
+        let (mut store, state) = validator_history(source.path(), 4);
+        let wal = source.path().join("consensus.wal");
         assert!(store.prune_before(3, &state, 2, 19).is_err());
         assert!(store.prune_before(3, &state, 1, 20).is_err());
         assert_eq!(store.history_floor().unwrap(), 1);

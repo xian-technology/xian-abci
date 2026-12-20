@@ -533,6 +533,12 @@ mod tests {
             XianSigner::connect_remote(&socket, domain, public.clone(), peer.clone(), head, start)
         };
         let active = signer(0, SignerStart::First).await.unwrap();
+        let observer = active.observer();
+        assert!(observer.status(None).session_up);
+        assert_eq!(
+            observer.status(None).mode,
+            crate::consensus::telemetry::Mode::Remote
+        );
         assert!(
             signer(0, SignerStart::First).await.is_err(),
             "standby signed concurrently"
@@ -548,7 +554,10 @@ mod tests {
             expected.signature.as_bytes(),
             signature.signature.as_bytes()
         );
+        assert_eq!(observer.status(None).last_prevote_height, 1);
+        assert_eq!(observer.status(None).failures_total, 0);
         assert!(active.sign_vote(vote(address, 9)).await.is_err());
+        assert_eq!(observer.status(None).failures_total, 1);
         assert!(
             active
                 .sign_validator_proof(public.as_bytes().to_vec(), b"other-peer".to_vec())
@@ -561,6 +570,9 @@ mod tests {
         let mut failure = active.remote_signer_failure().unwrap();
         assert!(active.sign_vote(vote(address, 8)).await.is_err());
         failure.wait_for(|&failed| failed).await.unwrap();
+        assert!(!observer.status(None).session_up);
+        assert_eq!(observer.status(None).failures_total, 2);
+        assert_eq!(observer.status(None).last_prevote_height, 1);
         let server = services().unwrap();
         let listener = bind(&socket).await.unwrap();
         let running = tokio::spawn(async move { server.run(listener).await });
@@ -570,6 +582,10 @@ mod tests {
         );
         assert!(signer(0, SignerStart::CertifiedCheckpoint).await.is_err());
         let restarted = signer(0, SignerStart::WalRestart).await.unwrap();
+        let restart_status = restarted.observer().status(None);
+        assert!(restart_status.session_up);
+        assert_eq!(restart_status.last_prevote_height, 0);
+        assert_eq!(restart_status.failures_total, 0);
         assert!(restarted.sign_vote(vote(address, 9)).await.is_err());
         let retry = restarted
             .sign_vote(vote(address, 8))

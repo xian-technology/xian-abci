@@ -738,7 +738,7 @@ async fn sync_submissions_overlap_execution_but_wait_through_publication() {
     use crate::abci::{Application, wire};
     use crate::backend::Backend;
     use crate::config::Genesis;
-    use crate::consensus::{Address, PrivateKey, Validator, ValidatorSet};
+    use crate::consensus::{PrivateKey, Validator, ValidatorSet, XianSigner};
     use crate::store::Store;
     use prost::Message;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -795,8 +795,8 @@ async fn sync_submissions_overlap_execution_but_wait_through_publication() {
         }
     });
     let application = Application::connect(&socket).await.unwrap();
-    let public = PrivateKey::from([5; 32]).public_key();
-    let address = Address::from_public_key(&public);
+    let signer = XianSigner::new([0; 32], PrivateKey::from([5; 32]));
+    let public = signer.public_key().clone();
     let genesis = Genesis {
         document: json!({"chain_id": "test"}),
         chain_id: "test".into(),
@@ -815,7 +815,7 @@ async fn sync_submissions_overlap_execution_but_wait_through_publication() {
         admission,
         Store::open(home.path()).unwrap(),
         genesis,
-        (Some(address), "peer".into(), "test".into()),
+        (Some(&signer), "peer".into(), "test".into()),
         network,
         outbound,
     ));
@@ -987,4 +987,46 @@ async fn binary_broadcast_rejects_empty_or_ambiguous_submissions() {
             .unwrap();
         assert!(call(request).await["error"].is_object());
     }
+}
+
+#[tokio::test]
+async fn status_distinguishes_a_replica_from_a_stalled_validator() {
+    let response = call(Request::get("/status").body(Body::empty()).unwrap()).await;
+    assert_eq!(
+        response["result"]["signing"],
+        json!({
+            "mode":"replica", "expected":false, "session_up":false, "expected_since_height":0,
+            "last_prevote_height":0, "last_precommit_height":0, "failures_total":0
+        })
+    );
+}
+
+#[tokio::test]
+async fn signer_metrics_share_one_openmetrics_document_with_consensus() {
+    let service = metrics_router(Arc::new(TestChain::default()));
+    let response = service
+        .oneshot(Request::get("/metrics").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), MAX_BODY_BYTES)
+        .await
+        .unwrap();
+    let output = std::str::from_utf8(&bytes).unwrap();
+    for line in [
+        "xian_validator_head_height 9",
+        "xian_validator_catching_up 0",
+        "xian_validator_expected 0",
+        "xian_validator_expected_since_height 0",
+        "xian_validator_last_prevote_height 0",
+        "xian_validator_last_precommit_height 0",
+        "xian_validator_remote 0",
+        "xian_validator_session_up 0",
+        "# TYPE xian_validator_signing_failures counter",
+        "xian_validator_signing_failures_total 0",
+        "# EOF",
+    ] {
+        assert_eq!(output.lines().filter(|l| *l == line).count(), 1, "{line}");
+    }
+    assert_eq!(output.lines().last(), Some("# EOF"));
 }
