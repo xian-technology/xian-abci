@@ -761,3 +761,32 @@ def test_simulation_applies_committed_minimums_to_signed_wire(chain):
             "metadata": {"signature": "0" * 128},
         }
         assert estimate["chi_used"] == minimums.required(len(transaction_bytes(signed)))
+
+
+def test_shutdown_keeps_snapshot_pinned_until_worker_returns():
+    from abci.malachite_server import _stop
+
+    async def run():
+        service = _BlockingQuerySimulationService(timeout_ms=5000)
+        prepared = service.prepare_encoded_transaction(ENCODED)
+        started = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        original = prepared.simulator.simulate_in_rust
+
+        def simulate(*args, **kwargs):
+            loop.call_soon_threadsafe(started.set)
+            return original(*args, **kwargs)
+
+        prepared.simulator.simulate_in_rust = simulate
+        query = asyncio.create_task(prepared.run())
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            await _stop()
+            assert query.cancelled()
+            assert service._active_requests == 1
+        finally:
+            service.release.set()
+            await loop.shutdown_default_executor()
+        assert service._active_requests == 0
+
+    asyncio.run(run())

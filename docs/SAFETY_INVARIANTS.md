@@ -87,7 +87,13 @@ This file records the runtime properties that must hold before an
 - A host fault during FinalizeBlock discards every pending block write and
   staged root before the ABCI server shuts down all connections. A partial
   block must not become visible to later queries or be committed on retry.
-  Shutdown cancellation must not recursively start another global shutdown.
+  Transfer finalization observes queued cancellation even if the worker has
+  already finished. The transition lock stays held through worker completion
+  and rollback. A completed FinalizeBlock still requires a separate Commit.
+- Signals and consensus disconnects share one shutdown. The server waits for
+  handler cleanup and executor threads before closing application storage.
+  A simulation keeps its snapshot pinned until the worker returns, even if
+  the query timed out or the server cancelled the request.
 - A committed block's height and app hash must become durable in the same LMDB
   transaction as its state writes. `Info` must never advertise metadata for
   state that was not committed, and startup must repair the compatibility JSON

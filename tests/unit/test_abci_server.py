@@ -73,7 +73,7 @@ class MalachiteServerTests(unittest.IsolatedAsyncioTestCase):
                         release_query.set()
                         self.assertEqual((await read_call).query.value, b"committed")
                         self.assertEqual(await asyncio.wait_for(read_reader.read(), timeout=1), b"")
-                        stop.assert_not_awaited()
+                        stop.assert_not_called()
                     finally:
                         release_query.set()
                         for connection in (read_writer, writer):
@@ -148,6 +148,7 @@ class AbciServerHandlerTests(unittest.IsolatedAsyncioTestCase):
 
         writer.close.assert_called_once()
         writer.wait_closed.assert_awaited_once()
+        await server._stopping
         stop.assert_awaited_once()
 
     async def test_truncated_request_closes_connection_without_dispatch(self):
@@ -167,7 +168,7 @@ class AbciServerHandlerTests(unittest.IsolatedAsyncioTestCase):
                 app.malachite_info.assert_not_awaited()
                 writer.write.assert_not_called()
                 writer.wait_closed.assert_awaited_once()
-                stop.assert_not_awaited()
+                stop.assert_not_called()
 
     async def test_shutdown_cancellation_does_not_start_recursive_global_shutdown(self):
         server = MalachiteApplicationServer(AsyncMock(), "unused")
@@ -183,7 +184,7 @@ class AbciServerHandlerTests(unittest.IsolatedAsyncioTestCase):
                 await connection
 
         writer.close.assert_called_once()
-        stop.assert_not_awaited()
+        stop.assert_not_called()
 
     async def test_cancellation_while_closing_does_not_restart_global_shutdown(self):
         server = MalachiteApplicationServer(AsyncMock(), "unused")
@@ -196,7 +197,7 @@ class AbciServerHandlerTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(asyncio.CancelledError):
                 await server._handler(reader, writer)
 
-        stop.assert_not_awaited()
+        stop.assert_not_called()
 
 
 class StopTests(unittest.IsolatedAsyncioTestCase):
@@ -213,3 +214,41 @@ class StopTests(unittest.IsolatedAsyncioTestCase):
         await _stop()
 
         self.assertTrue(task.cancelled())
+
+
+def test_signal_waits_for_cancelled_handlers_before_closing_storage(monkeypatch):
+    import signal
+
+    loop = asyncio.new_event_loop()
+    callbacks = {}
+    events = []
+
+    def register(sig, callback, *args):
+        callbacks[sig] = lambda: callback(*args)
+
+    async def handler():
+        try:
+            await asyncio.Future()
+        finally:
+            # Give the listener time to exit first. Cleanup still owns state.
+            callbacks[signal.SIGINT]()
+            for _ in range(5):
+                await asyncio.sleep(0)
+            events.append("rollback")
+
+    async def serve():
+        asyncio.create_task(handler())
+        loop.call_soon(callbacks[signal.SIGTERM])
+        await asyncio.Future()
+
+    async def close():
+        events.append("close")
+
+    app = AsyncMock()
+    app.close = close
+    server = MalachiteApplicationServer(app, "unused")
+    monkeypatch.setattr(asyncio, "new_event_loop", lambda: loop)
+    monkeypatch.setattr(loop, "add_signal_handler", register)
+    monkeypatch.setattr(server, "_start", serve)
+    assert server.run() == 0
+    assert events == ["rollback", "close"]

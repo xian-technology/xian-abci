@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 from collections.abc import Callable
+from contextvars import copy_context
 from dataclasses import dataclass, replace
 from enum import Enum, auto
 from typing import TypeVar
@@ -626,12 +627,14 @@ class QuerySimulationService:
                 message="Prepared simulation has already been run.",
             )
         # The slot stays taken until the run finishes, even after a timeout.
-        running = asyncio.ensure_future(asyncio.to_thread(prepared.run_in_rust))
-        running.add_done_callback(prepared.reservation.release)
+        # Shutdown cancels every Task. Tie the pinned snapshot to the actual
+        # executor future, not a cancellable Task wrapping the thread.
+        running = None
         try:
-            outcome = await asyncio.wait_for(
-                asyncio.shield(running), timeout=self.timeout_ms / 1000
+            running = asyncio.get_running_loop().run_in_executor(
+                None, copy_context().run, prepared.run_in_rust
             )
+            return await asyncio.wait_for(asyncio.shield(running), timeout=self.timeout_ms / 1000)
         except TimeoutError:
             logger.bind(
                 **build_log_fields(
@@ -644,7 +647,11 @@ class QuerySimulationService:
                 payload=prepared.payload,
                 message=(f"Simulation timed out on this node after {self.timeout_ms} ms"),
             )
-        return outcome
+        finally:
+            if running is None or running.done():
+                prepared.reservation.release()
+            else:
+                running.add_done_callback(prepared.reservation.release)
 
     def close(self) -> None:
         return None

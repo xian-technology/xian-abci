@@ -45,6 +45,13 @@ class MalachiteApplicationServer:
         self._has_consensus = False
         self._has_admission = False
         self._readers = 0
+        self._stopping = None
+
+    def _request_stop(self, loop):
+        # A second signal must not cancel the first shutdown's cleanup.
+        if self._stopping is None:
+            self._stopping = loop.create_task(_stop())
+        return self._stopping
 
     def run(self) -> int:
         """Serve the private application socket until shutdown."""
@@ -52,8 +59,8 @@ class MalachiteApplicationServer:
         asyncio.set_event_loop(loop)
         exit_code = 0
         try:
-            loop.add_signal_handler(signal.SIGINT, lambda: asyncio.create_task(_stop()))
-            loop.add_signal_handler(signal.SIGTERM, lambda: asyncio.create_task(_stop()))
+            loop.add_signal_handler(signal.SIGINT, self._request_stop, loop)
+            loop.add_signal_handler(signal.SIGTERM, self._request_stop, loop)
             logger.info(" ~ running app - press CTRL-C to stop ~")
             loop.run_until_complete(self._start())
         except asyncio.exceptions.CancelledError:
@@ -67,8 +74,11 @@ class MalachiteApplicationServer:
                 errno=errno if type(errno) is int else None,
             ).error("ABCI server startup failed")
             logger.warning(" ... shutting down")
-            loop.run_until_complete(_stop())
         finally:
+            # The listener can exit before a cancelled consensus handler
+            # has drained its worker and rolled back the block.
+            loop.run_until_complete(self._request_stop(loop))
+            loop.run_until_complete(loop.shutdown_default_executor())
             close_handler = getattr(self.app, "close", None)
             if inspect.iscoroutinefunction(close_handler):
                 loop.run_until_complete(close_handler())
@@ -115,7 +125,7 @@ class MalachiteApplicationServer:
                 await writer.wait_closed()
             if owns_consensus:
                 # Restart both stores together after losing the only writer.
-                await _stop()
+                self._request_stop(asyncio.get_running_loop())
 
     async def _handshake(self, reader, writer):
         async with asyncio.timeout(HANDSHAKE_TIMEOUT):
