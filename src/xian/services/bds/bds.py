@@ -477,12 +477,12 @@ class BDS:
             and not self._catchup_task.done()
         )
 
-    async def _verified_database(self, query: str, value: str | int, *identity: str) -> bool:
+    async def _verified_database(self, query: str, height: int, *identity: str) -> bool:
         return (
             await self.db.fetchval(
                 query,
                 (
-                    value,
+                    height,
                     self._genesis_sha256,
                     str(sql.SCHEMA_VERSION),
                     json.dumps(current_execution_policy(), sort_keys=True),
@@ -529,21 +529,26 @@ class BDS:
 
     async def graphql_readiness(self, *, probe: str, current_block_height: int | None) -> dict:
         """Check the verified follower and its live reader without rescanning history."""
-        if not self._chain_id or not self.index_ready or current_block_height is None:
+        identity = self._retention_tip
+        if not self._chain_id or identity is None or current_block_height is None:
             return {"ready": False}
         status = await self._get_status(current_block_height, verify_history=False)
-        if not status["worker_running"] or status["alerts"] or status["index_height_delta"] != 0:
+        if status["alerts"] or status["index_height_delta"] != 0:
             return {"ready": False}
         reader_matches = await self._verified_database(
-            sql.verify_graphql_reader(), "xian-graphql-" + probe
+            sql.verify_graphql_reader(), current_block_height, *identity, "xian-graphql-" + probe
         )
-        if reader_matches is not True or not self.index_ready:
+        if (
+            not reader_matches
+            or not self._can_confirm_height()
+            or (self._indexed_height, self._retention_tip) != (current_block_height, identity)
+        ):
             return {"ready": False}
         return {
             "ready": True,
             "probe": probe,
             "height": current_block_height,
-            "block_hash": status["indexed"]["indexed_block_hash"],
+            "block_hash": identity[0],
             "chain_id": self._chain_id,
             "genesis_sha256": self._genesis_sha256,
             "schema_version": sql.SCHEMA_VERSION,

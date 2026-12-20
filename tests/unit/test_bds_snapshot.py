@@ -401,7 +401,7 @@ def balance_of(address): return balances[address]
         self.assertEqual((await self.bds.get_block(13))["block_hash"], "BLOCK-13")
         self.assertTrue(self.bds.index_ready)
 
-    async def test_retention_rechecks_database_identity_and_committed_follower_tip(self):
+    async def _start_verified_tip(self):
         await self.bds.initialize_storage(_chain_genesis(), reset=True)
         block = BdsBlockPayload(
             block_meta={"height": 1, "hash": "BLOCK-1", "nanos": 1},
@@ -412,22 +412,44 @@ def balance_of(address): return balances[address]
         self.bds._reindexer = Mock()
         self.bds._reindexer.index_checkpoint = AsyncMock(return_value=("BLOCK-1", "APP-1"))
         await self.bds._refresh_indexed_height()
-        with patch.object(self.bds, "_catchup_task") as task:
-            task.done.return_value = False
-            self.assertEqual(await self.bds.retention_height(4), 1)
-            await self.bds.db.execute(
-                "UPDATE bds_meta SET value = 'other' WHERE key = 'genesis_sha256'"
-            )
-            self.assertEqual(await self.bds.retention_height(4), 0)
-            await self.bds.db.execute(
-                "UPDATE bds_meta SET value = $1 WHERE key = 'genesis_sha256'",
-                [genesis_sha256(_chain_genesis())],
-            )
-            self.assertEqual(await self.bds.retention_height(4), 1)
-            await self.bds.db.execute("UPDATE blocks SET block_hash = 'OTHER' WHERE height = 1")
-            self.assertEqual(await self.bds.retention_height(4), 0)
-            await self.bds.db.execute("DELETE FROM blocks WHERE height = 1")
-            self.assertEqual(await self.bds.retention_height(4), 0)
+        task = self.enterContext(patch.object(self.bds, "_catchup_task"))
+        task.done.return_value = False
+
+    async def test_graphql_rechecks_live_tip_after_database_replacement(self):
+        await self._start_verified_tip()
+        probe = uuid4().hex
+        reader = await asyncpg.connect(
+            os.environ["XIAN_TEST_BDS_DSN"],
+            server_settings={"application_name": "xian-graphql-" + probe},
+        )
+        self.addAsyncCleanup(reader.close)
+
+        async def ready():
+            response = await self.bds.graphql_readiness(probe=probe, current_block_height=1)
+            return response["ready"]
+
+        self.assertTrue(await ready())
+        await self.bds.db.execute("UPDATE blocks SET app_hash = 'OTHER' WHERE height = 1")
+        self.assertFalse(await ready())
+        await self.bds.db.execute("UPDATE blocks SET app_hash = 'APP-1' WHERE height = 1")
+        self.assertTrue(await ready())
+
+    async def test_retention_rechecks_database_identity_and_committed_follower_tip(self):
+        await self._start_verified_tip()
+        self.assertEqual(await self.bds.retention_height(4), 1)
+        await self.bds.db.execute(
+            "UPDATE bds_meta SET value = 'other' WHERE key = 'genesis_sha256'"
+        )
+        self.assertEqual(await self.bds.retention_height(4), 0)
+        await self.bds.db.execute(
+            "UPDATE bds_meta SET value = $1 WHERE key = 'genesis_sha256'",
+            [genesis_sha256(_chain_genesis())],
+        )
+        self.assertEqual(await self.bds.retention_height(4), 1)
+        await self.bds.db.execute("UPDATE blocks SET block_hash = 'OTHER' WHERE height = 1")
+        self.assertEqual(await self.bds.retention_height(4), 0)
+        await self.bds.db.execute("DELETE FROM blocks WHERE height = 1")
+        self.assertEqual(await self.bds.retention_height(4), 0)
 
     async def test_native_follower_checks_existing_tip_even_without_a_new_block(self):
         genesis = _chain_genesis()

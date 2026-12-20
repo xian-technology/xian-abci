@@ -119,6 +119,7 @@ class BdsWorkerTests(unittest.IsolatedAsyncioTestCase):
         with TemporaryDirectory() as spool_dir:
             bds = _RecordingBDS(spool_dir, indexed_height=9)
             bds.follow_chain_start({"chain_id": "local"})
+            bds._retention_tip = ("B" * 64, "A" * 64)
             bds._history_checked = True
             bds._catchup_task = asyncio.current_task()
             bds.db.fetchrow = AsyncMock(
@@ -145,12 +146,32 @@ class BdsWorkerTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("xian-graphql-" + probe, bds.db.fetchval.await_args.args[1])
             for height in (8, 10, None):
                 self.assertEqual(await check(height), {"ready": False})
+            bds._chain_id = ""
+            self.assertEqual(await check(), {"ready": False})
+            bds._chain_id = "local"
+            bds._retention_tip = None
+            self.assertEqual(await check(), {"ready": False})
+            bds._retention_tip = ("B" * 64, "A" * 64)
+            _legacy_spool(bds, _payload(8, "B"))
+            bds.config = BdsConfig(spool_warn_entries=1)
+            self.assertEqual(await check(), {"ready": False})
+            bds.clear_spool()
             bds.db.fetchval.return_value = False
             self.assertEqual(await check(), {"ready": False})
             bds.db.fetchval.return_value = True
-            bds._indexing_error = "catch-up failure"
+
+            async def fail_during_probe(*_args):
+                bds._indexing_error = "catch-up failure"
+                return True
+
+            bds.db.fetchval.side_effect = fail_during_probe
+            self.assertEqual(await check(), {"ready": False})
+            bds.db.fetchval.side_effect = None
             self.assertEqual(await check(), {"ready": False})
             bds._indexing_error = None
+            bds._indexed_height = 10
+            self.assertEqual(await check(), {"ready": False})
+            bds._indexed_height = 9
             bds._history_checked = False
             self.assertEqual(await check(), {"ready": False})
             bds._history_checked = True
