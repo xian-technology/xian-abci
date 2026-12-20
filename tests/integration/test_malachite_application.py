@@ -5,8 +5,8 @@ from tempfile import TemporaryDirectory
 
 import pytest
 from abci_node import CHAIN_ID, FOUNDER, local_genesis, signed_tx
-from node_requests import init_request
 from google.protobuf.timestamp_pb2 import Timestamp
+from node_requests import init_request
 from pqcrypto.sign import ml_dsa_65
 from xian_accounts import Ed25519Account
 from xian_vm_core import LmdbStorageError
@@ -286,6 +286,21 @@ def test_failed_commit_hides_the_finalized_transfer_until_retry(tmp_path, monkey
     asyncio.run(run())
 
 
+async def assert_transfer_replays_once(app, request, recipient):
+    assert app.client.raw_driver.pending_items() == []
+    assert app.current_block_meta is None
+    finalized = await app.finalize_decided_block(request)
+    assert finalized.tx_results[0].code == 0
+    await app.commit_decided_block(
+        native.CommitBlock(
+            checkpoint=native.Checkpoint(height=1, app_hash=finalized.app_hash),
+            block_id=request.block.hash,
+        )
+    )
+    assert app.nonce_storage.get_nonce(FOUNDER.public_key) == 0
+    assert app.client.raw_driver.get(f"currency.balances:{recipient}") == 1
+
+
 @pytest.mark.parametrize(
     "read",
     ["xian.account_registry.AccountRegistry._record", "xian.nonce.NonceStorage.get_nonce"],
@@ -310,17 +325,42 @@ def test_admission_storage_fault_aborts_decided_block_and_allows_replay(
                 with pytest.raises(LmdbStorageError, match="failed committed read"):
                     await app.finalize_decided_block(request)
             assert (await app.info(RequestInfo())).last_block_app_hash == parent.app_hash
-            assert app.client.raw_driver.pending_items() == []
-            finalized = await app.finalize_decided_block(request)
-            assert finalized.tx_results[0].code == 0
-            await app.commit_decided_block(
-                native.CommitBlock(
-                    checkpoint=native.Checkpoint(height=1, app_hash=finalized.app_hash),
-                    block_id=request.block.hash,
-                )
-            )
-            assert app.nonce_storage.get_nonce(FOUNDER.public_key) == 0
-            assert app.client.raw_driver.get(f"currency.balances:{recipient}") == 1
+            await assert_transfer_replays_once(app, request, recipient)
+        finally:
+            await app.close()
+
+    asyncio.run(run())
+
+
+def test_cancelled_transfer_rolls_back_before_replay(tmp_path, monkeypatch):
+    genesis = make_genesis(tmp_path)
+
+    async def run():
+        app = await Xian.create(Constants(tmp_path))
+        try:
+            init = init_request(genesis)
+            parent = await app.init_chain(init)
+            recipient = Ed25519Account("22" * 32).public_key
+            request = transfer_block(init, parent, recipient)
+            balance = RequestQuery(path=f"/get/currency.balances:{recipient}")
+            before = await app.query(balance)
+            loop = asyncio.get_running_loop()
+            process = app.tx_processor.process_block
+
+            def interrupt(*args, **kwargs):
+                result = process(*args, **kwargs)
+                # Interrupt the waiting consensus task after the VM staged
+                # its payment but before the worker delivers its receipts.
+                loop.call_soon_threadsafe(block.cancel)
+                return result
+
+            with monkeypatch.context() as patch:
+                patch.setattr(app.tx_processor, "process_block", interrupt)
+                block = asyncio.create_task(app.finalize_decided_block(request))
+                with pytest.raises(asyncio.CancelledError):
+                    await block
+            assert await app.query(balance) == before
+            await assert_transfer_replays_once(app, request, recipient)
         finally:
             await app.close()
 

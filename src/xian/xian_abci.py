@@ -522,7 +522,7 @@ class Xian:
                 )
             self.profiler.end_block(app_hash=res.app_hash.hex())
             return res
-        except Exception as exc:
+        except (Exception, asyncio.CancelledError) as exc:
             self._discard_pending_commit_driver_state()
             self.state_root_cache.rollback()
             self.profiler.end_block(error=f"{type(exc).__name__}: {exc}")
