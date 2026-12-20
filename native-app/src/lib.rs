@@ -199,11 +199,18 @@ impl Replica {
 fn execute_batch(
     executor: BlockExecutor,
     meta: &BlockMeta,
-    batch: &[admission::Admitted],
+    batch: &[admission::Entry],
     services: &mut system::System<'_>,
 ) -> Result<Vec<wire::ExecTxResult>> {
     let mut tx_results = Vec::with_capacity(batch.len());
     for entry in batch {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(message) => {
+                tx_results.push(receipt::refused(message));
+                continue;
+            }
+        };
         let outcome = executor
             .execute(&entry.tx)
             .map_err(|Stop::Fault(message)| anyhow::Error::msg(message))?;
@@ -213,12 +220,12 @@ fn execute_batch(
     Ok(tx_results)
 }
 
-fn stage_nonces(view: &StateView, batch: Vec<admission::Admitted>) -> Result<()> {
+fn stage_nonces(view: &StateView, batch: Vec<admission::Entry>) -> Result<()> {
     let mut overlay = view
         .overlay()
         .lock()
         .map_err(|_| anyhow::anyhow!("poisoned overlay"))?;
-    for entry in batch {
+    for entry in batch.into_iter().flatten() {
         let key = nonce_key(entry.tx.sender());
         let value = encode_stored_value(&VmValue::Int(entry.nonce.into()))
             .map_err(|error| anyhow::anyhow!("{error}"))?;

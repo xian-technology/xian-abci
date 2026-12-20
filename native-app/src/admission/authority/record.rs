@@ -5,7 +5,7 @@ use serde_json::Value;
 use sha3::{Digest, Sha3_256};
 use xian_vm_core::{VmValue as V, validator::decode_stored_value};
 
-use super::decode_hex;
+use super::{BAD_FIELDS, BAD_HEX, decode_hex, exact_fields};
 
 pub(super) struct Keys {
     pub ed: [u8; 32],
@@ -20,13 +20,16 @@ pub(super) struct Record {
 
 type Entries = [(V, V)];
 
-fn fields(value: &V, size: usize) -> Result<&Entries> {
+fn fields<'a>(value: &'a V, names: &[&str]) -> Result<&'a Entries> {
     let V::Dict(entries) = value else {
-        bail!("expected account dictionary")
+        bail!(BAD_FIELDS)
     };
     ensure!(
-        entries.len() == size,
-        "unexpected or missing account fields"
+        entries.len() == names.len()
+            && entries
+                .iter()
+                .all(|(k, _)| matches!(k, V::String(name) if names.contains(&name.as_str()))),
+        BAD_FIELDS
     );
     Ok(entries)
 }
@@ -35,25 +38,26 @@ fn field<'a>(entries: &'a Entries, name: &str) -> Result<&'a V> {
     entries
         .iter()
         .find_map(|(k, v)| matches!(k, V::String(key) if key == name).then_some(v))
-        .context("missing account field")
+        .context(BAD_FIELDS)
 }
 
 fn key<const N: usize>(entries: &Entries, name: &str) -> Result<[u8; N]> {
     let V::String(text) = field(entries, name)? else {
-        bail!("expected key text")
+        bail!(BAD_HEX)
     };
     decode_hex(text)
 }
 
 impl Keys {
     fn parse(value: &V) -> Result<Self> {
-        let entries = fields(value, 2)?;
+        let entries = fields(value, &["ed25519", "ml_dsa_65"])?;
         let ed = key(entries, "ed25519")?;
-        ensure!(crate::valid_ed25519(ed), "invalid account public key");
-        Ok(Self {
-            ed,
-            pq: key(entries, "ml_dsa_65")?,
-        })
+        let pq = key(entries, "ml_dsa_65")?;
+        ensure!(
+            crate::valid_ed25519(ed),
+            "Ed25519 key must be canonical and prime order"
+        );
+        Ok(Self { ed, pq })
     }
 
     fn distinct(&self, other: &Self) -> bool {
@@ -63,32 +67,32 @@ impl Keys {
 
 impl Record {
     pub fn parse(value: &V) -> Result<Self> {
-        let entries = fields(value, 4)?;
+        let entries = fields(value, &["version", "epoch", "active", "recovery"])?;
         ensure!(
             field(entries, "version")? == &V::Int(1.into()),
             "unsupported account record version"
         );
-        let V::Int(epoch) = field(entries, "epoch")? else {
-            bail!("expected unsigned account epoch")
-        };
         let active = Keys::parse(field(entries, "active")?)?;
         let recovery = Keys::parse(field(entries, "recovery")?)?;
+        let V::Int(epoch) = field(entries, "epoch")? else {
+            bail!("expected unsigned 64-bit integer")
+        };
+        let epoch = epoch
+            .try_into()
+            .context("expected unsigned 64-bit integer")?;
         ensure!(
             active.distinct(&recovery),
             "active and recovery keys must be distinct"
         );
         Ok(Self {
-            epoch: epoch.try_into()?,
+            epoch,
             active,
             recovery,
         })
     }
 
     pub fn proposed(kwargs: &Value) -> Result<Self> {
-        ensure!(
-            kwargs.as_object().is_some_and(|obj| obj.len() == 1),
-            "expected a single replacement record"
-        );
+        exact_fields(kwargs, &["record"])?;
         let bytes = serde_json::to_vec(&kwargs["record"])?;
         let stored = decode_stored_value(&bytes).map_err(|e| anyhow::anyhow!("{e}"))?;
         Self::parse(&stored)
@@ -105,10 +109,6 @@ impl Record {
     }
 
     pub fn check_replacement(&self, next: &Self) -> Result<()> {
-        ensure!(
-            self.epoch.checked_add(1) == Some(next.epoch),
-            "invalid next key epoch"
-        );
         for old in [&self.active, &self.recovery] {
             ensure!(
                 old.distinct(&next.active) && old.distinct(&next.recovery),

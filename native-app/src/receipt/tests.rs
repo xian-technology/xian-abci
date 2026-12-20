@@ -237,3 +237,16 @@ fn bytearray_and_bytes_escape_apostrophes_differently() {
         r#"Exception(bytearray(b"\'"), b"'")"#
     );
 }
+
+#[test]
+fn refusal_matches_python_json_and_leaves_other_fields_unset() {
+    let data = br#"{"error": "a \"\\\n\u007f\u00e9\ud83d\udc51"}"#;
+    assert_eq!(
+        refused("a \"\\\n\x7fé👑"),
+        ExecTxResult {
+            code: 1,
+            data: data.to_vec().into(),
+            ..Default::default()
+        }
+    );
+}

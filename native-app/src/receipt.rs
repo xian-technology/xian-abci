@@ -13,6 +13,19 @@ use xian_vm_core::{VmEvent, VmValue};
 mod printable;
 mod text;
 
+// Python's json.dumps({"error": message}) includes one space after the
+// colon and escapes non-ASCII text. These bytes are part of the decision.
+pub(crate) fn refused(message: &str) -> ExecTxResult {
+    let mut data = String::from(r#"{"error": "#);
+    write_json(&mut data, &Value::String(message.into()));
+    data.push('}');
+    ExecTxResult {
+        code: 1,
+        data: data.into_bytes().into(),
+        ..Default::default()
+    }
+}
+
 pub(crate) fn paid(
     document: &Value,
     meta: &BlockMeta,

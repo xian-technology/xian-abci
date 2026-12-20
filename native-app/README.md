@@ -34,7 +34,9 @@ and reopens native state in Python.
 The account histories use the same signed transactions on both stores.
 They compare accepted and rejected proposals, complete replies, checkpoints
 and every committed key and value. Cases include failed fee reservations,
-stale keys, a restart during rotation and an identical retry.
+stale keys, a restart during rotation and an identical retry. Separate tests
+send rejected batches directly to FinalizeBlock to compare error bytes,
+valid calls in the same batch, fees, nonces and recovery on both stores.
 
 ## Restore an existing local test archive
 
@@ -70,9 +72,9 @@ governance contract and optional chain ID. A missing or mismatched bundle
 stops that block. Correct the inventory and restart both sides of the restore
 from their last durable state.
 
-Preserve the exact bundle files. In particular, object fields inside source
-comments affect generated IR comments in input order. For new source changes
-use plain text comments or omit them.
+Preserve the exact bundle files. Each source change may omit `comment` or
+supply a JSON string, including an empty string. Both applications reject
+other types when loading the inventory.
 
 Activation follows transaction execution and validator selection. The host
 resolves all approvals before applying changes in patch ID order. Each policy
@@ -98,9 +100,12 @@ block, even when execution fails to reserve the fee. The VM applies the
 record change and charges the policy cost. A failed transition leaves the
 previous record in effect.
 
-Contract failures produce receipts and consume admitted nonces.
-Invalid decided transaction inputs stop the replay. The qualification path
-does not reproduce direct FinalizeBlock calls on arbitrary rejected batches.
+ProcessProposal rejects the whole proposal on the first invalid transaction.
+When a caller sends such a batch directly to FinalizeBlock, each admission
+refusal produces a code-1 error receipt in its original position. It consumes
+no block budget, fee or nonce. Valid calls still execute in order. A contract
+failure consumes the admitted nonce and follows the usual metering rules.
+Storage and internal execution errors stop replay.
 
 Enabled optional proof features, live proposal construction, mempool admission,
 queries and simulations remain outside this path.

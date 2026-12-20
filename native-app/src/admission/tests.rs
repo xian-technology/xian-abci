@@ -67,9 +67,16 @@ impl Fixture {
             .unwrap();
     }
 
-    fn refuses(&self, raws: &[Vec<u8>], expected: &str) {
+    fn stops(&self, raws: &[Vec<u8>], expected: &str) {
         let error = admit(&self.view, &self.meta, raws).err().unwrap();
         assert!(format!("{error:#}").contains(expected), "{error:#}");
+        assert!(process(&self.view, &self.meta, raws).is_err());
+    }
+
+    fn refuses(&self, raws: &[Vec<u8>], expected: &str) {
+        let entries = admit(&self.view, &self.meta, raws).unwrap();
+        let error = entries.into_iter().find_map(Result::err).unwrap();
+        assert!(error.contains(expected), "{error}");
         assert!(process(&self.view, &self.meta, raws).is_err());
     }
 }
@@ -118,7 +125,11 @@ fn rechecks_authority_and_committed_nonces_each_block() {
     let raws = [wire(1, 0, 250), wire(2, 0, 250), wire(1, 1024, 400)];
     // No sender has a balance. Only execution decides whether to charge them.
     process(&f.view, &f.meta, &raws).unwrap();
-    let batch = admit(&f.view, &f.meta, &raws).unwrap();
+    let batch = admit(&f.view, &f.meta, &raws)
+        .unwrap()
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
     assert_eq!(batch[0].document["payload"]["nonce"], 0);
     assert_eq!(batch[2].nonce, 1024);
     assert_eq!(batch[2].tx.sender(), batch[0].tx.sender());
@@ -157,7 +168,7 @@ fn enforces_signed_wire_size_minimum_and_governed_changes() {
         "__chi_minimums",
         json!({"min_tx_chi":250,"bytes_per_chi":2}),
     );
-    admit(&f.view, &f.meta, std::slice::from_ref(&raw)).unwrap();
+    process(&f.view, &f.meta, std::slice::from_ref(&raw)).unwrap();
     let minimum = (raw.len() as u64).div_ceil(2);
     f.refuses(&[wire(1, 0, minimum - 1)], &format!("minimum of {minimum}"));
     f.put(
@@ -186,7 +197,7 @@ fn rejects_stale_views_and_unsupported_authority() {
     );
     process(&f.view, &f.meta, &[wire(1, 0, 250)]).unwrap();
     f.view.overlay().lock().unwrap().write("key", None);
-    f.refuses(&[], "committed parent");
+    f.stops(&[], "committed parent");
 }
 
 #[test]
@@ -203,9 +214,16 @@ fn refuses_nonstandard_features_and_invalid_state() {
     let doc: Value = serde_json::from_slice(&hex::decode(&raw).unwrap()).unwrap();
     let sender = doc["payload"]["sender"].as_str().unwrap();
     f.put(&format!("__n.{sender}:"), json!(false));
-    f.refuses(&[raw], "invalid committed nonce");
+    f.refuses(&[wire(1, 0, 249)], "minimum of 250");
+    // A prior refusal must not mask a fatal read in direct finalization.
+    let mixed = [wire(1, 0, 249), raw];
+    let error = admit(&f.view, &f.meta, &mixed).err().unwrap();
+    assert_eq!(error.to_string(), "invalid committed nonce");
+    let refusal = process(&f.view, &f.meta, &mixed).unwrap_err();
+    assert!(refusal.to_string().contains("minimum of 250"));
+    f.stops(&mixed[1..], "invalid committed nonce");
     f.meta.chain_id = VmValue::None;
-    f.refuses(&[], "missing chain ID");
+    f.stops(&[], "missing chain ID");
 }
 
 #[test]
@@ -258,7 +276,7 @@ fn free_metered_preserves_budgets_without_fee_charges_or_rewards() {
     assert!(policy.meter_execution);
     assert!(!policy.charge_fees);
     assert!(!policy.distribute_fee_rewards);
-    admit(&f.view, &f.meta, &[wire(1, 0, 500), wire(1, 1, 400)]).unwrap();
+    process(&f.view, &f.meta, &[wire(1, 0, 500), wire(1, 1, 400)]).unwrap();
     f.refuses(&[wire(1, 0, 249)], "minimum of 250");
     f.refuses(&[wire(1, 0, 501)], "per-transaction limit of 500");
     f.refuses(
@@ -306,4 +324,29 @@ fn both_registry_versions_require_valid_fields_and_feasible_transition_costs() {
         assert!(policy(&f.view).is_err());
         assert!(process(&f.view, &f.meta, &[]).is_err());
     }
+}
+
+#[test]
+fn rejected_inputs_leave_budget_and_nonce_for_later_calls() {
+    let f = Fixture::new();
+    let raws = [
+        wire(1, 0, 500),
+        wire(1, 1, 401),
+        wire(1, 0, 400),
+        wire(1, 1, 400),
+    ];
+    assert!(process(&f.view, &f.meta, &raws).is_err());
+    let batch = admit(&f.view, &f.meta, &raws).unwrap();
+    let [Ok(first), Err(limit), Err(duplicate), Ok(last)] = batch.as_slice() else {
+        panic!("expected two calls and two refusals");
+    };
+    assert_eq!((first.nonce, last.nonce), (0, 1));
+    assert_eq!(
+        limit,
+        "Invalid transaction in block: Block chi_supplied 901 would exceed the chain's per-block limit of 900 chi"
+    );
+    assert_eq!(
+        duplicate,
+        "Invalid transaction in block: Transaction nonce is invalid. Must be greater than 0, got 0"
+    );
 }

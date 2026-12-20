@@ -123,7 +123,9 @@ class History:
         assert expected.status == status
         assert await call(process_proposal=request) == wire.Response(process_proposal=expected)
 
-    async def block(self, txs, *, rejected=(), codes=None):
+    async def block(
+        self, txs, *, rejected=(), codes=None, proposal_status=ResponseProcessProposal.ACCEPT
+    ):
         # Reopen at every height. All proposal checks share the committed parent.
         async with replica(self.home) as (call, _):
             app = self.node.app
@@ -131,7 +133,7 @@ class History:
             assert await call(info=RequestInfo()) == wire.Response(info=info)
             for batch in rejected:
                 await self.proposal(call, batch, ResponseProcessProposal.REJECT)
-            await self.proposal(call, txs, ResponseProcessProposal.ACCEPT)
+            await self.proposal(call, txs, proposal_status)
             request = wire.FinalizeBlock(
                 parent=committed_checkpoint(app.client.raw_driver),
                 block=RequestFinalizeBlock(**self.node._block_fields(self.height, txs)),

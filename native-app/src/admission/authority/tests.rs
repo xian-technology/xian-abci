@@ -73,6 +73,28 @@ fn payload() -> Value {
     "chi_supplied":500,"sender":hex::encode([9;32]),"nonce":2})
 }
 
+fn rejected(tx: &Value, current: Option<&VmValue>, policy: &RegistryPolicy, expected: &str) {
+    assert_eq!(
+        verify(tx, current, policy).unwrap_err().to_string(),
+        expected
+    );
+}
+
+#[test]
+fn proof_role_must_fit_the_transcript_length_field() {
+    let keys = super::Record::parse(&stored(&record(0, 1))).unwrap();
+    let signature = json!(proof(1, 0, &payload(), "transaction"));
+    let frame = super::signature(&signature).unwrap();
+    let message = canonical_json(&payload()).unwrap();
+    assert!(!super::proof(
+        &keys.active,
+        0,
+        &[b'a'; 256],
+        message.as_bytes(),
+        &frame
+    ));
+}
+
 #[test]
 fn active_signature_binds_both_components_to_the_committed_epoch_and_payload() {
     let state = stored(&record(u64::MAX, 1));
@@ -80,10 +102,24 @@ fn active_signature_binds_both_components_to_the_committed_epoch_and_payload() {
     let auth = json!({"scheme":"ed25519_ml_dsa_65_v1","signature":proof(1,u64::MAX,&payload,"transaction")});
     let mut tx = call(payload, auth);
     verify(&tx, Some(&state), &STRICT).unwrap();
-    assert!(verify(&tx, None, &STRICT).is_err());
-    assert!(verify(&tx, Some(&stored(&record(0, 1))), &STRICT).is_err());
+    rejected(&tx, None, &STRICT, "hybrid account required");
+    rejected(
+        &tx,
+        Some(&stored(&record(0, 1))),
+        &STRICT,
+        "invalid hybrid transaction signature",
+    );
     tx["payload"]["nonce"] = json!(3);
-    assert!(verify(&tx, Some(&state), &STRICT).is_err());
+    rejected(
+        &tx,
+        Some(&state),
+        &STRICT,
+        "invalid hybrid transaction signature",
+    );
+    tx["metadata"]["auth"]["scheme"] = json!("other");
+    rejected(&tx, Some(&state), &STRICT, "hybrid account required");
+    tx["metadata"]["auth"]["more"] = json!(false);
+    rejected(&tx, None, &STRICT, "unexpected or missing fields");
 }
 
 fn transition(operation: &str, epoch: u64) -> Value {
@@ -154,19 +190,48 @@ fn replacement_requires_recovery_authority_and_both_new_proofs() {
     for operation in ["recover", "rotate"] {
         let tx = transition(operation, u64::MAX);
         verify(&tx, Some(&current), &STRICT).unwrap();
-        assert!(verify(&tx, None, &STRICT).is_err());
-        assert!(verify(&tx, Some(&stored(&record(u64::MAX, 1))), &STRICT).is_err());
+        rejected(
+            &tx,
+            None,
+            &STRICT,
+            "invalid account transition for current authority",
+        );
+        rejected(
+            &tx,
+            Some(&stored(&record(u64::MAX, 1))),
+            &STRICT,
+            "invalid next key epoch",
+        );
         let mut signed_by_active = tx.clone();
         signed_by_active["metadata"]["auth"]["signature"] =
             json!(proof(1, u64::MAX - 1, &tx["payload"], "authority"));
         assert!(verify(&signed_by_active, Some(&current), &STRICT).is_err());
-        for field in ["signature", "active_proof", "recovery_proof"] {
+        for (field, expected) in [
+            ("signature", "invalid current recovery authority"),
+            ("active_proof", "invalid active possession proof"),
+            ("recovery_proof", "invalid recovery possession proof"),
+        ] {
             let mut changed = tx.clone();
             changed["metadata"]["auth"][field] =
                 json!(proof(3, u64::MAX, &tx["payload"], "transaction"));
-            assert!(verify(&changed, Some(&current), &STRICT).is_err());
+            rejected(&changed, Some(&current), &STRICT, expected);
         }
     }
+}
+
+#[test]
+fn replacement_proof_checks_freshness_before_possession() {
+    let current = stored(&record(0, 2));
+    let mut tx = transition("rotate", 1);
+    // The current recovery key signs correctly but is reused as next active.
+    tx["metadata"]["auth"]["signature"] = json!(proof(3, 0, &tx["payload"], "authority"));
+    tx["metadata"]["auth"]["active_proof"] = json!("00".repeat(3401));
+    rejected(
+        &tx,
+        Some(&current),
+        &STRICT,
+        "replacement keys must be fresh",
+    );
 }
 
 #[test]
@@ -255,10 +320,15 @@ fn transitions_bind_policy_budget_account_and_authentication_fields() {
 
 #[test]
 fn legacy_enrollment_starts_at_zero_with_two_fresh_keys() {
-    assert!(verify(&transition("enroll", 1), None, &OPEN).is_err());
+    rejected(
+        &transition("enroll", 1),
+        None,
+        &OPEN,
+        "invalid next key epoch",
+    );
     for seed in [3, 4] {
         let reused = transition_signed_by("enroll", 0, seed);
-        assert!(verify(&reused, None, &OPEN).is_err());
+        rejected(&reused, None, &OPEN, "replacement keys must be fresh");
     }
 }
 
@@ -268,5 +338,70 @@ fn signed_legacy_enrollment_requires_the_original_sender() {
     tx["payload"]["sender"] = json!(hex::encode(
         SigningKey::from_bytes(&[7; 32]).verifying_key().as_bytes()
     ));
-    assert!(verify(&tx, None, &OPEN).is_err());
+    rejected(&tx, None, &OPEN, "Signature was forged or corrupt");
+    tx["metadata"]["auth"]["scheme"] = json!("other");
+    rejected(&tx, None, &OPEN, "invalid enrollment scheme");
+}
+
+// A rejection is part of the finalized reply. Match account_registry.py even
+// when several checks would reject the same decoded transaction.
+#[test]
+fn authorization_refusals_follow_reference_order() {
+    let current = stored(&record(0, 1));
+    let mut tx = transition("rotate", 1);
+    tx["payload"]["kwargs"]["record"] = record(1, 1);
+    rejected(
+        &tx,
+        Some(&current),
+        &STRICT,
+        "invalid current recovery authority",
+    );
+    tx["metadata"]["auth"]["scheme"] = json!("other");
+    rejected(&tx, Some(&current), &STRICT, "invalid authority scheme");
+    tx["metadata"]["auth"]["recovery_proof"] = json!("00");
+    rejected(
+        &tx,
+        Some(&current),
+        &STRICT,
+        "invalid canonical hex or length",
+    );
+    tx["payload"]["kwargs"]["record"]["epoch"] = json!(5);
+    rejected(&tx, Some(&current), &STRICT, "invalid next key epoch");
+    tx["payload"]["kwargs"]["record"]["epoch"] = json!(-1);
+    rejected(
+        &tx,
+        Some(&current),
+        &STRICT,
+        "expected unsigned 64-bit integer",
+    );
+    tx["payload"]["kwargs"]["record"]["active"]["ed25519"] = json!("00".repeat(32));
+    rejected(
+        &tx,
+        Some(&current),
+        &STRICT,
+        "Ed25519 key must be canonical and prime order",
+    );
+    tx["metadata"]["auth"]["unknown"] = json!(true);
+    rejected(&tx, Some(&current), &STRICT, "unexpected or missing fields");
+    tx["payload"]["function"] = json!("enroll");
+    rejected(
+        &tx,
+        Some(&current),
+        &STRICT,
+        "legacy enrollment is unavailable",
+    );
+    tx["payload"]["chi_supplied"] = json!(1);
+    rejected(
+        &tx,
+        Some(&current),
+        &STRICT,
+        "insufficient registry chi budget",
+    );
+    tx["payload"]["function"] = json!("other");
+    rejected(
+        &tx,
+        Some(&current),
+        &STRICT,
+        "unsupported registry operation",
+    );
 }

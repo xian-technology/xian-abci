@@ -4,7 +4,7 @@
 
 use std::{collections::HashMap, sync::LazyLock};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use xian_fastpath_core::compact_account;
 use xian_vm_core::VmValue;
@@ -29,108 +29,104 @@ pub(crate) struct Admitted {
     pub document: Value,
 }
 
-pub(crate) fn admit(view: &StateView, meta: &BlockMeta, raws: &[Vec<u8>]) -> Result<Vec<Admitted>> {
-    let mut batch = Vec::with_capacity(raws.len());
-    validate(view, meta, raws, |raw, authorized, nonce, minimum| {
-        let document = authorized.document;
-        let tx = match authorized.transition_chi {
-            Some(chi) => prepared_transition(raw, meta, chi),
-            None => prepared_cached_tx(raw, &document, meta),
-        }
-        .context("could not prepare admitted transaction")?
-        .with_minimum(minimum)
-        .map_err(anyhow::Error::msg)?;
-        batch.push(Admitted {
-            tx,
-            nonce,
-            document,
+// A refusal occupies one result slot but never carries a prepared VM call.
+// Box just the accepted case so malformed inputs do not reserve VM contexts.
+pub(crate) type Entry = Result<Box<Admitted>, String>;
+
+pub(crate) fn admit(view: &StateView, meta: &BlockMeta, raws: &[Vec<u8>]) -> Result<Vec<Entry>> {
+    let mut batch = Batch::new(view, meta)?;
+    let mut entries = Vec::with_capacity(raws.len());
+    for raw in raws {
+        entries.push(match batch.check(raw) {
+            Ok(valid) => Ok(Box::new(valid.prepare(raw, meta)?)),
+            Err(Failure::Refused(message)) => Err(message),
+            Err(Failure::Host(error)) => return Err(error),
         });
-        Ok(())
-    })?;
-    Ok(batch)
+    }
+    Ok(entries)
 }
 
 pub(crate) fn process(view: &StateView, meta: &BlockMeta, raws: &[Vec<u8>]) -> Result<()> {
-    validate(view, meta, raws, |_, _, _, _| Ok(()))
-}
-
-fn validate(
-    view: &StateView,
-    meta: &BlockMeta,
-    raws: &[Vec<u8>],
-    mut accept: impl FnMut(&[u8], Authorized, u64, u64) -> Result<()>,
-) -> Result<()> {
-    let VmValue::String(chain_id) = &meta.chain_id else {
-        bail!("missing chain ID")
-    };
-    let limits = Limits::read(view)?;
-    let mut order = Order::default();
+    let mut batch = Batch::new(view, meta)?;
     for raw in raws {
-        let authorized = authorize(view, raw, chain_id, limits.registry.as_ref())?;
-        let minimum = limits.minimum(raw.len());
-        let nonce = order.include(view, &limits, &authorized, minimum)?;
-        accept(raw, authorized, nonce, minimum)?;
+        match batch.check(raw) {
+            Ok(_) => {}
+            Err(Failure::Refused(message)) => bail!(message),
+            Err(Failure::Host(error)) => return Err(error),
+        }
     }
     Ok(())
 }
 
-struct Authorized {
+// Only explicit deterministic refusals become receipts. State reads, invalid
+// committed records and internal preparation errors must still stop replay.
+enum Failure {
+    Refused(String),
+    Host(anyhow::Error),
+}
+
+impl From<anyhow::Error> for Failure {
+    fn from(error: anyhow::Error) -> Self {
+        Self::Host(error)
+    }
+}
+
+impl Failure {
+    fn decode(error: impl std::fmt::Display) -> Self {
+        Self::Refused(format!("Error decoding transaction: {error}"))
+    }
+
+    fn account(error: impl std::fmt::Display) -> Self {
+        Self::decode(format_args!("Account authorization failed: {error}"))
+    }
+
+    fn invalid(error: String) -> Self {
+        Self::Refused(format!("Invalid transaction in block: {error}"))
+    }
+}
+
+struct Accepted {
     document: Value,
     transition_chi: Option<u64>,
+    minimum: u64,
+    nonce: u64,
 }
 
-// The same decoder selector as xian.account_registry.ACCOUNT_WIRE_PREFIX.
-// Neither prefix conveys authority. The decoder validates the whole envelope.
+impl Accepted {
+    fn prepare(self, raw: &[u8], meta: &BlockMeta) -> Result<Admitted> {
+        let tx = match self.transition_chi {
+            Some(chi) => prepared_transition(raw, meta, chi),
+            None => prepared_cached_tx(raw, &self.document, meta),
+        }
+        .context("could not prepare admitted transaction")?
+        .with_minimum(self.minimum)
+        .map_err(anyhow::Error::msg)?;
+        Ok(Admitted {
+            tx,
+            nonce: self.nonce,
+            document: self.document,
+        })
+    }
+}
+
+// Use the Python application's decoder selector. Neither prefix conveys
+// authority. The decoder validates the whole envelope.
 static ACCOUNT_PREFIX: LazyLock<String> = LazyLock::new(|| hex::encode(br#"{"metadata":{"auth":"#));
 
-fn authorize(
-    view: &StateView,
-    raw: &[u8],
-    chain_id: &str,
-    policy: Option<&RegistryPolicy>,
-) -> Result<Authorized> {
-    let compact = raw.starts_with(compact_account::TAG);
-    if !compact && !raw.starts_with(ACCOUNT_PREFIX.as_bytes()) {
-        return classical(view, raw, chain_id, policy);
-    }
-    let policy = policy.context("inactive account registry")?;
-    let document = account_candidate(raw, chain_id)?;
-    let payload = &document["payload"];
-    let transition = payload["contract"] == "_accounts";
-    ensure!(
-        compact == (policy.version == 2 && !transition),
-        "incorrect account wire encoding"
-    );
-    let sender = payload["sender"].as_str().context("missing sender")?;
-    let current = read(view, &record_key(sender))?;
-    authority::verify(&document, current.as_ref(), policy)?;
-    Ok(Authorized {
-        document,
-        transition_chi: transition.then_some(policy.transition_chi),
-    })
+enum Wire {
+    Classical,
+    Account { compact: bool },
 }
 
-fn classical(
-    view: &StateView,
-    raw: &[u8],
-    chain_id: &str,
-    policy: Option<&RegistryPolicy>,
-) -> Result<Authorized> {
-    let document = admit_transaction(raw, chain_id)?;
-    let sender = document["payload"]["sender"]
-        .as_str()
-        .context("missing sender")?;
-    ensure!(
-        policy.is_none_or(|p| p.version == 1)
-            && !view
-                .contains(&record_key(sender))
-                .map_err(anyhow::Error::msg)?,
-        "hybrid authorization required"
-    );
-    Ok(Authorized {
-        document,
-        transition_chi: None,
-    })
+fn decode(raw: &[u8], chain_id: &str) -> Result<(Value, Wire), Failure> {
+    let compact = raw.starts_with(compact_account::TAG);
+    if compact || raw.starts_with(ACCOUNT_PREFIX.as_bytes()) {
+        let doc = account_candidate(raw, chain_id).map_err(Failure::decode)?;
+        Ok((doc, Wire::Account { compact }))
+    } else {
+        let doc = admit_transaction(raw, chain_id).map_err(Failure::decode)?;
+        Ok((doc, Wire::Classical))
+    }
 }
 
 enum Progress {
@@ -138,44 +134,70 @@ enum Progress {
     Transitioned,
 }
 
-#[derive(Default)]
-struct Order {
+struct Batch<'a> {
+    view: &'a StateView,
+    chain_id: &'a str,
+    limits: Limits,
     latest: HashMap<String, Progress>,
     chi: u128,
 }
 
-impl Order {
-    fn previous_nonce(&self, view: &StateView, sender: &str) -> Result<Option<u64>> {
-        match self.latest.get(sender) {
-            Some(Progress::Nonce(n)) => Ok(Some(*n)),
-            Some(Progress::Transitioned) => {
-                bail!("account key change requires the next committed block")
-            }
-            None => committed_nonce(view, sender),
-        }
+impl<'a> Batch<'a> {
+    fn new(view: &'a StateView, meta: &'a BlockMeta) -> Result<Self> {
+        let VmValue::String(chain_id) = &meta.chain_id else {
+            bail!("missing chain ID")
+        };
+        Ok(Self {
+            view,
+            chain_id,
+            limits: Limits::read(view)?,
+            latest: HashMap::new(),
+            chi: 0,
+        })
     }
 
+    fn check(&mut self, raw: &[u8]) -> Result<Accepted, Failure> {
+        let (document, wire) = decode(raw, self.chain_id)?;
+        let payload = &document["payload"];
+        let sender = payload["sender"].as_str().context("missing sender")?;
+        if matches!(self.latest.get(sender), Some(Progress::Transitioned)) {
+            return Err(Failure::account(
+                "account key change requires the next committed block",
+            ));
+        }
+        let transition_chi = match wire {
+            Wire::Account { compact } => self.account(&document, sender, compact)?,
+            Wire::Classical => {
+                self.classical(sender)?;
+                None
+            }
+        };
+        let minimum = self.limits.minimum(raw.len());
+        let nonce = self.include(payload, sender, minimum, transition_chi.is_some())?;
+        Ok(Accepted {
+            document,
+            transition_chi,
+            minimum,
+            nonce,
+        })
+    }
+
+    // Only advance the sender and reserve block capacity after both checks pass.
     fn include(
         &mut self,
-        view: &StateView,
-        limits: &Limits,
-        authorized: &Authorized,
+        payload: &Value,
+        sender: &str,
         minimum: u64,
-    ) -> Result<u64> {
-        let payload = &authorized.document["payload"];
-        let sender = payload["sender"].as_str().context("missing sender")?;
+        transition: bool,
+    ) -> Result<u64, Failure> {
+        let total = self.budget(payload, minimum)?;
         let nonce = payload["nonce"].as_u64().context("missing nonce")?;
-        let supplied = payload["chi_supplied"].as_u64().context("missing budget")?;
-        let previous = self.previous_nonce(view, sender)?;
-        check_chi(supplied, minimum, Some(limits.tx)).map_err(anyhow::Error::msg)?;
-        let total = self.chi + u128::from(supplied);
-        ensure!(
-            total <= u128::from(limits.block),
-            "Block chi_supplied {total} would exceed the chain's per-block limit of {} chi",
-            limits.block
-        );
-        validate_nonce(nonce, previous).map_err(anyhow::Error::msg)?;
-        let progress = if authorized.transition_chi.is_some() {
+        let previous = match self.latest.get(sender) {
+            Some(Progress::Nonce(n)) => Some(*n),
+            _ => committed_nonce(self.view, sender)?,
+        };
+        validate_nonce(nonce, previous).map_err(Failure::invalid)?;
+        let progress = if transition {
             Progress::Transitioned
         } else {
             Progress::Nonce(nonce)
@@ -183,6 +205,57 @@ impl Order {
         self.latest.insert(sender.to_owned(), progress);
         self.chi = total;
         Ok(nonce)
+    }
+
+    fn budget(&self, payload: &Value, minimum: u64) -> Result<u128, Failure> {
+        let supplied = payload["chi_supplied"].as_u64().context("missing budget")?;
+        check_chi(supplied, minimum, Some(self.limits.tx)).map_err(Failure::invalid)?;
+        let total = self.chi + u128::from(supplied);
+        if total > u128::from(self.limits.block) {
+            return Err(Failure::invalid(format!(
+                "Block chi_supplied {total} would exceed the chain's per-block limit of {} chi",
+                self.limits.block
+            )));
+        }
+        Ok(total)
+    }
+
+    fn classical(&self, sender: &str) -> Result<(), Failure> {
+        if self
+            .limits
+            .registry
+            .as_ref()
+            .is_some_and(|p| p.version == 2)
+            || self
+                .view
+                .contains(&record_key(sender))
+                .map_err(anyhow::Error::msg)?
+        {
+            return Err(Failure::account("hybrid authorization required"));
+        }
+        Ok(())
+    }
+
+    fn account(
+        &self,
+        document: &Value,
+        sender: &str,
+        compact: bool,
+    ) -> Result<Option<u64>, Failure> {
+        let policy = self
+            .limits
+            .registry
+            .as_ref()
+            .ok_or_else(|| Failure::account("inactive account registry or incorrect chain"))?;
+        let transition = document["payload"]["contract"] == "_accounts";
+        if compact != (policy.version == 2 && !transition) {
+            return Err(Failure::account(
+                "incorrect wire encoding for committed account policy",
+            ));
+        }
+        let current = read(self.view, &record_key(sender))?;
+        authority::verify(document, current.as_ref(), policy).map_err(Failure::account)?;
+        Ok(transition.then_some(policy.transition_chi))
     }
 }
 
