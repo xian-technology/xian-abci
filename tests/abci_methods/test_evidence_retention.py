@@ -58,6 +58,22 @@ def test_init_chain_returns_the_full_seeded_evidence_parameters(app):
     assert [f.name for f, _ in response.consensus_params.ListFields()] == ["evidence"]
 
 
+def _policy_txs(app, count):
+    first = app.nonce_storage.get_next_nonce("alice")
+    return [
+        {
+            "payload": {
+                "sender": "alice",
+                "nonce": first + i,
+                "chi_supplied": 100,
+                "contract": "validators",
+                "function": "set_config",
+            }
+        }
+        for i in range(count)
+    ]
+
+
 def test_same_block_increase_and_reduction_preserve_the_longer_claim_window(app):
     receipts = []
     for index, days in enumerate([14, 7]):
@@ -72,15 +88,6 @@ def test_same_block_increase_and_reduction_preserve_the_longer_claim_window(app)
                 }
             )
         )
-    tx = {
-        "payload": {
-            "sender": "alice",
-            "nonce": 0,
-            "chi_supplied": 100,
-            "contract": "validators",
-            "function": "set_config",
-        }
-    }
 
     def process(*args, **kwargs):
         app.client.raw_driver.set(UNBONDING_PERIOD_KEY, 7)
@@ -91,11 +98,9 @@ def test_same_block_increase_and_reduction_preserve_the_longer_claim_window(app)
     )
     with (
         patch(
-            "xian.methods.finalize_block.decode_and_validate_transaction_static_bytes",
-            return_value=tx,
+            "xian.methods.batch_admission.decode_and_validate_transaction_static_bytes",
+            side_effect=_policy_txs(app, len(request.txs)),
         ),
-        patch("xian.methods.finalize_block.BlockNonceTracker.validate_and_advance"),
-        patch.object(app.nonce_storage, "set_nonce_by_tx"),
         patch.object(app.tx_processor, "process_block", side_effect=process),
     ):
         response = asyncio.run(finalize_block(app, request))
@@ -115,15 +120,6 @@ def test_same_block_increase_and_reduction_preserve_the_longer_claim_window(app)
 
 
 def _paid_policy_block(app, days, *, height=1, seconds=10 * 86400 + 5, failed=False):
-    tx = {
-        "payload": {
-            "sender": "alice",
-            "nonce": 0,
-            "chi_supplied": 100,
-            "contract": "validators",
-            "function": "set_config",
-        }
-    }
 
     def process(*args, **kwargs):
         if not failed:
@@ -146,11 +142,9 @@ def _paid_policy_block(app, days, *, height=1, seconds=10 * 86400 + 5, failed=Fa
     )
     with (
         patch(
-            "xian.methods.finalize_block.decode_and_validate_transaction_static_bytes",
-            return_value=tx,
+            "xian.methods.batch_admission.decode_and_validate_transaction_static_bytes",
+            side_effect=_policy_txs(app, len(request.txs)),
         ),
-        patch("xian.methods.finalize_block.BlockNonceTracker.validate_and_advance"),
-        patch.object(app.nonce_storage, "set_nonce_by_tx"),
         patch.object(app.tx_processor, "process_block", side_effect=process),
     ):
         return asyncio.run(finalize_block(app, request))

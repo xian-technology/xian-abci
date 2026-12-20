@@ -92,6 +92,7 @@ from xian.methods import (
     process_proposal,
     query,
 )
+from xian.methods.block_session import BlockSession
 from xian.metrics import MetricsService
 from xian.node_config import validate_node_config
 from xian.node_defaults import (
@@ -258,7 +259,7 @@ class Xian:
         # Keep finalized writes invisible to concurrent admission until Commit.
         self._state_transition_lock = asyncio.Lock()
         self._admission_parent = None
-        self._pending_commit_driver_state = None
+        self._block_session = BlockSession(self.client.raw_driver)
         self.block_committed = asyncio.Event()
 
         self.bds_enabled = xian_config.get("bds_enabled", RUNTIME_DEFAULTS.bds_enabled)
@@ -417,23 +418,8 @@ class Xian:
         latest = get_committed_latest_block(self.client.raw_driver)
         return {"height": latest["height"], "nanos": latest["nanos"], "chain_id": self.chain_id}
 
-    def _stage_pending_commit_driver_state(self):
-        if self._pending_commit_driver_state is not None:
-            raise RuntimeError("previous block has staged writes that were not committed")
-
-        self._pending_commit_driver_state = self.client.raw_driver.detach_pending_state()
-
-    def _restore_pending_commit_driver_state(self):
-        staged_state = self._pending_commit_driver_state
-        if staged_state is None:
-            return
-
-        self.client.raw_driver.attach_pending_state(staged_state)
-        self._pending_commit_driver_state = None
-
     def _discard_pending_commit_driver_state(self):
-        self._pending_commit_driver_state = None
-        self.client.raw_driver.rollback()
+        self._block_session.rollback(self.state_root_cache)
         self.current_block_meta = None
         self.merkle_root_hash = None
         self.current_block_rewards = {}
@@ -502,7 +488,7 @@ class Xian:
         error = malachite_application.block_request_error(self.client.raw_driver, req)
         if error is not None:
             raise ValueError(error)
-        if self._pending_commit_driver_state is not None:
+        if self._block_session.has_pending:
             raise ValueError("Malachite block is already finalized and awaiting Commit")
 
     async def finalize_decided_block(self, request):
@@ -524,7 +510,6 @@ class Xian:
             return res
         except (Exception, asyncio.CancelledError) as exc:
             self._discard_pending_commit_driver_state()
-            self.state_root_cache.rollback()
             self.profiler.end_block(error=f"{type(exc).__name__}: {exc}")
             raise
 

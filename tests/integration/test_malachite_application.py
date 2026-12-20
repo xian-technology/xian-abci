@@ -389,7 +389,7 @@ def test_cancelled_transfer_rolls_back_before_replay(tmp_path, monkeypatch, fini
                 with pytest.raises(asyncio.CancelledError):
                     await block
             assert app._admission_parent is None
-            assert app._pending_commit_driver_state is None
+            assert not app._block_session.has_pending
             assert await app.query(balance) == before
             await assert_transfer_replays_once(app, request, recipient)
         finally:

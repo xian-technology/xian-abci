@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 import pytest
 
+from abci.malachite.v1.types_pb2 import RequestFinalizeBlock
 from xian.utils.block import (
     get_latest_block_height,
     set_latest_block,
@@ -120,7 +121,7 @@ class TestCommit(unittest.IsolatedAsyncioTestCase):
         self.app.nonce_storage.set_nonce("alice", 3)
         self.app.client.raw_driver.commit()
         self.app.nonce_storage.set_nonce("alice", 8)
-        self.app._stage_pending_commit_driver_state()
+        await self.app._finalize_block(RequestFinalizeBlock(height=1))
 
         with (
             patch.object(

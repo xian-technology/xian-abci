@@ -6,26 +6,21 @@ from loguru import logger
 from xian_vm_core import BlockState
 
 from abci.malachite.v1.types_pb2 import Event, EventAttribute, ExecTxResult, ResponseFinalizeBlock
-from xian.account_registry import registry_for_app
 from xian.app_logging import build_log_fields
 from xian.constants import Constants as c
 from xian.evidence_policy import stage_evidence_policy, validate_finalized_time
-from xian.exceptions import TransactionException
 from xian.log_safety import error_fields
 from xian.methods._evidence import maybe_apply_evidence_penalties
 from xian.methods._penalties import maybe_process_pending_slashes
 from xian.methods._stake_time import maybe_process_time_anchors
 from xian.methods._time_checkpoints import maybe_process_time_checkpoints
-from xian.nonce import BlockNonceTracker
+from xian.methods.batch_admission import admit_decided
 from xian.utils.block import (
     get_nanotime_from_block_time,
 )
 from xian.utils.encoding import (
     convert_binary_to_hex,
     event_attribute_text,
-)
-from xian.utils.tx import (
-    decode_and_validate_transaction_static_bytes,
 )
 
 STATE_CHANGE_TRANSLATION_TABLE = str.maketrans({".": "_", ":": "__"})
@@ -196,66 +191,20 @@ def _initialize_block(self, req):
 
 
 def _decode_block_transactions(self, req, *, height: int, block_hash: str):
-    decoded_entries = []
-    account_registry = registry_for_app(self)
-    nonce_tracker = BlockNonceTracker(self.nonce_storage.get_nonce)
-    block_chi_supplied = 0
-    # Only deterministic admission failures can become receipts. A local
-    # authority or nonce read fault must abort the block for replay.
-    with self.profiler.scope("finalize_decode", block_scoped=True):
-        for tx_bytes in req.txs:
-            try:
-                tx = decode_and_validate_transaction_static_bytes(
-                    tx_bytes,
-                    chain_id=self.chain_id,
-                    admission_cache=self.transaction_admission_cache,
-                    account_registry=account_registry,
-                )
-            except TransactionException as e:
-                decoded_entries.append(
-                    {
-                        "tx_bytes": tx_bytes,
-                        "error": _error_tx_result(
-                            f"Error decoding transaction: {e}",
-                            extra=error_fields(e),
-                            stage="finalize_decode",
-                            raw_tx=tx_bytes,
-                            block_height=height,
-                            block_hash=block_hash,
-                        ),
-                    }
-                )
-                continue
+    def on_error(raw, tx, error):
+        prefix = "Error decoding transaction" if tx is None else "Invalid transaction in block"
+        return _error_tx_result(
+            f"{prefix}: {error}",
+            extra=error_fields(error),
+            stage="finalize_decode",
+            tx=tx,
+            raw_tx=raw,
+            block_height=height,
+            block_hash=block_hash,
+        )
 
-            try:
-                self.tx_fee_policy.validate_tx(tx, wire_bytes=len(tx_bytes))
-                next_block_chi_supplied = block_chi_supplied + self.tx_fee_policy.tx_chi_supplied(
-                    tx
-                )
-                self.tx_fee_policy.validate_block_total(next_block_chi_supplied)
-                nonce_tracker.validate_and_advance(tx)
-                account_registry.accept(tx)
-                block_chi_supplied = next_block_chi_supplied
-            except TransactionException as e:
-                decoded_entries.append(
-                    {
-                        "tx_bytes": tx_bytes,
-                        "error": _error_tx_result(
-                            f"Invalid transaction in block: {e}",
-                            extra=error_fields(e),
-                            stage="finalize_decode",
-                            tx=tx,
-                            raw_tx=tx_bytes,
-                            block_height=height,
-                            block_hash=block_hash,
-                        ),
-                    }
-                )
-                continue
-            # Attach block metadata only after consensus validation, since it
-            # is not part of the canonical signed transaction shape.
-            tx["b_meta"] = self.current_block_meta
-            decoded_entries.append({"tx": tx, "tx_bytes": tx_bytes})
+    with self.profiler.scope("finalize_decode", block_scoped=True):
+        decoded_entries = admit_decided(self, req.txs, on_error)
 
     decoded_txs = [entry["tx"] for entry in decoded_entries if "tx" in entry]
     rejected_tx_count = sum(1 for entry in decoded_entries if "error" in entry)
@@ -337,6 +286,7 @@ def _execute_block_transactions(
                 [entry["tx_bytes"] for entry in decoded],
                 fee_policy=self.tx_fee_policy,
                 receipt_details=False,
+                admission_cache=self.transaction_admission_cache,
             )
         processed_iter = iter(processed_results)
         for block_tx_index, entry in enumerate(decoded_entries):
@@ -383,7 +333,6 @@ def _assemble_tx_results(
             tx_result = entry["tx_result"]
 
             tx_hash = tx_result["hash"]
-            self.nonce_storage.set_nonce_by_tx(tx)
             # The evidence-policy pass only needs the outcome and writes.
             parsed_tx_result = entry.pop("receipt")
             if self.transaction_trace_debug_logging:
@@ -429,31 +378,6 @@ def _assemble_tx_results(
     return response
 
 
-def _apply_evidence(
-    self,
-    req,
-    *,
-    height: int,
-):
-    with self.profiler.scope("finalize_evidence", block_scoped=True):
-        maybe_apply_evidence_penalties(
-            self,
-            req,
-            height=height,
-        )
-
-
-def _continue_penalties_and_rebalance(self, *, height: int):
-    with self.profiler.scope("finalize_penalty_batch", block_scoped=True):
-        maybe_process_pending_slashes(self, height=height)
-
-    with self.profiler.scope("finalize_epoch_rebalance", block_scoped=True):
-        _maybe_run_validator_epoch_rebalance(
-            self,
-            height=height,
-        )
-
-
 def _prepare_commit_boundary(
     self,
     *,
@@ -495,9 +419,7 @@ def _prepare_commit_boundary(
 
             # Commit boundary: pending writes are now represented by app_hash,
             # but only the commit step may persist and clear them.
-            self.merkle_root_hash = self.state_root_cache.prepare(
-                self.client.raw_driver.pending_stored_items()
-            )
+            self.merkle_root_hash = self.state_root_cache.prepare_driver(self.client.raw_driver)
     return validator_updates, consensus_updates
 
 
@@ -531,60 +453,77 @@ def _finish_finalize_logging(
     ).info("Completed block finalization")
 
 
+class _BlockHost:
+    """Per-request chain services for the VM block session.
+
+    The session orders the synchronous work on either side of the worker.
+    This adapter owns only request data, profiling and the application hooks.
+    """
+
+    def __init__(self, app, request):
+        self.app = app
+        self.request = request
+        self.nanos, self.block_hash, self.height = _initialize_block(app, request)
+
+    def _service(self, scope, run, *args):
+        with self.app.profiler.scope(scope, block_scoped=True):
+            run(self.app, *args, height=self.height)
+
+    def evidence(self):
+        self._service("finalize_evidence", maybe_apply_evidence_penalties, self.request)
+
+    def checkpoints(self):
+        self._service("finalize_time_checkpoints", maybe_process_time_checkpoints)
+
+    def anchors(self):
+        self._service("finalize_stake_time_anchor", maybe_process_time_anchors)
+
+    def admit(self):
+        self.entries, self.transactions = _decode_block_transactions(
+            self.app, self.request, height=self.height, block_hash=self.block_hash
+        )
+        return self.entries
+
+    def assemble(self, processed):
+        self.processed = processed
+        return _assemble_tx_results(
+            self.app, processed, height=self.height, block_hash=self.block_hash
+        )
+
+    def penalties(self):
+        self._service("finalize_penalty_batch", maybe_process_pending_slashes)
+
+    def rebalance(self):
+        self._service("finalize_epoch_rebalance", _maybe_run_validator_epoch_rebalance)
+
+    def prepare(self, response):
+        validators, consensus = _prepare_commit_boundary(
+            self.app,
+            height=self.height,
+            nanos=self.nanos,
+            block_hash=self.block_hash,
+            processed_entries=self.processed,
+        )
+        _finish_finalize_logging(
+            self.app,
+            decoded_entries=self.entries,
+            decoded_txs=self.transactions,
+            result_count=len(response.tx_results),
+            height=self.height,
+            block_hash=self.block_hash,
+        )
+        response.validator_updates.extend(validators)
+        response.consensus_param_updates.CopyFrom(consensus)
+        response.app_hash = self.app.merkle_root_hash
+
+
 async def finalize_block(self, req) -> ResponseFinalizeBlock:
-    nanos, block_hash, height = _initialize_block(self, req)
-    # Agreed evidence must freeze affected stake before any paid transaction
-    # can claim it. The bounded penalty work and epoch selection follow the
-    # user transactions, sharing one deterministic work budget per block.
-    _apply_evidence(self, req, height=height)
-    with self.profiler.scope("finalize_time_checkpoints", block_scoped=True):
-        maybe_process_time_checkpoints(self, height=height)
-    with self.profiler.scope("finalize_stake_time_anchor", block_scoped=True):
-        maybe_process_time_anchors(self, height=height)
-
-    decoded_entries, decoded_txs = _decode_block_transactions(
-        self,
-        req,
-        height=height,
-        block_hash=block_hash,
-    )
-
+    host = _BlockHost(self, req)
+    session = self._block_session
+    entries = session.begin(host)
     with self.profiler.scope("finalize_tx_loop", block_scoped=True):
-        processed_entries = await _run_transactions(
-            self,
-            decoded_entries,
-            height=height,
-            block_hash=block_hash,
+        processed = await _run_transactions(
+            self, entries, height=host.height, block_hash=host.block_hash
         )
-        response = _assemble_tx_results(
-            self,
-            processed_entries,
-            height=height,
-            block_hash=block_hash,
-        )
-
-    _continue_penalties_and_rebalance(
-        self,
-        height=height,
-    )
-    validator_updates, consensus_updates = _prepare_commit_boundary(
-        self,
-        height=height,
-        nanos=nanos,
-        block_hash=block_hash,
-        processed_entries=processed_entries,
-    )
-    _finish_finalize_logging(
-        self,
-        decoded_entries=decoded_entries,
-        decoded_txs=decoded_txs,
-        result_count=len(response.tx_results),
-        height=height,
-        block_hash=block_hash,
-    )
-
-    response.validator_updates.extend(validator_updates)
-    response.consensus_param_updates.CopyFrom(consensus_updates)
-    response.app_hash = self.merkle_root_hash
-    self._stage_pending_commit_driver_state()
-    return response
+        response = session.receipts(host, processed)
+    return session.finalize(host, response)

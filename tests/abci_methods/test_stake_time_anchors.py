@@ -40,7 +40,7 @@ def _finalize(app, *, height, seconds, paid=None):
     transaction = {
         "payload": {
             "sender": "alice",
-            "nonce": 0,
+            "nonce": app.nonce_storage.get_next_nonce("alice"),
             "chi_supplied": 100,
             "contract": "validators",
             "function": "unbond_self",
@@ -58,11 +58,9 @@ def _finalize(app, *, height, seconds, paid=None):
 
     with (
         patch(
-            "xian.methods.finalize_block.decode_and_validate_transaction_static_bytes",
+            "xian.methods.batch_admission.decode_and_validate_transaction_static_bytes",
             return_value=transaction,
         ),
-        patch("xian.methods.finalize_block.BlockNonceTracker.validate_and_advance"),
-        patch.object(app.nonce_storage, "set_nonce_by_tx"),
         patch.object(app.tx_processor, "process_block", side_effect=process),
     ):
         return asyncio.run(finalize_block(app, request))

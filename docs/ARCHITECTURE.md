@@ -57,6 +57,26 @@ Public application reads use independent, bounded read sessions and the RPC
 checks their height against the Rust publication head. Read sessions can
 close independently of the consensus session.
 
+The application creates one Rust `BlockSession` per driver. It orders the
+evidence and clock services, batch admission, nonce staging, pending
+penalties, epoch rebalance and commit preparation. The Python block host
+supplies the chain-specific services, protobuf results and asynchronous
+worker scheduling. The worker must exit before cancellation rolls back
+the overlay and staged root. Only the session holds the detached writes
+while the driver serves the committed parent.
+
+Each proposal and finalization pass creates a new admission context for
+the current account registry, fee policy and sender nonces. Batch input
+preparation can reuse exact wire documents without reusing a decision.
+The VM prepares the root from the overlay's stored bytes and records the
+changed leaves for rollback. A failed atomic write restores the detached
+state for retry. The application refreshes live policy and signals the
+indexer only after storage succeeds.
+
+For compatibility with earlier VM wheels, missing native capabilities
+select the corresponding Python adapters. A runtime error never switches
+implementations. Both paths use the same Rust transaction executor.
+
 The [private transport](../src/abci/README.md) keeps the wire format of
 a single finalization reply. The VM releases compact success values after
 encoding their receipts. The application adds each receipt to the final

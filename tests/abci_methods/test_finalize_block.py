@@ -10,6 +10,7 @@ from abci.malachite.v1.types_pb2 import (
     RequestFinalizeBlock,
     RequestQuery,
 )
+from xian.perf import PerfTracker
 from xian.xian_abci import Xian
 
 logging.disable(logging.CRITICAL)
@@ -27,6 +28,41 @@ class TestFinalizeBlock(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.app.client.close)
         self.addAsyncCleanup(self.app.close)
         self.app.current_block_meta = {"height": 0, "nanos": 0}
+
+    async def test_block_metrics_include_system_work_and_rejections(self):
+        self.app.profiler = PerfTracker(
+            output_path=self.constants.STORAGE_HOME / "block-profile.json",
+            node_name="test",
+            chain_id=self.app.chain_id,
+            execution_mode="xian_vm_v2",
+        )
+        with patch("xian.methods.finalize_block.logger") as log:
+            response = await self.app._finalize_block(
+                RequestFinalizeBlock(height=1, txs=[b"invalid"])
+            )
+        counts = {
+            entry.kwargs["stage"]: entry.kwargs["rejected_tx_count"]
+            for entry in log.bind.call_args_list
+            if "rejected_tx_count" in entry.kwargs
+        }
+        self.assertEqual(counts, {"finalize_decode": 1, "finalize_complete": 1})
+        self.assertNotEqual(response.tx_results[0].code, 0)
+        block = self.app.profiler.blocks[-1]
+        self.assertEqual(block.metadata["decoded_tx_count"], 0)
+        self.assertEqual(block.metadata["error_tx_count"], 1)
+        self.assertEqual(block.metadata["finalized_tx_result_count"], 1)
+        for stage in (
+            "evidence",
+            "time_checkpoints",
+            "stake_time_anchor",
+            "decode",
+            "tx_loop",
+            "penalty_batch",
+            "epoch_rebalance",
+            "commit_prepare",
+            "state_root",
+        ):
+            self.assertEqual(block.metrics[f"finalize_{stage}"].count, 1)
 
     async def test_finalize_block_emits_standard_contract_events(self):
         tx_result = {
@@ -49,18 +85,22 @@ class TestFinalizeBlock(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch(
-                "xian.methods.finalize_block.decode_and_validate_transaction_static_bytes",
+                "xian.methods.batch_admission.decode_and_validate_transaction_static_bytes",
                 return_value={
-                    "payload": {"chi_supplied": 100, "contract": "currency", "function": "transfer"}
+                    "payload": {
+                        "sender": "alice",
+                        "nonce": 0,
+                        "chi_supplied": 100,
+                        "contract": "currency",
+                        "function": "transfer",
+                    }
                 },
             ),
-            patch("xian.methods.finalize_block.BlockNonceTracker.validate_and_advance"),
             patch.object(
                 self.app.tx_processor,
                 "process_block",
                 side_effect=per_tx(lambda tx: tx_result),
             ),
-            patch.object(self.app.nonce_storage, "set_nonce_by_tx"),
         ):
             response = await self.app._finalize_block(RequestFinalizeBlock(txs=[b"dummy"]))
 
@@ -94,18 +134,22 @@ class TestFinalizeBlock(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch(
-                "xian.methods.finalize_block.decode_and_validate_transaction_static_bytes",
+                "xian.methods.batch_admission.decode_and_validate_transaction_static_bytes",
                 return_value={
-                    "payload": {"chi_supplied": 100, "contract": "currency", "function": "transfer"}
+                    "payload": {
+                        "sender": "alice",
+                        "nonce": 0,
+                        "chi_supplied": 100,
+                        "contract": "currency",
+                        "function": "transfer",
+                    }
                 },
             ),
-            patch("xian.methods.finalize_block.BlockNonceTracker.validate_and_advance"),
             patch.object(
                 self.app.tx_processor,
                 "process_block",
                 side_effect=per_tx(lambda tx: tx_result),
             ),
-            patch.object(self.app.nonce_storage, "set_nonce_by_tx"),
         ):
             response = await self.app._finalize_block(RequestFinalizeBlock(txs=[b"dummy"]))
 
@@ -140,31 +184,27 @@ class TestFinalizeBlock(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch(
-                "xian.methods.finalize_block.decode_and_validate_transaction_static_bytes",
+                "xian.methods.batch_admission.decode_and_validate_transaction_static_bytes",
                 return_value=tx,
             ),
-            patch("xian.methods.finalize_block.BlockNonceTracker.validate_and_advance"),
             patch.object(
                 self.app.tx_processor,
                 "process_block",
                 side_effect=per_tx(process_tx),
             ),
-            patch.object(self.app.nonce_storage, "set_nonce_by_tx"),
         ):
             await self.app._finalize_block(RequestFinalizeBlock(txs=[b"dummy"]))
 
         self.assertFalse(self.app._state_transition_lock.locked())
         self.assertEqual(self.app.client.raw_driver.pending_items(), [])
-        self.assertIsNotNone(self.app._pending_commit_driver_state)
-        self.assertEqual(
-            [key for key, _ in self.app._pending_commit_driver_state["pending"].items()],
-            ["currency.balances:alice"],
-        )
+        self.assertTrue(self.app._block_session.has_pending)
+        self.assertIsNone(self.app.nonce_storage.get_nonce("alice"))
         self.assertIsNone(self.app.client.raw_driver.get("currency.balances:alice"))
 
         await self.app.commit()
 
-        self.assertIsNone(self.app._pending_commit_driver_state)
+        self.assertFalse(self.app._block_session.has_pending)
+        self.assertEqual(self.app.nonce_storage.get_nonce("alice"), 0)
         self.assertEqual(
             self.app.client.raw_driver.get("currency.balances:alice"),
             99,
@@ -192,21 +232,19 @@ class TestFinalizeBlock(unittest.IsolatedAsyncioTestCase):
             with self.subTest(result=result):
                 with (
                     patch(
-                        "xian.methods.finalize_block.decode_and_validate_transaction_static_bytes",
+                        "xian.methods.batch_admission.decode_and_validate_transaction_static_bytes",
                         return_value=dict(tx),
                     ),
-                    patch("xian.methods.finalize_block.BlockNonceTracker.validate_and_advance"),
                     patch.object(
                         self.app.tx_processor,
                         "process_block",
                         return_value=[result],
                     ),
-                    patch.object(self.app.nonce_storage, "set_nonce_by_tx") as set_nonce,
                 ):
                     with self.assertRaisesRegex(RuntimeError, "no receipt"):
                         await self.app._finalize_block(RequestFinalizeBlock(txs=[b"dummy"]))
-                set_nonce.assert_not_called()
-                self.assertIsNone(self.app._pending_commit_driver_state)
+                self.assertIsNone(self.app.nonce_storage.get_nonce("alice"))
+                self.assertFalse(self.app._block_session.has_pending)
                 self.app.client.raw_driver.flush_cache()
 
     async def test_finalize_block_app_hash_commits_state_writes(self):
@@ -234,7 +272,7 @@ class TestFinalizeBlock(unittest.IsolatedAsyncioTestCase):
         async def finalize_with(tx_result):
             with (
                 patch(
-                    "xian.methods.finalize_block.decode_and_validate_transaction_static_bytes",
+                    "xian.methods.batch_admission.decode_and_validate_transaction_static_bytes",
                     return_value={
                         "payload": {
                             "sender": "alice",
@@ -246,19 +284,20 @@ class TestFinalizeBlock(unittest.IsolatedAsyncioTestCase):
                         "metadata": {"signature": "sig"},
                     },
                 ),
-                patch("xian.methods.finalize_block.BlockNonceTracker.validate_and_advance"),
                 patch.object(
                     self.app.tx_processor,
                     "process_block",
                     side_effect=per_tx(lambda tx: process_result(tx_result)),
                 ),
-                patch.object(self.app.nonce_storage, "set_nonce_by_tx"),
             ):
                 response = await self.app._finalize_block(RequestFinalizeBlock(txs=[b"dummy"]))
-            await self.app.commit()
+            # Compare identical parents and nonces so only the writes can
+            # account for a changed state root.
+            self.app._discard_pending_commit_driver_state()
             return response.app_hash
 
         first_hash = await finalize_with(base_result)
+        self.assertEqual(first_hash, await finalize_with(base_result))
         second_hash = await finalize_with(changed_result)
 
         self.assertNotEqual(first_hash, second_hash)
@@ -283,7 +322,7 @@ class TestFinalizeBlock(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch(
-                "xian.methods.finalize_block.decode_and_validate_transaction_static_bytes",
+                "xian.methods.batch_admission.decode_and_validate_transaction_static_bytes",
                 return_value={
                     "payload": {
                         "sender": "alice",
@@ -295,13 +334,11 @@ class TestFinalizeBlock(unittest.IsolatedAsyncioTestCase):
                     "metadata": {"signature": "sig"},
                 },
             ),
-            patch("xian.methods.finalize_block.BlockNonceTracker.validate_and_advance"),
             patch.object(
                 self.app.tx_processor,
                 "process_block",
                 side_effect=per_tx(lambda tx: process_result()),
             ),
-            patch.object(self.app.nonce_storage, "set_nonce_by_tx"),
         ):
             await self.app._finalize_block(RequestFinalizeBlock(txs=[b"dummy"], height=7))
 
@@ -338,7 +375,7 @@ class TestFinalizeBlock(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch(
-                "xian.methods.finalize_block.decode_and_validate_transaction_static_bytes",
+                "xian.methods.batch_admission.decode_and_validate_transaction_static_bytes",
                 return_value={
                     "payload": {
                         "sender": "alice",
@@ -350,13 +387,11 @@ class TestFinalizeBlock(unittest.IsolatedAsyncioTestCase):
                     "metadata": {"signature": "sig"},
                 },
             ),
-            patch("xian.methods.finalize_block.BlockNonceTracker.validate_and_advance"),
             patch.object(
                 self.app.tx_processor,
                 "process_block",
                 side_effect=per_tx(lambda tx: tx_result),
             ),
-            patch.object(self.app.nonce_storage, "set_nonce_by_tx"),
         ):
             response = await self.app._finalize_block(RequestFinalizeBlock(txs=[b"dummy"]))
 
