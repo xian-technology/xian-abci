@@ -124,6 +124,11 @@ def stringify_decimals(obj):
         return ""
 
 
+def event_attribute_text(value: Any) -> str:
+    """One exact text representation for node subscriptions and BDS replay."""
+    return str(stringify_decimals(value))
+
+
 class _NonStringKey(ValueError):
     pass
 

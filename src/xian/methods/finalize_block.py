@@ -22,7 +22,7 @@ from xian.utils.block import (
 )
 from xian.utils.encoding import (
     convert_binary_to_hex,
-    stringify_decimals,
+    event_attribute_text,
 )
 from xian.utils.tx import (
     decode_and_validate_transaction_static_bytes,
@@ -138,7 +138,7 @@ def _contract_event_attributes(contract_event):
         attrs.append(
             EventAttribute(
                 key=str(key),
-                value=str(stringify_decimals(value)),
+                value=event_attribute_text(value),
                 index=True,
             )
         )
@@ -146,7 +146,7 @@ def _contract_event_attributes(contract_event):
         attrs.append(
             EventAttribute(
                 key=str(key),
-                value=str(stringify_decimals(value)),
+                value=event_attribute_text(value),
                 index=False,
             )
         )

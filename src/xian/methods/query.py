@@ -13,7 +13,7 @@ from contracting.compilation import parser
 from contracting.runtime_features import RUNTIME_FEATURE_ZK, runtime_feature_without_state
 from loguru import logger
 from xian_runtime_types.decimal import ContractingDecimal, canonical_fixed
-from xian_runtime_types.encoding import is_wrapper_set
+from xian_runtime_types.encoding import decode, is_wrapper_set
 from xian_runtime_types.time import Datetime, to_contract_time
 from xian_vm_core import MAX_STORAGE_KEY_BYTES, execute_tx
 
@@ -38,7 +38,12 @@ from xian.utils.block import (
     get_committed_latest_block,
     nanoseconds_to_utc_datetime,
 )
-from xian.utils.encoding import encode_abci_json, encode_str, normalize_for_abci_json
+from xian.utils.encoding import (
+    encode_abci_json,
+    encode_str,
+    event_attribute_text,
+    normalize_for_abci_json,
+)
 
 DEFAULT_KEYS_QUERY_LIMIT = 100
 MAX_KEYS_QUERY_LIMIT = 200
@@ -926,6 +931,66 @@ async def _handle_events(ctx: QueryContext) -> QueryResult:
     )
 
 
+def _decode_event_selector(encoded: str) -> list:
+    # Hex keeps slashes, quotes and control characters out of the route grammar.
+    if len(encoded) > 65536:
+        raise QueryContractFailure("Event selector exceeds 32 KiB")
+    try:
+        selector = json.loads(unhexlify(encoded).decode("utf-8"))
+    except (ValueError, RecursionError) as exc:
+        raise QueryContractFailure("Invalid event selector encoding") from exc
+    if not isinstance(selector, list) or len(selector) != 3:
+        raise QueryContractFailure("Expected [contract, event, filters]")
+    return selector
+
+
+def _event_selector(encoded: str) -> tuple[str, str, dict[str, str]]:
+    contract, event, fields = _decode_event_selector(encoded)
+    if not isinstance(fields, dict) or len(fields) > 3:
+        raise QueryContractFailure("Expected up to three indexed parameters")
+    if not all(isinstance(s, str) and s.strip() for s in (contract, event, *fields)):
+        raise QueryContractFailure("Event names must be nonempty strings")
+    if not all(isinstance(value, str) for value in fields.values()):
+        raise QueryContractFailure("Expected exact event attribute text")
+    return contract, event, fields
+
+
+def _matches_indexed_fields(row: dict, fields: dict[str, str]) -> bool:
+    if not fields:
+        return True
+    payload = row["data_indexed"]
+    indexed = decode(payload) if isinstance(payload, str) else payload
+    return all(
+        key in indexed and event_attribute_text(indexed[key]) == text
+        for key, text in fields.items()
+    )
+
+
+async def _handle_event_page(ctx: QueryContext) -> QueryResult:
+    contract, event, fields = _event_selector(ctx.key)
+    limit = _bounded_int_param(
+        ctx.params,
+        "limit",
+        default=DEFAULT_LIST_QUERY_LIMIT,
+        minimum=1,
+        maximum=MAX_LIST_QUERY_LIMIT,
+    )
+    after = _event_cursor(ctx.params.get("after_id"))
+    if "after_id" in ctx.params and after is None:
+        raise QueryContractFailure("Invalid event cursor")
+    rows = await _require_bds(ctx).get_events(contract, event, limit, 0, after_id=after)
+    # Bound server work even on sparse streams. Advance past scanned nonmatches
+    # only after the consumer has successfully handled all selected events.
+    return QueryResult(
+        result={
+            "items": [row for row in rows if _matches_indexed_fields(row, fields)],
+            "scanned_id": max((row["id"] for row in rows), default=after or 0),
+            "full": len(rows) == limit,
+        },
+        key=contract,
+    )
+
+
 async def _handle_recent_events(ctx: QueryContext) -> QueryResult:
     options = _offset_pagination(ctx.params)
     return QueryResult(
@@ -1122,6 +1187,7 @@ BDS_QUERY_HANDLERS = {
     "txs_by_contract": _handle_txs_by_contract,
     "events_for_tx": _handle_events_for_tx,
     "events": _handle_events,
+    "event_page": _handle_event_page,
     "recent_events": _handle_recent_events,
     "dex_candles": _handle_dex_candles,
     "state": _handle_state,

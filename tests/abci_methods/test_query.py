@@ -1384,6 +1384,45 @@ def fallback(value: list[int]):
                 self.assertEqual(response.code, self.constants.OkCode)
                 self.assertEqual(json.loads(response.value)[0]["id"], expected_id)
 
+    async def test_indexed_event_page_returns_only_matches_and_advances_past_other_events(self):
+        self.app.bds_enabled = True
+        bds = self.app.bds = _FakeBDS()
+
+        def row(i, indexed):
+            return {
+                "id": i,
+                "block_height": 22,
+                "data_indexed": json.dumps(indexed),
+                "data": '{"to":"a/b"}',
+            }
+
+        rows = [
+            row(3, {"id": 7, "open": True}),
+            row(4, {"id": 7, "open": True, "to": "a/b"}),
+            row(5, {"id": 7, "open": False, "to": "a/b"}),
+        ]
+        bds.get_events = AsyncMock(return_value=rows)
+        selector = ["con_demo", "My/Event", {"to": "a/b", "id": "7", "open": "True"}]
+        path = "/event_page/" + json.dumps(selector).encode().hex() + "/limit=3/after_id=2"
+        response = await self.app.query(RequestQuery(path=path))
+        self.assertEqual(response.code, self.constants.OkCode)
+        page = json.loads(response.value)
+        self.assertEqual([x["id"] for x in page["items"]], [4])
+        self.assertEqual(page["scanned_id"], 5)
+        self.assertTrue(page["full"])
+        bds.get_events.assert_awaited_once_with("con_demo", "My/Event", 3, 0, after_id=2)
+        bds.get_events.return_value = [row(6, {})]
+        page = json.loads((await self.app.query(RequestQuery(path=path))).value)
+        self.assertEqual(page, {"items": [], "scanned_id": 6, "full": False})
+
+    async def test_event_page_rejects_malformed_filters(self):
+        self.app.bds_enabled = True
+        self.app.bds = _FakeBDS()
+        for filters in [{"": "x"}, {"key": True}, {"a": "", "b": "", "c": "", "d": ""}, None]:
+            selector = json.dumps(["currency", "Transfer", filters]).encode().hex()
+            response = await self.app.query(RequestQuery(path="/event_page/" + selector))
+            self.assertEqual(response.code, self.constants.ErrorCode)
+
     async def test_event_queries_use_bds(self):
         self.app.bds_enabled = True
         fake_bds = _FakeBDS()
