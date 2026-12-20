@@ -647,12 +647,25 @@ async def _handle_health(_ctx: QueryContext) -> QueryResult:
 
 async def _handle_evidence_policy(ctx: QueryContext) -> QueryResult:
     if len(ctx.path_parts) != 1:
-        raise QueryContractFailure("evidence_policy does not accept path arguments")
+        raise QueryContractFailure(f"{ctx.route} does not accept path arguments")
     try:
-        result = committed_evidence_policy_response(ctx.raw_driver)
+        result = committed_evidence_policy_response(
+            ctx.raw_driver, include_block_hash=ctx.route == "retention_policy"
+        )
     except ValueError as exc:
         raise QueryContractFailure(str(exc)) from exc
-    return QueryResult(result=result, key="evidence_policy")
+    if ctx.route == "evidence_policy":
+        return QueryResult(result=result, key=ctx.route)
+
+    async def include_index_watermark():
+        # Only an explicitly disabled BDS removes the indexing constraint.
+        indexed = None
+        if ctx.app.bds_enabled is not False:
+            bds = getattr(ctx.app, "bds", None)
+            indexed = 0 if bds is None else await bds.retention_height(int(result["height"]))
+        return {**result, "indexed_height": indexed}
+
+    return QueryResult(result=None, key=ctx.route, deferred=include_index_watermark)
 
 
 async def _handle_get_next_nonce(ctx: QueryContext) -> QueryResult:
@@ -1145,6 +1158,7 @@ CORE_QUERY_HANDLERS = {
     "matrict": _matrict_query,
     "get": _handle_get,
     "evidence_policy": _handle_evidence_policy,
+    "retention_policy": _handle_evidence_policy,
     "health": _handle_health,
     "get_next_nonce": _handle_get_next_nonce,
     "contract_source": _handle_contract_source,

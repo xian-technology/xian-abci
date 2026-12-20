@@ -8,7 +8,7 @@ from google.protobuf.timestamp_pb2 import Timestamp
 from receipt_fixture import receipt_response
 from xian_runtime_types.encoding import decode_wire_numbers, encode_wire, loads_wire_json
 
-from abci.malachite.v1.types_pb2 import RequestFinalizeBlock, RequestInitChain
+from abci.malachite.v1.types_pb2 import RequestFinalizeBlock
 from xian.evidence_policy import DAY_NS, EVIDENCE_POLICY_KEY, UNBONDING_PERIOD_KEY, EvidencePolicy
 from xian.methods.commit import commit
 from xian.methods.finalize_block import finalize_block
@@ -512,3 +512,101 @@ def test_committed_query_and_native_update_use_derived_height_floor_not_base(app
     assert later.consensus_param_updates.evidence.max_age_num_blocks == 100002
     assert loads_wire_json(_evidence_query(app).value)["evidence"]["max_age_num_blocks"] == "100002"
     assert later.app_hash == jumped.app_hash
+
+
+def test_retention_query_requires_native_id_and_keeps_evidence_api_stable(app):
+    _paid_policy_block(app, [])
+    asyncio.run(commit(app))
+    assert _evidence_query(app, path="/retention_policy").code == 1
+    _paid_policy_block(app, [], height=2, seconds=10 * 86400 + 8)
+    asyncio.run(commit(app, consensus_block_id="ab" * 32))
+    policy = loads_wire_json(_evidence_query(app).value)
+    assert "block_hash" not in policy and "indexed_height" not in policy
+    response = _evidence_query(app, path="/retention_policy")
+    assert response.code == 0, response.log
+    assert response.key == b"retention_policy"
+    assert loads_wire_json(response.value) == dict(
+        policy, block_hash="ab" * 32, indexed_height=None
+    )
+    assert _evidence_query(app, path="/retention_policy/foo").code == 1
+
+
+def test_retention_query_defers_verified_bds_height_and_fails_closed(app):
+    from unittest.mock import AsyncMock, Mock
+
+    from xian.services.bds.bds import BDS
+    from xian.services.bds.config import BdsConfig
+
+    _paid_policy_block(app, [])
+    asyncio.run(commit(app, consensus_block_id="ef" * 32))
+    app.bds_enabled = True
+
+    def indexed():
+        response = _evidence_query(app, path="/retention_policy")
+        assert response.code == 0, response.log
+        return loads_wire_json(response.value)["indexed_height"]
+
+    assert indexed() == 0
+    app.bds = BDS(BdsConfig())
+    assert indexed() == 0
+
+    async def probe(*args):
+        assert not app._state_transition_lock.locked()
+        return True
+
+    app.bds._retention_tip = ("BLOCK-1", "APP-1")
+    app.bds._genesis_sha256 = "a" * 64
+    app.bds._history_checked = True
+    app.bds._indexed_height = 1
+    app.bds.db.fetchval = AsyncMock(side_effect=probe)
+    app.bds._catchup_task = Mock()
+    app.bds._catchup_task.done.return_value = False
+    try:
+        assert indexed() == 1
+        app.bds.db.fetchval.assert_awaited_once()
+        app.bds.db.fetchval = AsyncMock(return_value=False)
+        assert indexed() == 0
+        app.bds.db.fetchval = AsyncMock(side_effect=ConnectionError())
+        assert indexed() == 0
+        app.bds.db.fetchval = AsyncMock(return_value=True)
+        app.bds.db.fetchval.reset_mock()
+        app.bds._history_checked = False
+        assert indexed() == 0
+        app.bds._history_checked = True
+        for value in (None, -1, 0, 2, True, "1"):
+            app.bds._indexed_height = value
+            assert indexed() == 0
+        app.bds.db.fetchval.assert_not_awaited()
+        app.bds._indexed_height = 1
+        app.bds._indexing_error = "history mismatch"
+        assert indexed() == 0
+        app.bds._indexing_error = None
+
+        async def replace_tip(*args):
+            app.bds._retention_tip = ("OTHER", "FORK")
+            return True
+
+        app.bds.db.fetchval = AsyncMock(side_effect=replace_tip)
+        assert indexed() == 0
+        app.bds._retention_tip = ("BLOCK-1", "APP-1")
+
+        async def rewind(*args):
+            app.bds._indexed_height = 0
+            return True
+
+        app.bds.db.fetchval = AsyncMock(side_effect=rewind)
+        assert indexed() == 0
+        app.bds._indexed_height = 1
+
+        async def invalidate(*args):
+            app.bds._history_checked = False
+            return True
+
+        app.bds.db.fetchval = AsyncMock(side_effect=invalidate)
+        assert indexed() == 0
+        app.bds._history_checked = True
+        app.bds.db.fetchval = AsyncMock(return_value=True)
+        app.bds._catchup_task.done.return_value = True
+        assert indexed() == 0
+    finally:
+        app.bds._catchup_task = None

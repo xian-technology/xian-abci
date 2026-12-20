@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
 import asyncpg
@@ -186,7 +186,9 @@ class BdsSnapshotRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 "state": [],
                 "events": [{"contract": "con_test", "event": name}],
             }
-            transactions.append(BdsTransactionPayload(index, {"payload": payload}, payload, receipt))
+            transactions.append(
+                BdsTransactionPayload(index, {"payload": payload}, payload, receipt)
+            )
         block = BdsBlockPayload(
             block_meta={"height": 1, "hash": "BLOCK-1", "nanos": 1},
             app_hash="APP-1",
@@ -398,6 +400,34 @@ def balance_of(address): return balances[address]
         await reindexer.index_block(13)
         self.assertEqual((await self.bds.get_block(13))["block_hash"], "BLOCK-13")
         self.assertTrue(self.bds.index_ready)
+
+    async def test_retention_rechecks_database_identity_and_committed_follower_tip(self):
+        await self.bds.initialize_storage(_chain_genesis(), reset=True)
+        block = BdsBlockPayload(
+            block_meta={"height": 1, "hash": "BLOCK-1", "nanos": 1},
+            app_hash="APP-1",
+            block_time=datetime.now(UTC),
+        )
+        self.assertTrue(await self.bds.persist_block(block))
+        self.bds._reindexer = Mock()
+        self.bds._reindexer.index_checkpoint = AsyncMock(return_value=("BLOCK-1", "APP-1"))
+        await self.bds._refresh_indexed_height()
+        with patch.object(self.bds, "_catchup_task") as task:
+            task.done.return_value = False
+            self.assertEqual(await self.bds.retention_height(4), 1)
+            await self.bds.db.execute(
+                "UPDATE bds_meta SET value = 'other' WHERE key = 'genesis_sha256'"
+            )
+            self.assertEqual(await self.bds.retention_height(4), 0)
+            await self.bds.db.execute(
+                "UPDATE bds_meta SET value = $1 WHERE key = 'genesis_sha256'",
+                [genesis_sha256(_chain_genesis())],
+            )
+            self.assertEqual(await self.bds.retention_height(4), 1)
+            await self.bds.db.execute("UPDATE blocks SET block_hash = 'OTHER' WHERE height = 1")
+            self.assertEqual(await self.bds.retention_height(4), 0)
+            await self.bds.db.execute("DELETE FROM blocks WHERE height = 1")
+            self.assertEqual(await self.bds.retention_height(4), 0)
 
     async def test_native_follower_checks_existing_tip_even_without_a_new_block(self):
         genesis = _chain_genesis()

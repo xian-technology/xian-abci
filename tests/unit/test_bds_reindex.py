@@ -435,7 +435,7 @@ class BdsReindexerTests(unittest.IsolatedAsyncioTestCase):
                 self.heights = []
 
             async def persist_block(self, payload):
-                self.heights.append(payload)
+                self.heights.append(payload.block_meta["height"])
                 return len(self.heights) % 2 == 1
 
         bds = _SelectiveBds()
@@ -446,7 +446,9 @@ class BdsReindexerTests(unittest.IsolatedAsyncioTestCase):
         )
 
         async def _payload(height):
-            return {"height": height}
+            return SimpleNamespace(
+                block_meta={"height": height, "hash": str(height)}, app_hash="APP"
+            )
 
         plan = ReindexPlan(latest_height=4, indexed_height=0, start_height=1, end_height=4)
         with (
@@ -455,7 +457,7 @@ class BdsReindexerTests(unittest.IsolatedAsyncioTestCase):
         ):
             await reindexer.reindex_range(plan)
 
-        self.assertEqual(bds.heights, [{"height": 1}, {"height": 2}])
+        self.assertEqual(bds.heights, [1, 2])
 
     def test_extract_block_txs_handles_all_shapes(self):
         extract = BdsReindexer._extract_block_txs

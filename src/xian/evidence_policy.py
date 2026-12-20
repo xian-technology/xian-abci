@@ -338,7 +338,7 @@ def _genesis_policy_value(value):
     return EvidencePolicy.from_state(value)
 
 
-def committed_evidence_policy_response(driver) -> dict:
+def committed_evidence_policy_response(driver, *, include_block_hash: bool = False) -> dict:
     """Expose the restored app's authenticated policy without pending writes.
 
     The caller holds the node state lock, which also serializes Commit and
@@ -358,8 +358,10 @@ def committed_evidence_policy_response(driver) -> dict:
         "nanos",
     }:
         raise ValueError("evidence policy requires a valid committed block marker")
-    if "consensus_block_id" in marker:
-        canonical_hex(marker["consensus_block_id"], "evidence policy committed consensus block ID")
+    if include_block_hash or "consensus_block_id" in marker:
+        canonical_hex(
+            marker.get("consensus_block_id"), "evidence policy committed consensus block ID"
+        )
     height = _integer(marker["height"], "committed height")
     nanos = _integer(
         marker["nanos"], "committed nanos", minimum=TIMESTAMP_MIN_NS, maximum=TIMESTAMP_MAX_NS
@@ -373,6 +375,7 @@ def committed_evidence_policy_response(driver) -> dict:
         "schema_version": 1,
         "height": str(height),
         "app_hash": app_hash,
+        **({"block_hash": marker["consensus_block_id"]} if include_block_hash else {}),
         "last_block_nanos": str(nanos),
         "evidence": policy.consensus_json(nanos=nanos, height=height),
     }

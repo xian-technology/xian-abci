@@ -331,11 +331,12 @@ class BdsReindexer:
                 )
         return persisted
 
-    async def index_block(self, height: int) -> None:
+    async def index_block(self, height: int) -> tuple[str, str]:
         payload = await self.build_payload(height)
         with self.profiler.scope("bds_postgres_write"):
             if not await self.bds.persist_block(payload):
                 raise RuntimeError(f"BDS could not persist block {height}")
+        return payload.block_meta["hash"], payload.app_hash
 
     async def build_payload(self, height: int) -> BdsBlockPayload:
         with self.profiler.scope("bds_rpc_fetch"):

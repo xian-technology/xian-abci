@@ -243,6 +243,7 @@ class BDS:
         self.spool_dir = Path(config.spool_dir or ".bds-spool")
         self._catchup_task: asyncio.Task | None = None
         self._indexed_height: int | None = None
+        self._retention_tip: tuple[str, str] | None = None
         self._history_checked = False
         self._history_error: str | None = None
         self.first_height = 1
@@ -467,6 +468,65 @@ class BDS:
     async def get_status(self, *, current_block_height: int | None = None) -> dict[str, Any]:
         return await self._get_status(current_block_height, verify_history=True)
 
+    def _can_confirm_height(self) -> bool:
+        return bool(
+            self.index_ready
+            and self._genesis_sha256
+            and self._indexing_error is None
+            and self._catchup_task is not None
+            and not self._catchup_task.done()
+        )
+
+    async def _verified_database(self, query: str, value: str | int, *identity: str) -> bool:
+        return (
+            await self.db.fetchval(
+                query,
+                (
+                    value,
+                    self._genesis_sha256,
+                    str(sql.SCHEMA_VERSION),
+                    json.dumps(current_execution_policy(), sort_keys=True),
+                    *identity,
+                ),
+            )
+            is True
+        )
+
+    async def retention_height(self, committed_height: int) -> int:
+        """Keep the verified follower tip itself for restart verification."""
+        # Startup verifies continuity and every append commits the next height.
+        # Probe that exact row and database identity in one SQL snapshot. Never
+        # accept an arbitrary MAX(height) or a cached value during an outage.
+        height = self._indexed_height
+        if type(height) is not int or not 0 < height <= committed_height:
+            return 0
+        genesis, identity = self._genesis_sha256, self._retention_tip
+        if not self._can_confirm_height() or identity is None:
+            return 0
+        try:
+            async with asyncio.timeout(1):
+                confirmed = await self._verified_database(
+                    sql.verify_retention_height(), height, *identity
+                )
+        except Exception:
+            return 0
+        if not confirmed or not self._still_covers(height, genesis, identity):
+            return 0
+        return height
+
+    def _still_covers(self, height: int, genesis: str, identity: tuple[str, str]) -> bool:
+        # A refresh or reset can run concurrently with the database probe.
+        return (
+            self._can_confirm_height()
+            and self._genesis_sha256 == genesis
+            and type(self._indexed_height) is int
+            and self._retention_tip is not None
+            and (
+                self._indexed_height > height
+                or (self._indexed_height == height and self._retention_tip == identity)
+            )
+        )
+
     async def graphql_readiness(self, *, probe: str, current_block_height: int | None) -> dict:
         """Check the verified follower and its live reader without rescanning history."""
         if not self._chain_id or not self.index_ready or current_block_height is None:
@@ -474,14 +534,8 @@ class BDS:
         status = await self._get_status(current_block_height, verify_history=False)
         if not status["worker_running"] or status["alerts"] or status["index_height_delta"] != 0:
             return {"ready": False}
-        reader_matches = await self.db.fetchval(
-            sql.verify_graphql_reader(),
-            (
-                "xian-graphql-" + probe,
-                self._genesis_sha256,
-                str(sql.SCHEMA_VERSION),
-                json.dumps(current_execution_policy(), sort_keys=True),
-            ),
+        reader_matches = await self._verified_database(
+            sql.verify_graphql_reader(), "xian-graphql-" + probe
         )
         if reader_matches is not True or not self.index_ready:
             return {"ready": False}
@@ -702,6 +756,7 @@ class BDS:
 
     async def _refresh_indexed_height(self) -> int | None:
         self._history_checked = False
+        self._retention_tip = None
         span = await self.db.fetchrow(sql.select_indexed_block_span())
         try:
             self._indexed_height = self._validated_indexed_height(span)
@@ -723,6 +778,7 @@ class BDS:
             tip["indexed_app_hash"],
         ):
             raise BdsHistoryError(f"BDS tip disagrees with native block {height}")
+        self._retention_tip = checkpoint
 
     def _record_history_gap(self, error: BdsHistoryError) -> None:
         self._history_error = str(error)
@@ -803,7 +859,7 @@ class BDS:
 
     async def _catch_up_once(self, committed_height: int) -> None:
         for height in range(self._next_expected_height(), committed_height + 1):
-            await self._reindexer.index_block(height)
+            self._retention_tip = await self._reindexer.index_block(height)
             self._indexed_height = height
 
     async def get_spool_entries(self, limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
