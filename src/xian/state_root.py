@@ -27,6 +27,7 @@ HASHED_NODE_PREFIXES = (
     RUNTIME_FEATURE_STATE_PREFIX,
 )
 EMPTY_STATE_ROOT = StateRootTree().root_hash
+_NATIVE_STAGING = hasattr(StateRootTree, "prepare_overlay")
 # A stored JSON null reads as an absent key.
 _ABSENT = (None, b"null")
 
@@ -107,6 +108,16 @@ class StateRootCache:
                 self._set_leaf_hash(key, _leaf_hash(key, stored))
         return self.root_hash
 
+    def prepare_driver(self, driver) -> bytes:
+        """Stage the driver's exact pending bytes without copying the block into Python."""
+        storage = driver.committed_storage() if _NATIVE_STAGING else None
+        if storage is None:
+            # Older VM bindings only expose the stored-item interface.
+            return self.prepare(driver.pending_stored_items())
+        if self._staged_old_leaf_hashes:
+            self.rollback()
+        return self._tree.prepare_overlay(storage[1], HASHED_NODE_KEYS, HASHED_NODE_PREFIXES)
+
     def prepare(self, writes: Iterable[tuple[str, bytes | None]]) -> bytes:
         """Stage a block's pending writes as ``(key, stored bytes)`` (None deletes),
         the bytes Commit will store (``Driver.pending_stored_items``); any order."""
@@ -130,9 +141,13 @@ class StateRootCache:
         return self.root_hash
 
     def commit(self) -> None:
+        if _NATIVE_STAGING:
+            self._tree.commit()
         self._staged_old_leaf_hashes.clear()
 
     def rollback(self) -> None:
+        if _NATIVE_STAGING:
+            self._tree.rollback()
         if not self._staged_old_leaf_hashes:
             return
         for key, old_leaf_hash in reversed(list(self._staged_old_leaf_hashes.items())):
