@@ -8,22 +8,23 @@ const FIRST: &[u8] = br#"{"hash":"c265b48ccdbb541ad1d6377673e29379bbd294d74f47d9
 const TIME: u64 = 1823111112000000000;
 const ID: [u8; 32] = [0xde; 32];
 
+const KEYS: [&str; 9] = [
+    "__execution_policy",
+    "__fee_policy",
+    "__chi_minimums",
+    "__evidence_policy",
+    "__matrict_pool_id",
+    "__n.sender:",
+    "__runtime_features.feature",
+    "__pn.sender:",
+    "currency.balances:abc",
+];
+
 fn genesis() -> TempDir {
     let dir = tempdir().unwrap();
     let env = LmdbEnv::open(dir.path(), OPTIONS).unwrap();
     env.write(|txn| {
-        let keys = [
-            "__execution_policy",
-            "__fee_policy",
-            "__chi_minimums",
-            "__evidence_policy",
-            "__matrict_pool_id",
-            "__n.sender:",
-            "__runtime_features.feature",
-            "__pn.sender:",
-            "currency.balances:abc",
-        ];
-        for (i, key) in keys.iter().enumerate() {
+        for (i, key) in KEYS.iter().enumerate() {
             txn.put(key.as_bytes(), (i + 1).to_string().as_bytes())?;
         }
         txn.put(LATEST, GENESIS)
@@ -207,5 +208,44 @@ fn map_growth_retries_the_whole_transaction() -> Result<()> {
         assert_eq!(txn.get(b"con_large.value")?, Some(payload.as_ref()));
         Ok(())
     })?;
+    Ok(())
+}
+
+#[test]
+fn only_an_empty_database_can_wait_for_init_chain() -> Result<()> {
+    let dir = tempdir()?;
+    drop(LmdbEnv::open(dir.path(), OPTIONS)?);
+    let mut store = Store::open(dir.path())?;
+    assert!(store.committed().checkpoint.app_hash.is_empty());
+    assert!(store.stage(store.view(), &ID, TIME).is_err());
+    drop(store);
+    LmdbEnv::open(dir.path(), OPTIONS)?.write(|txn| txn.put(b"key", b"1"))?;
+    assert!(Store::open(dir.path()).is_err());
+    Ok(())
+}
+
+#[test]
+fn genesis_requires_the_store_to_stay_empty_until_commit() -> Result<()> {
+    let dir = tempdir()?;
+    Store::create(dir.path())?;
+    let mut store = Store::open(dir.path())?;
+    let view = store.view();
+    for (i, key) in KEYS.iter().enumerate() {
+        let bytes = (i + 1).to_string().into_bytes();
+        view.overlay()
+            .lock()
+            .unwrap()
+            .write(key, Some(bytes.into()));
+    }
+    store.env.write(|txn| txn.put(b"unexpected", b"1"))?;
+    let error = store
+        .initialize(view, Marker::decode(GENESIS)?)
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("committed parent changed"),
+        "{error}"
+    );
+    assert!(!store.initialized());
+    assert_eq!(store.env.read(|txn| txn.entries())?, 1);
     Ok(())
 }

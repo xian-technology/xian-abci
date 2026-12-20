@@ -12,6 +12,7 @@ mod wire {
 }
 
 use anyhow::{Context, Result, bail, ensure};
+pub use genesis::create;
 use genesis::{Genesis, timestamp};
 use std::{os::unix::net::UnixListener, path::Path};
 use store::Store;
@@ -45,19 +46,21 @@ pub fn run(home: &Path) -> Result<()> {
 
 struct Replica {
     patches: patches::Inventory,
-    chain_id: String,
+    genesis: Genesis,
     store: Store,
 }
 
 impl Replica {
     fn open(home: &Path) -> Result<Self> {
-        let genesis = Genesis::read(home)?;
+        let mut genesis = Genesis::read(home)?;
         let store = Store::open(&home.join("xian/lmdb"))?;
-        let view = store.view();
-        genesis.check(store.committed(), admission::strict(&view)?)?;
-        admission::policy(&view)?;
+        if store.initialized() {
+            let view = store.view();
+            genesis.check(store.committed(), admission::strict(&view)?)?;
+            admission::policy(&view)?;
+        }
         Ok(Self {
-            chain_id: genesis.chain_id,
+            genesis,
             patches: patches::Inventory::load(&home.join("config/state-patches"))?,
             store,
         })
@@ -66,7 +69,10 @@ impl Replica {
     fn handle(&mut self, request: Request) -> Result<Reply> {
         match request {
             Request::Info(_) => self.info().map(Reply::Info),
-            Request::InitChain(req) => self.init(&req).map(Reply::InitChain),
+            Request::InitChain(req) => self
+                .genesis
+                .initialize(&mut self.store, &req)
+                .map(Reply::InitChain),
             Request::ProcessProposal(req) => Ok(Reply::ProcessProposal(self.process(req))),
             Request::FinalizeBlock(req) => self.finalize(req).map(Reply::FinalizeBlock),
             Request::CommitBlock(req) => self.store.commit(&req).map(Reply::CommitBlock),
@@ -77,7 +83,7 @@ impl Replica {
     fn info(&self) -> Result<wire::ApplicationInfo> {
         let marker = self.store.committed();
         Ok(wire::ApplicationInfo {
-            chain_id: self.chain_id.clone(),
+            chain_id: self.genesis.chain_id.clone(),
             committed_block_id: marker.block_id.clone(),
             time_nanos: marker.nanos,
             info: Some(wire::ResponseInfo {
@@ -90,29 +96,15 @@ impl Replica {
         })
     }
 
-    fn init(&self, request: &wire::RequestInitChain) -> Result<wire::ResponseInitChain> {
-        let parent = self.store.committed();
-        let view = self.store.view();
-        let validators = system::genesis_validators(&view)?;
-        let params = system::consensus_params(
-            &view,
-            parent.checkpoint.height.try_into()?,
-            parent.nanos.try_into()?,
-        )?;
-        genesis::validate_request(request, &self.chain_id, parent, &validators, &params)?;
-        Ok(wire::ResponseInitChain {
-            validators,
-            app_hash: parent.checkpoint.app_hash.clone(),
-            consensus_params: Some(params),
-        })
-    }
-
     fn meta(
         &self,
         height: i64,
         hash: &[u8],
         time: Option<prost_types::Timestamp>,
     ) -> Result<BlockMeta> {
+        // ProcessProposal converts block errors into REJECT. A failed
+        // FinalizeBlock instead ends the private session.
+        ensure!(self.store.initialized(), "block received before InitChain");
         let parent = self.store.committed();
         ensure!(
             height > 0 && u64::try_from(height - 1)? == parent.checkpoint.height,
@@ -128,7 +120,7 @@ impl Replica {
             height: VmValue::Int(height.into()),
             hash: VmValue::String(hex::encode(hash)),
             nanos,
-            chain_id: VmValue::String(self.chain_id.clone()),
+            chain_id: VmValue::String(self.genesis.chain_id.clone()),
         })
     }
 

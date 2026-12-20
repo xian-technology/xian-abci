@@ -29,15 +29,14 @@ fn decode_record<T: DeserializeOwned>(value: &VmValue, key: &str) -> Result<T> {
         .with_context(|| format!("invalid {key}"))
 }
 
-pub(crate) fn policy(view: &StateView) -> Result<BlockPolicy> {
-    let paid = Limits::read(view)?.paid;
+pub(crate) fn expected_execution() -> Result<serde_json::Value> {
     let ([gas], [bytecode]) = (
         XIAN_VM_SUPPORTED_GAS_SCHEDULES,
         XIAN_VM_SUPPORTED_BYTECODE_VERSIONS,
     ) else {
         bail!("ambiguous execution profile")
     };
-    let expected = json!({
+    Ok(json!({
         "execution_revision": XIAN_VM_EXECUTION_REVISION,
         "gas_schedule": gas,
         "bytecode_version": bytecode,
@@ -45,9 +44,17 @@ pub(crate) fn policy(view: &StateView) -> Result<BlockPolicy> {
         "compiler_admission_revision": xian_compiler_core::XIAN_VM_V2_ADMISSION_REVISION,
         "tx_admission_revision": xian_fastpath_core::ADMISSION_REVISION,
         "account_authorization_revision": "xian-account-authorization-3"
-    });
+    }))
+}
+
+pub(crate) fn staged_policy(view: &StateView) -> Result<()> {
+    Limits::from_state(|key| read(view, key))?;
+    check_execution(view)
+}
+
+fn check_execution(view: &StateView) -> Result<()> {
     ensure!(
-        record::<serde_json::Value>(view, EXECUTION)? == expected,
+        record::<serde_json::Value>(view, EXECUTION)? == expected_execution()?,
         "incompatible execution policy"
     );
     for key in ["__runtime_features.zk", "__runtime_features.matrict"] {
@@ -56,6 +63,12 @@ pub(crate) fn policy(view: &StateView) -> Result<BlockPolicy> {
             "unsupported feature {key}"
         );
     }
+    Ok(())
+}
+
+pub(crate) fn policy(view: &StateView) -> Result<BlockPolicy> {
+    let paid = Limits::read(view)?.paid;
+    check_execution(view)?;
     Ok(BlockPolicy {
         meter_execution: true,
         charge_fees: paid,

@@ -1,20 +1,52 @@
-//! Replay starts at a root already approved by InitChain. The seed marker
-//! prevents accidental use of an ordinary validator home.
-use std::{fs, path::Path};
+//! A private replay home pins its own genesis file. An empty store only
+//! becomes usable after InitChain verifies the staged state and request.
+use std::{fs, os::unix::fs::DirBuilderExt, path::Path};
+
+mod declared;
+mod policy;
+mod rows;
 
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-use crate::store::Marker;
-use crate::wire::{ConsensusParams, RequestInitChain, ValidatorUpdate, public_key};
+use crate::store::{Marker, Store};
+use crate::system;
+use crate::wire::{
+    Checkpoint, ConsensusParams, RequestInitChain, ResponseInitChain, ValidatorUpdate,
+};
+use xian_vm_core::validator::{StateView, parse_wire_json};
+
+/// Prepare a new private home without committing any application state.
+/// Write the identity marker last so an interrupted setup cannot be opened.
+pub fn create(source: &Path, home: &Path) -> Result<()> {
+    let bytes = fs::read(source)?;
+    let _: Genesis = serde_json::from_slice(&bytes)?;
+    create_directories(home)?;
+    fs::write(home.join("config/genesis.json"), &bytes)?;
+    Store::create(&home.join("xian/lmdb"))?;
+    fs::write(
+        home.join("replay-seed"),
+        hex::encode(Sha256::digest(&bytes)),
+    )?;
+    Ok(())
+}
+
+fn create_directories(home: &Path) -> Result<()> {
+    fs::create_dir_all(home.parent().context("missing parent directory")?)?;
+    fs::DirBuilder::new().mode(0o700).create(home)?;
+    fs::create_dir(home.join("config"))?;
+    Ok(())
+}
 
 #[derive(Deserialize)]
 pub struct Genesis {
     pub chain_id: String,
     genesis_time: String,
     abci_genesis: InitialState,
+    #[serde(skip)]
+    source: Vec<u8>,
 }
 
 #[derive(Deserialize)]
@@ -24,8 +56,7 @@ struct InitialState {
     strict_accounts: bool,
 }
 
-// InitChain already validated the seed. Keep just the policy floor across
-// restarts, where the parent root no longer equals the genesis root.
+// Keep the policy floor across restarts after the root has advanced.
 fn strict_genesis<'de, D: serde::Deserializer<'de>>(input: D) -> Result<bool, D::Error> {
     #[derive(Deserialize)]
     struct Entry {
@@ -58,24 +89,27 @@ fn strict_genesis<'de, D: serde::Deserializer<'de>>(input: D) -> Result<bool, D:
 impl Genesis {
     pub fn read(home: &Path) -> Result<Self> {
         let marker = fs::read_to_string(home.join("replay-seed"))
-            .context("expected a disposable home created by seed.py")?;
+            .context("expected a disposable replay home")?;
         let bytes = fs::read(home.join("config/genesis.json"))?;
         ensure!(
             marker == hex::encode(Sha256::digest(&bytes)),
             "replay genesis changed"
         );
-        Ok(serde_json::from_slice(&bytes)?)
+        let mut genesis: Self = serde_json::from_slice(&bytes)?;
+        ensure!(!genesis.chain_id.is_empty(), "missing genesis chain ID");
+        genesis.source = bytes;
+        Ok(genesis)
     }
 
-    pub fn check(&self, parent: &Marker, strict: bool) -> Result<()> {
+    pub fn check(&mut self, parent: &Marker, strict: bool) -> Result<()> {
+        self.source = Vec::new();
         ensure!(
             !self.abci_genesis.strict_accounts || strict,
             "strict account registry cannot return to legacy authorization"
         );
         if parent.checkpoint.height == 0 {
-            let time = OffsetDateTime::parse(&self.genesis_time, &Rfc3339)?;
             ensure!(
-                time.unix_timestamp_nanos() == i128::from(parent.nanos),
+                nanos(&self.genesis_time)? == parent.nanos,
                 "wrong genesis time"
             );
             ensure!(
@@ -85,6 +119,105 @@ impl Genesis {
         }
         Ok(())
     }
+
+    fn marker(&self) -> Result<Marker> {
+        let app_hash = hex::decode(&self.abci_genesis.hash)?;
+        ensure!(app_hash.len() == 32, "invalid genesis application hash");
+        Ok(Marker {
+            checkpoint: Checkpoint {
+                height: 0,
+                app_hash,
+            },
+            nanos: nanos(&self.genesis_time)?,
+            block_id: Vec::new(),
+        })
+    }
+
+    pub fn initialize(
+        &mut self,
+        store: &mut Store,
+        request: &RequestInitChain,
+    ) -> Result<ResponseInitChain> {
+        let view = store.view();
+        if store.initialized() {
+            return self.response(request, store.committed(), &view, None);
+        }
+
+        let marker = self.marker()?;
+        let document = stage(&self.source, &view)?;
+        let reply = self.response(request, &marker, &view, Some(&document))?;
+        drop(document);
+        store.initialize(view, marker)?;
+        self.source = Vec::new();
+        Ok(reply)
+    }
+
+    fn response(
+        &self,
+        request: &RequestInitChain,
+        parent: &Marker,
+        view: &StateView,
+        document: Option<&serde_json::Value>,
+    ) -> Result<ResponseInitChain> {
+        ensure!(
+            parent.checkpoint.height == 0,
+            "InitChain is only valid before the first block"
+        );
+        let validators = system::genesis_validators(view)?;
+        let params = system::consensus_params(
+            view,
+            parent.checkpoint.height.try_into()?,
+            parent.nanos.try_into()?,
+        )?;
+        if let Some(document) = document {
+            declared::validate(document, &validators, &params, view)?;
+        }
+        validate_request(request, &self.chain_id, parent, &validators, &params)?;
+        Ok(ResponseInitChain {
+            validators,
+            app_hash: parent.checkpoint.app_hash.clone(),
+            consensus_params: Some(params),
+        })
+    }
+}
+
+fn stage(source: &[u8], view: &StateView) -> Result<serde_json::Value> {
+    #[derive(Deserialize)]
+    struct File<'a> {
+        #[serde(borrow)]
+        abci_genesis: &'a serde_json::value::RawValue,
+    }
+    // Validate the V2 wire grammar before serde can coerce numeric tokens.
+    parse_wire_json(source).map_err(|error| anyhow::anyhow!("{error}"))?;
+    let document: serde_json::Value = serde_json::from_slice(source)?;
+    check_heights(&document)?;
+    let block = &document["abci_genesis"];
+    let file: File = serde_json::from_slice(source)?;
+    rows::stage(file.abci_genesis.get().as_bytes(), view)?;
+    policy::validate(block, view)?;
+    Ok(document)
+}
+
+fn check_heights(document: &serde_json::Value) -> Result<()> {
+    // Match the Malachite genesis reader. Consensus starts at one, while
+    // the application must not contain a positive-height checkpoint.
+    if let Some(value) = document.get("initial_height") {
+        let height = value.as_i64().or_else(|| value.as_str()?.parse().ok());
+        ensure!(matches!(height, Some(0 | 1)), "invalid initial height");
+    }
+    if let Some(number) = document["abci_genesis"].get("number") {
+        ensure!(
+            number == 0 || number == "0",
+            "expected fresh genesis at application height zero"
+        );
+    }
+    Ok(())
+}
+
+fn nanos(value: &str) -> Result<u64> {
+    let time = OffsetDateTime::parse(value, &Rfc3339)?;
+    let ns = i64::try_from(time.unix_timestamp_nanos())?;
+    Ok(ns.try_into()?)
 }
 
 pub fn timestamp(time: Option<prost_types::Timestamp>) -> Result<i64> {
@@ -123,15 +256,7 @@ pub fn validate_request(
             "wrong evidence parameters"
         );
     }
-    let first = validators
-        .first()
-        .and_then(|v| v.pub_key.as_ref())
-        .and_then(|k| k.sum.as_ref())
-        .context("missing genesis key")?;
-    let suite = match first {
-        public_key::Sum::Ed25519(_) => "ed25519",
-        public_key::Sum::Mldsa65(_) => "ml_dsa_65",
-    };
+    let suite = declared::suite(validators)?;
     let names = &declared
         .validator
         .as_ref()
@@ -150,7 +275,7 @@ pub fn validate_request(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::{Checkpoint, PublicKey, ValidatorParams};
+    use crate::wire::{Checkpoint, PublicKey, ValidatorParams, public_key};
     use prost_types::Timestamp;
     use tempfile::tempdir;
 
@@ -181,7 +306,7 @@ mod tests {
             nanos: 1,
             block_id: vec![],
         };
-        let genesis: Genesis = serde_json::from_str(
+        let mut genesis: Genesis = serde_json::from_str(
             r#"{
             "chain_id":"local","genesis_time":"1970-01-01T00:00:00Z",
             "abci_genesis":{"hash":"01","genesis":[
@@ -204,7 +329,7 @@ mod tests {
         fs::write(path.join("config/genesis.json"), data).unwrap();
         assert!(Genesis::read(path).is_err());
         fs::write(path.join("replay-seed"), hex::encode(Sha256::digest(data))).unwrap();
-        let genesis = Genesis::read(path).unwrap();
+        let mut genesis = Genesis::read(path).unwrap();
         let mut marker = Marker {
             checkpoint: Checkpoint {
                 height: 0,
@@ -290,5 +415,68 @@ mod tests {
         req.initial_height = 1;
         req.time = None;
         assert!(check(&req).is_err());
+    }
+}
+
+#[cfg(test)]
+mod fresh_tests {
+    use super::*;
+    use crate::{Replica, Request};
+    use serde_json::json;
+    use tempfile::tempdir;
+
+    #[test]
+    fn new_home_is_private_exclusive_and_cannot_process_blocks_early() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir()?;
+        let source = dir.path().join("genesis.json");
+        let home = dir.path().join("copies/trial");
+        let data = json!({
+            "chain_id":"local",
+            "genesis_time":"1970-01-01T00:00:00.000000001Z",
+            "abci_genesis":{"hash":"01".repeat(32),"genesis":[]}
+        });
+        fs::write(&source, data.to_string())?;
+        create(&source, &home)?;
+        assert_eq!(fs::metadata(&home)?.permissions().mode() & 0o777, 0o700);
+        let mut replica = Replica::open(&home)?;
+        assert_eq!(
+            replica.info()?.info.unwrap().last_block_app_hash,
+            Vec::<u8>::new()
+        );
+        assert_eq!(
+            replica.process(Default::default()).status(),
+            crate::wire::response_process_proposal::ProposalStatus::Reject
+        );
+        assert!(
+            replica
+                .handle(Request::FinalizeBlock(Default::default()))
+                .is_err()
+        );
+        fs::write(&source, data.to_string() + " ")?;
+        assert!(create(&source, &home).is_err());
+        assert_eq!(
+            fs::read(home.join("config/genesis.json"))?,
+            data.to_string().as_bytes()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn fresh_height_is_checked_before_staging_rows() -> Result<()> {
+        let dir = tempdir()?;
+        Store::create(dir.path())?;
+        let store = Store::open(dir.path())?;
+        for initial in [json!(0), json!(1), json!("1")] {
+            check_heights(&json!({"initial_height":initial,"abci_genesis":{"number":0}}))?;
+            check_heights(&json!({"initial_height":initial,"abci_genesis":{"number":"0"}}))?;
+        }
+        for (initial, number) in [(2, 0), (1, 1), (1, -1)] {
+            let document = json!({"initial_height":initial,"abci_genesis":{"number":number}});
+            let view = store.view();
+            let error = stage(&serde_json::to_vec(&document)?, &view).unwrap_err();
+            assert!(error.to_string().contains("height"), "{error}");
+        }
+        Ok(())
     }
 }

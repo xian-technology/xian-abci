@@ -10,8 +10,9 @@ socket itself trusts its local caller.
 
 The application uses the same Rust transaction engine, compiler and LMDB
 format as the Python application. It has no Python bindings or interpreter
-dependency. The fixture builder still uses the Python application to validate
-and install genesis. Live networks continue to use `xian-abci`.
+dependency. It initializes its own state from the genesis file. Python
+provides the reference implementation for tests. Live networks continue
+to use `xian-abci`.
 
 ## Test from matching source checkouts
 
@@ -26,7 +27,11 @@ uv sync --locked --group dev --reinstall-package xian-tech-vm-core
 
 The script runs the Rust checks, builds the application and verifies that the
 dependency tree excludes PyO3. It runs the current Python and native paths on
-independent stores. The socket test compares full replies through deployment,
+independent stores. The native process runs with an empty executable search
+path. Fresh-store tests compare Info before initialization, InitChain replies,
+validator order and powers, every stored key and value, repeated requests,
+restarts and the first paid block. They check that a rejected initialization
+leaves the store empty. The socket test compares full replies through deployment,
 transfers, failed calls, duplicate-vote evidence and an empty block. It kills
 the process on both sides of commit, tests mismatched and repeated requests
 and reopens native state in Python.
@@ -41,9 +46,11 @@ valid calls in the same batch, fees, nonces and recovery on both stores.
 ## Restore an existing local test archive
 
 1. Choose a **new** private, short directory path for the disposable
-   application home. Run `uv run --locked python native-app/seed.py GENESIS HOME`
-   once. The seed marker identifies the copied genesis. It is an accidental-use
-   guard, not a trust anchor. Discard an incomplete seed.
+   application home. From `xian-abci`, run
+   `native-app/target/release/xian-replay init GENESIS HOME` once. This
+   copies the genesis file, creates an empty LMDB store and records the
+   file digest in `HOME/replay-seed` to detect accidental changes. Discard
+   an incomplete setup. The command refuses existing homes.
 2. For a history with governed patches, copy the approved JSON files into
    `HOME/config/state-patches/` before starting replay. Include all bundles
    needed from the starting height through the checkpoint. The archive
@@ -51,7 +58,8 @@ valid calls in the same batch, fees, nonces and recovery on both stores.
    separately, as on a live node.
 3. Run `native-app/target/release/xian-replay HOME` in a terminal. With a custom
    Cargo target directory, use the binary from its `release` directory.
-   It verifies the durable root, then listens on `HOME/replay.sock`.
+   It checks the genesis file digest and any durable root, then listens
+   on `HOME/replay.sock`.
 4. Give the Malachite replica a separate new data directory, the same genesis,
    no validator key and the socket path as `abci_addr`. Use the usual
    `checkpoint-restore` command with trusted height, block hash, application
@@ -62,6 +70,21 @@ valid calls in the same batch, fees, nonces and recovery on both stores.
    share this store with a running Python process or promote a test replica.
    Only LMDB is authoritative. The Python application rebuilds the derived
    latest-block JSON file when reopening the store.
+
+## Native genesis
+
+Use the fresh Malachite genesis file, including its initial validators,
+consensus parameters and `abci_genesis` application commitment. The host
+supports exported nonce keys in their original string form. Preserve the
+trailing delimiter. A positive-height export cannot initialize a fresh chain.
+
+Malachite sends InitChain on its private connection. The application stages
+genesis entries, nonces and rewards in that order. It checks the effective
+policies, validators, time, request and computed application root before
+committing all state and the height-zero marker in one LMDB transaction.
+After a lost acknowledgement the client can repeat InitChain at height zero.
+After the first block the application refuses reinitialization. A nonempty
+store without a marker stops startup.
 
 ## Governed state patches
 
@@ -84,7 +107,7 @@ the next block. Only CommitBlock persists the changes and execution hashes.
 
 ## Supported boundary
 
-The host handles Info, repeated InitChain at height zero, ProcessProposal,
+The host handles Info, fresh and repeated InitChain at height zero, ProcessProposal,
 FinalizeBlock and CommitBlock. It supports paid and free metering. Account
 authorization uses the committed policy and record for each sender.
 

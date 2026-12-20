@@ -20,6 +20,10 @@ const FRAME: &[u8] = b"XIAN-ACCOUNT-AUTH\0\x01\x01";
 const BAD_FIELDS: &str = "unexpected or missing fields";
 const BAD_HEX: &str = "invalid canonical hex or length";
 
+pub(crate) fn validate_record(value: &VmValue) -> Result<()> {
+    Record::parse(value).map(drop)
+}
+
 pub(super) fn verify(
     document: &Value,
     current: Option<&VmValue>,

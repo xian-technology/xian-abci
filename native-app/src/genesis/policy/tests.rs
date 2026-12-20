@@ -1,0 +1,195 @@
+use super::validate;
+use crate::system::{tests::fixture, write};
+use serde_json::{Value, json};
+use xian_vm_core::validator::decode_stored_value;
+
+const ADDRESS: &str = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+
+fn row(key: &str, value: Value) -> Value {
+    json!({"key": key, "value": value})
+}
+
+fn genesis() -> Value {
+    json!({"genesis":[
+        row("__execution_policy", crate::admission::policy::expected_execution().unwrap()),
+        row("__evidence_policy", json!({
+            "version":2, "max_age_num_blocks":100, "base_max_age_duration":86400000000000_i64,
+            "max_bytes":10, "target_max_age_duration":86400000000000_i64,
+            "growth_start_nanos":1, "security_checkpoint_height":0, "security_checkpoint_nanos":1,
+            "previous_security_checkpoint_height": null
+        })),
+        row("__fee_policy", json!({"tx_fee_mode":"paid_metered","max_tx_chi":500,"max_block_chi":1000})),
+        row("__chi_minimums", json!({"min_tx_chi":250,"bytes_per_chi":16})),
+        row("chi_cost.S:value", json!(1)),
+        row("validators.config:unbonding_period_days", json!(0)),
+    ],"rewards":[]})
+}
+
+fn check(block: &Value) -> anyhow::Result<()> {
+    let v = fixture();
+    for section in ["genesis", "rewards"] {
+        for entry in block[section].as_array().unwrap() {
+            let value = decode_stored_value(entry["value"].to_string().as_bytes()).unwrap();
+            write(&v, entry["key"].as_str().unwrap(), value)?;
+        }
+    }
+    validate(block, &v)
+}
+
+#[test]
+fn execution_and_evidence_must_be_declared_and_preserved() {
+    check(&genesis()).unwrap();
+    for index in 0..2 {
+        let mut block = genesis();
+        let original = block["genesis"].as_array_mut().unwrap().remove(index);
+        block["rewards"] = json!([original]);
+        assert!(check(&block).is_err());
+        block["genesis"]
+            .as_array_mut()
+            .unwrap()
+            .push(original.clone());
+        check(&block).unwrap();
+        block["genesis"][5]["value"] = json!({});
+        assert!(check(&block).is_err());
+        block["genesis"][5] = original;
+        block["rewards"][0]["value"] = json!({});
+        assert!(check(&block).is_err());
+    }
+}
+
+#[test]
+fn genesis_validates_the_effective_rate_and_declared_retention() {
+    let mut block = genesis();
+    block["rewards"] = json!([row("chi_cost.S:value", json!(false))]);
+    assert!(check(&block).is_err());
+    block["genesis"][4]["value"] = json!(0);
+    block["rewards"][0]["value"] = json!(50);
+    check(&block).unwrap();
+    block["genesis"][5]["value"] = json!(1);
+    assert!(check(&block).is_err());
+}
+
+#[test]
+fn reject_duplicate_or_overridden_settings_even_if_identical() {
+    let mut block = genesis();
+    for entry in genesis()["genesis"].as_array().unwrap() {
+        block["genesis"].as_array_mut().unwrap().push(entry.clone());
+        assert_eq!(check(&block).is_ok(), entry["key"] == "chi_cost.S:value");
+        block["genesis"].as_array_mut().unwrap().pop();
+    }
+    for key in [
+        "__runtime_features.zk",
+        "__runtime_features.matrict",
+        "__fee_policy",
+        "__chi_minimums",
+        "currency.__source__",
+        "currency.__xian_ir_v1__",
+        "_accounts.policy",
+        "_accounts.records:a",
+        "validators.consensus_key_type",
+        "currency.balances:con_native_shielded_pool",
+        "currency.approvals:con_native_shielded_pool:abc",
+    ] {
+        block["rewards"] = json!([row(key, json!(false))]);
+        assert!(check(&block).is_err(), "{key}");
+    }
+}
+
+#[test]
+fn disabled_features_and_absent_registry_cannot_supply_state() {
+    for entry in [
+        row("__runtime_features.zk", Value::Null),
+        row("__runtime_features.matrict", json!(0)),
+        row("__runtime_features.matrict", json!(true)),
+        row("__matrict_pool_id", Value::Null),
+        row("con_native_shielded_pool.note_count", json!(0)),
+        row("_accounts.policy", Value::Null),
+        row("_accounts.invalid", json!(true)),
+        row(&format!("_accounts.records:{ADDRESS}"), json!({})),
+    ] {
+        let mut block = genesis();
+        block["genesis"].as_array_mut().unwrap().push(entry.clone());
+        assert!(check(&block).is_err(), "{entry}");
+    }
+}
+
+#[test]
+fn strict_custody_covers_each_balance_even_before_overrides() {
+    let mut block = genesis();
+    block["genesis"].as_array_mut().unwrap().push(row(
+        "_accounts.policy",
+        json!({"version":2,"transition_chi":500}),
+    ));
+    let balance = format!("currency.balances:{ADDRESS}");
+    block["rewards"] = json!([row(&balance, json!({"__fixed__":"0"}))]);
+    check(&block).unwrap();
+    block["genesis"]
+        .as_array_mut()
+        .unwrap()
+        .push(row(&balance, json!(1)));
+    assert!(check(&block).is_err());
+    let keys = |seed| {
+        let ed = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]).verifying_key();
+        json!({"ed25519":hex::encode(ed.to_bytes()),"ml_dsa_65":hex::encode([seed;1952])})
+    };
+    let record = json!({"version":1,"epoch":0,"active":keys(1),"recovery":keys(2)});
+    block["genesis"]
+        .as_array_mut()
+        .unwrap()
+        .push(row(&format!("_accounts.records:{ADDRESS}"), record));
+    check(&block).unwrap();
+    block["rewards"] = json!([row(
+        &format!("currency.balances: {} ", ADDRESS.to_uppercase()),
+        json!(1)
+    )]);
+    assert!(check(&block).is_err());
+    block["rewards"] = json!([row("currency.balances:contract_name", json!(5))]);
+    check(&block).unwrap();
+    block["genesis"][8]["value"]["version"] = json!(2);
+    assert!(check(&block).is_err());
+}
+
+#[test]
+fn legacy_registry_accepts_disabled_flags_but_not_unknown_entries() {
+    let mut block = genesis();
+    let rows = block["genesis"].as_array_mut().unwrap();
+    rows.push(row(
+        "_accounts.policy",
+        json!({"version":1,"enrollment_open":true,"transition_chi":500}),
+    ));
+    for flag in ["__runtime_features.zk", "__runtime_features.matrict"] {
+        rows.push(row(flag, json!(false)));
+    }
+    rows.push(row(&format!("currency.balances:{ADDRESS}"), json!(1)));
+    check(&block).unwrap();
+    block["genesis"]
+        .as_array_mut()
+        .unwrap()
+        .push(row("_accounts.unknown", json!(1)));
+    assert!(check(&block).is_err());
+}
+
+#[test]
+fn evidence_target_may_exceed_the_safe_json_integer_limit() {
+    let mut block = genesis();
+    block["genesis"][1]["value"]["target_max_age_duration"] =
+        json!({"__big_int__":"9007199254740992"});
+    check(&block).unwrap();
+    block["genesis"][1]["value"]["target_max_age_duration"] = json!(false);
+    assert!(check(&block).is_err());
+}
+
+#[test]
+fn strict_accounts_distinguish_hex_from_contract_balances() {
+    let mut block = genesis();
+    block["genesis"].as_array_mut().unwrap().push(row(
+        "_accounts.policy",
+        json!({"version":2,"transition_chi":500}),
+    ));
+    for owner in ["a".repeat(63), "g".repeat(64)] {
+        block["rewards"] = json!([row(&format!("currency.balances:{owner}"), json!(1))]);
+        check(&block).unwrap();
+    }
+    block["rewards"] = json!([row(&format!("currency.balances:\x1f{ADDRESS}"), json!(1))]);
+    assert!(check(&block).is_err());
+}

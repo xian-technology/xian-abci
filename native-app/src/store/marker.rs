@@ -8,6 +8,7 @@ use crate::wire::Checkpoint;
 
 /// The LMDB marker is authoritative. The compatibility JSON file is a
 /// derived mirror which the Python application rebuilds on startup.
+#[derive(Default)]
 pub struct Marker {
     pub checkpoint: Checkpoint,
     pub block_id: Vec<u8>,

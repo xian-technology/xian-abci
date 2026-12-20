@@ -4,7 +4,6 @@ import asyncio
 import hashlib
 import os
 import subprocess
-import sys
 import tempfile
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -27,7 +26,11 @@ from xian.malachite_application import committed_checkpoint
 
 BINARY = os.environ.get("XIAN_REPLAY_BIN")
 pytestmark = pytest.mark.skipif(not BINARY, reason="Use scripts/validate-replay.sh")
-SEED = Path(__file__).resolve().parents[2] / "native-app/seed.py"
+NATIVE_ENV = {**os.environ, "PATH": "/nonexistent"}
+
+
+def init_home(genesis, home):
+    subprocess.run([BINARY, "init", genesis, home], env=NATIVE_ENV, check=True)
 
 
 async def connect_replica(process, path):
@@ -44,7 +47,7 @@ async def connect_replica(process, path):
 
 @asynccontextmanager
 async def replica(home):
-    process = await asyncio.create_subprocess_exec(BINARY, home)
+    process = await asyncio.create_subprocess_exec(BINARY, home, env=NATIVE_ENV)
     try:
         reader, writer = await connect_replica(process, home / "replay.sock")
 
@@ -155,7 +158,7 @@ def test_native_replay_and_recovery(tmp_path):
     async def run(home):
         node = await AbciNode(node_constants(tmp_path, local_genesis())).start()
         try:
-            subprocess.run([sys.executable, SEED, node.constants.GENESIS, home], check=True)
+            init_home(node.constants.GENESIS, home)
             await replay(node, home)
         finally:
             await node.stop()

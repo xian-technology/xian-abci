@@ -1591,6 +1591,7 @@ name = "xian-replay"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64",
  "curve25519-dalek-ng",
  "ed25519-dalek",
  "hex",

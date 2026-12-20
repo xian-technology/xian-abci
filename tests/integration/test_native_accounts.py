@@ -1,8 +1,6 @@
 """Replay signed account histories against independent Python and native stores."""
 
 import asyncio
-import subprocess
-import sys
 import tempfile
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -21,7 +19,7 @@ from abci_node import (
 )
 from nacl.signing import SigningKey
 from pqcrypto.sign import ml_dsa_65
-from test_native_replay import BINARY, SEED, replica
+from test_native_replay import BINARY, init_home, replica
 from xian_accounts import hybrid
 
 from abci.malachite.v1 import application_pb2 as wire
@@ -174,7 +172,7 @@ async def history(root, initial):
         # Keep the Unix socket path below the platform limit.
         with tempfile.TemporaryDirectory(dir="/tmp") as directory:
             home = Path(directory) / "native"
-            subprocess.run([sys.executable, SEED, node.constants.GENESIS, home], check=True)
+            init_home(node.constants.GENESIS, home)
             req = node.init_request()
             expected = await node.app.init_chain(req)
             async with replica(home) as (call, _):

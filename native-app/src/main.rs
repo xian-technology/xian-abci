@@ -1,9 +1,13 @@
-use anyhow::{Context, Result, ensure};
-use std::path::PathBuf;
+use anyhow::{Result, bail};
+use std::path::Path;
 
 fn main() -> Result<()> {
-    let mut args = std::env::args_os().skip(1);
-    let home = PathBuf::from(args.next().context("usage: xian-replay SEED_HOME")?);
-    ensure!(args.next().is_none(), "usage: xian-replay SEED_HOME");
-    xian_replay::run(&home)
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    match args.as_slice() {
+        [home] => xian_replay::run(Path::new(home)),
+        [command, genesis, home] if command == "init" => {
+            xian_replay::create(Path::new(genesis), Path::new(home))
+        }
+        _ => bail!("usage: xian-replay init GENESIS HOME | xian-replay HOME"),
+    }
 }
