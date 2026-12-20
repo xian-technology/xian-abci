@@ -3,11 +3,12 @@ use std::collections::BTreeMap;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::response::{IntoResponse, Response};
 
+use super::event_filter::Filter;
 use super::*;
 
 pub(super) const MAX_CONNECTIONS: usize = 64;
 const MAX_SUBSCRIPTIONS: usize = 32;
-const MAX_REQUEST_BYTES: usize = 4_096;
+const MAX_REQUEST_BYTES: usize = 32 * 1024;
 const MAX_LAG_BLOCKS: u64 = 64;
 const SEND_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -29,55 +30,6 @@ pub(super) async fn upgrade<B: RpcBackend>(
                 tracing::debug!(?error, "websocket subscription ended");
             }
         })
-}
-
-#[derive(Debug, PartialEq)]
-enum Filter {
-    NewBlock,
-    Tx,
-    Contract { event: String, contract: String },
-}
-
-impl Filter {
-    fn parse(query: &str) -> Result<Self, RpcError> {
-        match query {
-            "xian.event='NewBlock'" => return Ok(Self::NewBlock),
-            "xian.event='Tx'" => return Ok(Self::Tx),
-            _ => {}
-        }
-        if let Some((event, contract)) = query
-            .strip_prefix("xian.event='Tx' AND ")
-            .and_then(|predicate| predicate.split_once(".contract="))
-            .and_then(|(event, contract)| {
-                Some((event, contract.strip_prefix('\'')?.strip_suffix('\'')?))
-            })
-            && !event.is_empty()
-            && !contract.is_empty()
-            && !contract.contains('\'')
-        {
-            return Ok(Self::Contract {
-                event: event.into(),
-                contract: contract.into(),
-            });
-        }
-        Err(RpcError::invalid("unsupported event subscription query"))
-    }
-
-    fn matches_tx(&self, result: &ExecutionResult) -> bool {
-        match self {
-            Self::NewBlock => false,
-            Self::Tx => true,
-            Self::Contract { event, contract } => result.events.iter().any(|entry| {
-                entry["type"].as_str() == Some(event)
-                    && entry["attributes"].as_array().is_some_and(|attributes| {
-                        attributes.iter().any(|attribute| {
-                            attribute["key"] == "contract"
-                                && attribute["value"].as_str() == Some(contract)
-                        })
-                    })
-            }),
-        }
-    }
 }
 
 struct Subscription {
@@ -209,13 +161,22 @@ async fn publish(
             continue;
         }
         for (index, (bytes, result)) in block.txs.iter().zip(&block.tx_results).enumerate() {
-            if !subscription.filter.matches_tx(result) {
-                continue;
-            }
-            let value = json!({"TxResult": {
+            let indexes = if let Filter::Contract(filter) = &subscription.filter {
+                let matching = filter.matching_indexes(result);
+                if matching.is_empty() {
+                    continue;
+                }
+                Some(matching)
+            } else {
+                None
+            };
+            let mut value = json!({"TxResult": {
                 "height": block.height.to_string(), "index": index, "tx": BASE64.encode(bytes),
                 "result": result.rpc_value(),
             }});
+            if let Some(indexes) = indexes {
+                value["TxResult"]["matchedEventIndexes"] = json!(indexes);
+            }
             let events = json!({"xian.event": ["Tx"], "tx.hash": [hash_hex(hash_bytes(bytes))], "tx.height": [block.height.to_string()]});
             send_event(socket, &subscription.id, query, "Tx", value, events).await?;
         }

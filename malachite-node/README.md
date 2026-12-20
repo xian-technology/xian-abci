@@ -244,3 +244,11 @@ Existing subscribers can connect to `/websocket` and subscribe with
 each subscription after the published tip and emits only committed data.
 Clients that need to resume after a disconnect can replay committed history with
 the paged feed. Slow WebSocket subscribers can be disconnected.
+
+Append up to three exact indexed predicates to the contract query, for example
+`xian.event='Tx' AND Transfer.contract='currency' AND Transfer.to='bob'`.
+Every predicate must match the same emitted event. Each matching transaction
+includes the complete receipt and `TxResult.matchedEventIndexes`, the zero-based
+positions in its contract event list. The optional synthetic state write event
+is excluded from this numbering. Each connection supports 32 subscriptions
+and requests up to 32 KiB. See the [query grammar](../../xian-docs-web/api/websockets.md#indexed-event-filters).

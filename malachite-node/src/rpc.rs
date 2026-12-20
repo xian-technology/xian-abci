@@ -21,6 +21,7 @@ use tower_http::cors::CorsLayer;
 use crate::store::tx_hash as hash_bytes;
 
 mod committed;
+mod event_filter;
 mod events;
 mod wire;
 pub use wire::{Block, BlockHeader, ExecutionResult, NodeStatus, Tx, TxReceipt};

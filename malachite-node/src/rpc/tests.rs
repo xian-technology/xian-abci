@@ -149,12 +149,27 @@ impl RpcBackend for TestChain {
     }
 }
 
+fn transfer(from: &str, to: &str) -> Value {
+    json!({"type":"transfer","attributes":[
+        {"key":"contract","value":"currency","index":true},
+        {"key":"signer","value":"alice","index":true},
+        {"key":"caller","value":"alice","index":true},
+        {"key":"from","value":from,"index":true},
+        {"key":"to","value":to,"index":true},
+        {"key":"token.id","value":"42","index":true},
+        {"key":"amount","value":"5","index":false}
+    ]})
+}
+
 fn execution_result() -> ExecutionResult {
     ExecutionResult {
         data: b"{}".to_vec(),
         gas_used: 11,
         events: vec![
-            json!({"type": "transfer", "attributes": [{"key": "contract", "value": "currency", "index": true}]}),
+            json!({"type":"StateChange","attributes":[{"key":"contract","value":"currency","index":false}]}),
+            transfer("alice", "bob"),
+            transfer("carol", "dave"),
+            transfer("bob", "dave"),
         ],
         ..ExecutionResult::default()
     }
@@ -227,7 +242,7 @@ async fn block_and_results_expose_distinct_app_hashes_and_same_order() {
         json!([BASE64.encode(b"7b7d")])
     );
     assert_eq!(results["app_hash"], BASE64.encode([4; 32]));
-    assert_eq!(results["txs_results"][0]["events"][0]["type"], "transfer");
+    assert_eq!(results["txs_results"][0]["events"][1]["type"], "transfer");
     assert_eq!(results["finalize_block_events"][0]["type"], "block");
 }
 
@@ -330,6 +345,22 @@ async fn websocket_publishes_new_commits_to_existing_clients_in_subscription_ord
         (1, "xian.event='NewBlock'"),
         (2, "xian.event='Tx' AND transfer.contract='currency'"),
         (3, "xian.event='Tx' AND transfer.contract='other'"),
+        (
+            4,
+            "xian.event='Tx' AND transfer.contract='currency' AND transfer.to='dave'",
+        ),
+        (
+            5,
+            "xian.event='Tx' AND transfer.contract='currency' AND transfer.from='alice' AND transfer.to='dave'",
+        ),
+        (
+            6,
+            "xian.event='Tx' AND transfer.contract='currency' AND transfer.amount='5'",
+        ),
+        (
+            7,
+            "xian.event='Tx' AND transfer.contract='currency' AND transfer.from='carol' AND transfer.to='dave' AND transfer.'token.id'='42'",
+        ),
     ] {
         let command =
             json!({"jsonrpc": "2.0", "id": id, "method": "subscribe", "params": {"query": query}});
@@ -340,6 +371,27 @@ async fn websocket_publishes_new_commits_to_existing_clients_in_subscription_ord
         let ack = socket_reply(&mut socket).await;
         assert_eq!(ack["id"], id);
         assert_eq!(ack["result"], json!({}));
+    }
+    for suffix in [
+        " AND transfer.to='bob' OR transfer.to='dave'",
+        " AND transfer.to='bob' AND transfer.to='dave'",
+        " AND transfer.contract='other'",
+        " AND other.to='alice'",
+        " AND transfer.to='unterminated",
+        " AND transfer.to=3",
+        " AND transfer.a='' AND transfer.b='' AND transfer.c='' AND transfer.d=''",
+    ] {
+        let query = format!("xian.event='Tx' AND transfer.contract='currency'{suffix}");
+        let command = json!({"jsonrpc":"2.0","id":9,"method":"subscribe","params":{"query":query}});
+        socket
+            .send(Message::Text(command.to_string().into()))
+            .await
+            .unwrap();
+        assert_eq!(
+            socket_reply(&mut socket).await["error"]["code"],
+            -32602,
+            "{suffix}"
+        );
     }
     commits.send_replace(11);
     for height in ["10", "11"] {
@@ -366,6 +418,18 @@ async fn websocket_publishes_new_commits_to_existing_clients_in_subscription_ord
         assert_eq!(
             transaction["result"]["events"]["tx.hash"][0],
             hash_hex(hash_bytes(b"7b7d"))
+        );
+        let mut matches = BTreeMap::new();
+        for _ in 0..2 {
+            let tx = socket_reply(&mut socket).await;
+            matches.insert(
+                tx["id"].as_u64().unwrap(),
+                tx["result"]["data"]["value"]["TxResult"]["matchedEventIndexes"].clone(),
+            );
+        }
+        assert_eq!(
+            matches,
+            BTreeMap::from([(4, json!([1, 2])), (7, json!([1]))])
         );
     }
     socket.close(None).await.unwrap();
