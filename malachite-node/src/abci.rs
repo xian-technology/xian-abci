@@ -15,6 +15,7 @@ use wire::{request, response};
 
 const VERSION: u32 = 1;
 const MAX_FRAME: usize = 96 * 1024 * 1024;
+pub(crate) const MAX_FINALIZE_RESPONSE: usize = i32::MAX as usize;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -227,22 +228,32 @@ impl Connection {
         self.stream
             .write_all(&request.encode_length_delimited_to_vec())
             .await?;
-        let size = self.read_length().await?;
-        let mut payload = vec![0; size];
-        self.stream.read_exact(&mut payload).await?;
+        // The committed receipts of one metered block can exceed the
+        // request budget. Accept the application's full protobuf range
+        // only for this single-writer reply, including during replay.
+        let limit = match request.value {
+            Some(request::Value::FinalizeBlock(_)) => MAX_FINALIZE_RESPONSE,
+            _ => MAX_FRAME,
+        };
+        let size = self.read_length(limit).await?;
+        // Grow with received bytes, never allocate a whole large response
+        // from its prefix. Leave the following frame on the stream.
+        let mut payload = Vec::new();
+        while payload.len() < size {
+            let start = payload.len();
+            payload.resize(size.min(start + (1 << 20)), 0);
+            self.stream.read_exact(&mut payload[start..]).await?;
+        }
         Ok(wire::Response::decode(payload.as_slice())?)
     }
 
-    async fn read_length(&mut self) -> Result<usize> {
+    async fn read_length(&mut self, limit: usize) -> Result<usize> {
         let mut length = 0;
         for shift in (0..35).step_by(7) {
             let byte = self.stream.read_u8().await?;
             length |= usize::from(byte & 0x7f) << shift;
             if byte < 0x80 {
-                ensure!(
-                    length <= MAX_FRAME,
-                    "application response exceeds frame limit"
-                );
+                ensure!(length <= limit, "application response exceeds frame limit");
                 return Ok(length);
             }
         }
@@ -257,8 +268,9 @@ mod tests {
     #[tokio::test]
     async fn reads_length_delimited_response_from_one_persistent_connection() {
         let (client, mut server) = UnixStream::pair().unwrap();
+        let replies = [(42, 150), (43, 1_100_000)];
         let server = tokio::spawn(async move {
-            for height in [42, 43] {
+            for (height, size_bytes) in replies {
                 let size = server.read_u8().await.unwrap() as usize;
                 let mut request = vec![0; size];
                 server.read_exact(&mut request).await.unwrap();
@@ -269,7 +281,7 @@ mod tests {
                 let response = wire::Response {
                     value: Some(response::Value::Info(wire::ApplicationInfo {
                         info: Some(wire::ResponseInfo {
-                            data: "a".repeat(150),
+                            data: "a".repeat(size_bytes),
                             last_block_height: height,
                             ..Default::default()
                         }),
@@ -291,7 +303,7 @@ mod tests {
             },
             socket: PathBuf::new(),
         };
-        for height in [42, 43] {
+        for (height, size_bytes) in replies {
             let response = application
                 .info(wire::RequestInfo::default())
                 .await
@@ -299,9 +311,44 @@ mod tests {
                 .info
                 .unwrap();
             assert_eq!(response.last_block_height, height);
-            assert_eq!(response.data.len(), 150);
+            assert_eq!(response.data.len(), size_bytes);
         }
         server.await.unwrap();
+    }
+
+    async fn truncated_reply(request: request::Value, size: usize) -> anyhow::Error {
+        let (stream, mut server) = UnixStream::pair().unwrap();
+        let mut connection = Connection {
+            stream,
+            failed: false,
+        };
+        let mut prefix = Vec::new();
+        prost::encode_length_delimiter(size, &mut prefix).unwrap();
+        server.write_all(&prefix).await.unwrap();
+        server.shutdown().await.unwrap();
+        connection.call(request).await.unwrap_err()
+    }
+
+    #[tokio::test]
+    async fn only_finalization_can_return_more_than_the_request_budget() {
+        let finalize = || request::Value::FinalizeBlock(wire::FinalizeBlock::default());
+        let info = || request::Value::Info(wire::RequestInfo::default());
+        // A permitted length gets as far as reading the omitted body.
+        for (request, size) in [(info(), MAX_FRAME), (finalize(), i32::MAX as usize)] {
+            let error = truncated_reply(request, size).await;
+            assert_eq!(
+                error.downcast_ref::<io::Error>().map(io::Error::kind),
+                Some(io::ErrorKind::UnexpectedEof),
+                "{error}"
+            );
+        }
+        for (request, size) in [(info(), MAX_FRAME + 1), (finalize(), i32::MAX as usize + 1)] {
+            let error = truncated_reply(request, size).await;
+            assert_eq!(
+                error.to_string(),
+                "application response exceeds frame limit"
+            );
+        }
     }
 
     #[tokio::test]
