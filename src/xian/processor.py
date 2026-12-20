@@ -47,7 +47,13 @@ class TxProcessor:
                 return self._native_response(tx, outcome, fee_policy, tx_hash=tx_hash_from_tx(tx))
 
     def process_block(
-        self, txs, raw_txs, *, fee_policy: TxFeePolicy, receipt_details: bool = True
+        self,
+        txs,
+        raw_txs,
+        *,
+        fee_policy: TxFeePolicy,
+        receipt_details: bool = True,
+        admission_cache=None,
     ) -> list[dict]:
         """Transaction responses for a block's transactions, in order.
 
@@ -56,14 +62,15 @@ class TxProcessor:
         the GIL released; Rust reads each one's call, arguments and context
         from its bytes and gives every one a receipt. Only a host fault
         raises (the node halts). The fee policy decides metering, fees and
-        fee rewards.
+        fee rewards. An admission cache can supply immutable wire documents
+        only. Policy and block context always come from this call.
         """
         if not txs:
             return []
         details = receipt_details or self.trace_logging
         with self.profiler.scope("tx_process_total", block_scoped=True):
             with self.profiler.scope("tx_native_prepare", block_scoped=True):
-                executor = self._block_executor(txs, raw_txs, fee_policy)
+                executor = self._block_executor(txs, raw_txs, fee_policy, admission_cache)
                 hashes = [tx_hash_from_tx(tx) for tx in txs]
             receipts = self._run_receipts(executor, hashes, details)
             with self.profiler.scope("tx_receipt_conversion", block_scoped=True):
@@ -87,7 +94,7 @@ class TxProcessor:
         self.profiler.observe("tx_native_to_python", conversion_ns, block_scoped=True)
         return receipts
 
-    def _block_executor(self, txs, raw_txs, fee_policy: TxFeePolicy):
+    def _block_executor(self, txs, raw_txs, fee_policy: TxFeePolicy, admission_cache=None):
         environment, overlay = self.client.raw_driver.committed_storage()
         executor = BlockExecutor(
             environment,
@@ -101,17 +108,35 @@ class TxProcessor:
             ),
             block_meta=txs[0]["b_meta"],
         )
+        admitted = zip(txs, raw_txs, strict=True)
+        if hasattr(executor, "add_batch"):
+            minimums = fee_policy.minimums if fee_policy.meter_execution else None
+            executor.add_batch(
+                admitted,
+                transition_chi=self._transition_chi,
+                minimums=(minimums.min_tx_chi, minimums.bytes_per_chi) if minimums else None,
+                admission_cache=admission_cache,
+            )
+        else:
+            self._add_individually(executor, admitted, fee_policy)
+        return executor
+
+    def _transition_chi(self):
+        return RegistryPolicy.parse(
+            self.client.raw_driver.value_from_disk(POLICY_KEY)
+        ).transition_chi
+
+    def _add_individually(self, executor, admitted, fee_policy):
+        """Compatibility path for VM releases before native batch preparation."""
         transition_chi = None
-        for tx, raw in zip(txs, raw_txs, strict=True):
+        for tx, raw in admitted:
             minimum = fee_policy.minimum_chi(len(raw))
             if is_registry_transaction(tx):
                 if transition_chi is None:
-                    policy = self.client.raw_driver.value_from_disk(POLICY_KEY)
-                    transition_chi = RegistryPolicy.parse(policy).transition_chi
+                    transition_chi = self._transition_chi()
                 executor.add_account_transition(raw, transition_chi, minimum_chi=minimum)
             else:
                 executor.add(raw, minimum_chi=minimum)
-        return executor
 
     def _native_response(
         self, tx, outcome, fee_policy: TxFeePolicy, *, tx_hash, receipt_details=True
