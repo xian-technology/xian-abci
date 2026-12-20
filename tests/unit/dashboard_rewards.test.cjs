@@ -30,7 +30,8 @@ function openExplorer(route, respond) {
     const handlers = new Map();
     const historyEntries = [];
     const window = { addEventListener: (type, handler) => handlers.set(type, handler) };
-    const location = new URL(route ? '/explorer/' + route : '/explorer', 'http://localhost');
+    const timers = [];
+    const location = new URL(route === null ? '/' : route ? '/explorer/' + route : '/explorer', 'http://localhost');
     vm.runInNewContext(scripts.join('\n'), {
         document: {
             documentElement: { dataset: {} },
@@ -54,20 +55,22 @@ function openExplorer(route, respond) {
         window,
         location,
         history: {
+            replaceState() {},
             pushState(_state, _title, url) {
                 location.href = new URL(url, location).href;
                 historyEntries.push(location.pathname);
             },
         },
-        URL,
+        URL, URLSearchParams, WebSocket: class {},
+        setInterval(fn, ms) { timers.push({fn, ms}); return timers.length; },
         fetch: async url => {
             // Keep dashboard initialization paused after it opens the requested detail page.
-            if (url.pathname === '/api/config') return new Promise(() => {});
+            if (route !== null && url.pathname === '/api/config') return new Promise(() => {});
             const response = await respond(url.pathname);
             return { ok: true, json: async () => response };
         },
     });
-    return { element, location, historyEntries, popstate: handlers.get('popstate') };
+    return { element, timers, location, historyEntries, popstate: handlers.get('popstate') };
 }
 
 async function renderExplorer(route, response) {
@@ -268,4 +271,155 @@ test('switches explorer categories when search opens an address, contract, or tr
         const categories = ['blocks', 'contracts', 'addresses', 'events'];
         assert.deepEqual(categories.filter(name => element(name)['aria-pressed'] === 'true'), [selected]);
     }
+});
+
+async function overview(data) {
+    const { element, timers } = openExplorer(null, path => data[path.slice(5)] || {});
+    await nextTurn();
+    return {
+        html: id => element(id).innerHTML,
+        status: () => element('status-text').textContent,
+        freshness: () => element('last-refresh').textContent,
+        async poll(elapsed = Infinity) {
+            for (const {fn, ms} of timers) if (ms <= elapsed) await fn();
+            await nextTurn();
+        },
+    };
+}
+
+test('displays native readiness, signer observations, peers and batch timings', async () => {
+    const data = {
+        status: {
+            sync_info: { latest_block_height: '102', catching_up: false },
+            validator_info: { address: 'ABC', voting_power: '7', pub_key: { type: 'ml_dsa_65' } },
+            signing: { mode: 'remote', expected: true, session_up: false, expected_since_height: 40,
+                last_prevote_height: 101, last_precommit_height: 98, failures_total: 3 },
+        },
+        consensus: { height: '102' },
+        validators: { block_height: '103', validators: [{ address: 'ABC', voting_power: '7' }] },
+        net_info: { n_peers: '1', peers: [{ node_info: { moniker: '<alpha>', id: 'public-id' },
+            is_outbound: false, remote_addr: '/ip4/127.0.0.1/tcp/4500' }] },
+        monitoring: {
+            perf: { enabled: true, snapshot: { global_metrics: { tx_native_execute: { avg_ms: 2.5 } } } },
+            unconfirmed_txs: { n_txs: '30', total: '54', total_bytes: '4096' },
+            bds: { error: 'timeout' },
+        },
+    };
+    const { html, status, poll } = await overview(data);
+    assert.equal(status(), 'ready');
+    assert.match(html('signing-info'), /Remote/);
+    assert.match(html('signing-info'), /Disconnected/);
+    assert.match(html('signing-info'), /101[\s\S]*98[\s\S]*3/);
+    assert.match(html('validator-set'), /self/);
+    assert.match(html('peers-info'), /&lt;alpha&gt;[\s\S]*Inbound[\s\S]*4500/);
+    assert.match(html('execution-health'), /54 tx[\s\S]*2.50 ms/);
+    assert.match(html('bds-health'), /unavailable/);
+    data.consensus = { error: { data: 'consensus has no recent committed block' } };
+    data.net_info = { error: 'timeout' };
+    data.validators = { error: 'pruned' };
+    await poll();
+    assert.equal(status(), 'not ready');
+    assert.match(html('peers-info'), /unavailable/);
+    assert.match(html('validator-set'), /unavailable/);
+    assert.doesNotMatch(html('stats-row'), /not listening/);
+});
+
+test('replicas have no signing duty, disabled profiling has no empty timings', async () => {
+    const { html, status } = await overview({
+        status: { sync_info: { latest_block_height: '10', catching_up: true },
+            validator_info: null, signing: { mode: 'replica', session_up: false, expected: false } },
+        monitoring: { perf: { enabled: false }, bds: { enabled: false } },
+    });
+    assert.equal(status(), 'syncing');
+    assert.match(html('stats-row'), /Replica/);
+    assert.match(html('local-validator'), /replica/i);
+    assert.doesNotMatch(html('signing-info'), /Disconnected|Failures/);
+    assert.doesNotMatch(html('execution-health'), /Finalize Avg|Tx Execute/);
+});
+
+test('signing warnings allow activation grace and clear when duty stops', async () => {
+    const signing = { mode: 'local', expected: true, expected_since_height: 92,
+        last_prevote_height: 0, last_precommit_height: 0, failures_total: 0 };
+    const sync = { latest_block_height: '102', catching_up: false };
+    const data = { status: { sync_info: sync, signing, validator_info: { address: 'DEF' } },
+        net_info: { n_peers: '0', peers: [], listening: true },
+        validators: { validators: [{ address: 'DEF', voting_power: '9007199254740993' }] },
+        monitoring: { bds: { enabled: true, status: { index_ready: true,
+            current_block_height: 102, indexed: { indexed_height: 104 }, spool_pending_count: 7,
+            spool_total_bytes: 4096, worker_running: true } } } };
+    const { html, status, poll } = await overview(data);
+    assert.equal(status(), 'readiness unknown');
+    assert.match(html('signing-info'), /Sample height[\s\S]*102/);
+    assert.doesNotMatch(html('signing-info'), /No precommit observed/);
+    assert.match(html('validator-set'), /Total Power[\s\S]*9007199254740993/);
+    assert.match(html('peers-info'), /No peers connected/);
+    assert.match(html('bds-health'), /ahead by 2 blocks[\s\S]*7 files[\s\S]*4.00 KiB/);
+    sync.latest_block_height = '103';
+    await poll();
+    assert.match(html('signing-info'), /No precommit observed for 11 heights/);
+    signing.expected = false;
+    data.status.validator_info = null;
+    await poll();
+    assert.doesNotMatch(html('signing-info'), /No precommit observed/);
+    assert.match(html('stats-row'), /Inactive signer/);
+    data.status = { error: 'offline' };
+    await poll();
+    assert.equal(status(), 'offline');
+    assert.doesNotMatch(html('stats-row'), /Inactive signer/);
+});
+
+test('keeps exact contract amounts in validator, policy and vote panels', async () => {
+    const stake = { __fixed__: '1000.00000000000001' };
+    const weight = { __big_int__: '9007199254740993' };
+    const { html } = await overview({
+        status: { sync_info: { latest_block_height: '70' }, validator_info: { address: 'DEF' } },
+        validator_dashboard: {
+            local_account: validator,
+            local_validator: { total_bond: stake, self_bond: stake, total_delegated: stake,
+                total_slashed: stake, power: weight, requested_power: weight },
+            policy: { min_self_bond: stake, min_total_bond: stake },
+            open_votes: [{ type: 'add', arg: 'candidate', voters: [validator],
+                yes_weight: weight, required_yes_weight: weight }],
+        },
+    });
+    for (const id of ['local-validator', 'validator-policy', 'validator-votes']) {
+        assert.doesNotMatch(html(id), /\[object Object\]/);
+    }
+    assert.ok(html('local-validator').includes(stake.__fixed__));
+    assert.ok(html('validator-policy').includes(stake.__fixed__));
+    assert.ok(html('validator-votes').includes(weight.__big_int__));
+    assert.match(html('validator-votes'), /voted/);
+});
+
+test('a fresh chain on the same RPC replaces the previous head', async () => {
+    const data = { status: { node_info: { network: 'old-chain' },
+        sync_info: { latest_block_height: '456', latest_block_hash: 'ABCD' } } };
+    const { html, poll } = await overview(data);
+    assert.match(html('node-info'), /ABCD/);
+    data.status = { node_info: { network: 'new-chain' },
+        sync_info: { latest_block_height: '2', latest_block_hash: 'DCBA' } };
+    await poll();
+    assert.match(html('node-info'), /DCBA/);
+    assert.doesNotMatch(html('node-info'), /ABCD|456/);
+});
+
+test('outage and recovery refresh contract and execution cards on the first status poll', async () => {
+    const data = {
+        status: { sync_info: { latest_block_height: '8' } },
+        validator_dashboard: { policy: { selection_mode: 'manual' } },
+        monitoring: { unconfirmed_txs: { total: '12', total_bytes: '140' } },
+    };
+    const { html, poll, freshness } = await overview(data);
+    assert.match(html('validator-policy'), /manual/);
+    const saved = { ...data };
+    for (const key of Object.keys(data)) data[key] = { error: 'offline' };
+    await poll(5000);
+    assert.match(freshness(), /last seen/);
+    assert.doesNotMatch(html('validator-policy'), /manual/);
+    assert.doesNotMatch(html('execution-health'), /12 tx/);
+    Object.assign(data, saved);
+    await poll(5000);
+    assert.match(freshness(), /updated/);
+    assert.match(html('validator-policy'), /manual/);
+    assert.match(html('execution-health'), /12 tx/);
 });

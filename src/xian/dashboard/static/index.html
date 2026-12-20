@@ -66,6 +66,7 @@ html[data-route="explorer"] #section-dashboard{display:none}
 html[data-route="explorer"] #section-explorer{display:block}
 
 /* ── stat cards ── */
+#readiness-detail:not(:empty){margin-bottom:16px;color:var(--amber)}
 .stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:24px}
 .stat{min-width:0;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:16px 20px}
 .stat-label{font-size:.92rem;font-weight:500;color:var(--text2);margin-bottom:8px}
@@ -84,6 +85,10 @@ html[data-route="explorer"] #section-explorer{display:block}
 .monitor-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:16px;margin-bottom:16px;align-items:stretch}
 .monitor-grid>.card{margin-bottom:0;display:flex;flex-direction:column;height:100%}
 .monitor-grid>.card>.card-body{flex:1 1 auto}
+.health-grid:has(#bds-health .empty){align-items:start}
+.health-grid:has(#bds-health .empty)>.card{height:auto}
+#bds-health .empty,#validator-votes .empty{padding:10px 0}
+#section-dashboard .data-val{word-break:normal;overflow-wrap:anywhere}
 .alert-list{display:flex;flex-wrap:wrap;gap:8px}
 .alert-chip{display:inline-block;font-size:.72rem;padding:3px 10px;border-radius:999px;border:1px solid var(--border);font-family:var(--mono)}
 .alert-chip.warn{background:rgba(245,158,11,.12);color:var(--amber)}
@@ -94,7 +99,7 @@ html[data-route="explorer"] #section-explorer{display:block}
 .data-row:last-child{border-bottom:none}
 .data-key{font-size:.9rem;color:var(--text3);flex-shrink:0;width:160px}
 .data-val{font-size:.9rem;font-family:var(--mono);color:var(--text);text-align:right;word-break:break-all;max-width:calc(100% - 180px)}
-.copyable{cursor:pointer;display:inline-block;max-width:100%;white-space:nowrap;vertical-align:top}
+.copyable{padding:0;border:0;background:none;color:inherit;font:inherit;cursor:pointer;display:inline-block;max-width:100%;white-space:normal;overflow-wrap:anywhere;vertical-align:top}
 .copyable:hover{color:var(--accent)}
 
 /* ── tables ── */
@@ -108,10 +113,12 @@ tr.clickable{cursor:pointer}
 .badge.fail{background:rgba(239,68,68,.15);color:var(--red)}
 
 /* ── peers ── */
-.peer-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,280px),1fr));gap:8px}
-.peer{font-size:.8rem;font-family:var(--mono);padding:8px 12px;background:var(--surface2);border-radius:var(--radius);color:var(--text2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.peer.clickable{cursor:pointer}
-.peer.clickable:hover{color:var(--accent);border-color:#334155}
+.peer-list,.validator-list-body{max-height:320px;overflow:auto}
+.peer{padding:10px 0;border-bottom:1px solid var(--border);overflow-wrap:anywhere}
+.peer:last-child{border:0}
+.peer-heading{display:flex;justify-content:space-between;gap:12px;font-size:.92rem}
+.peer-address{font-family:var(--mono);font-size:.8rem;color:var(--text2);margin-top:4px}
+
 
 /* ── explorer ── */
 .search-bar{display:flex;gap:8px;margin-bottom:24px}
@@ -198,14 +205,12 @@ tr.clickable{cursor:pointer}
 .validator-metric-label{font-size:.7rem;text-transform:uppercase;letter-spacing:.5px;color:var(--text3);margin-bottom:4px}
 .validator-metric-value{font-size:.95rem;font-family:var(--mono);word-break:break-all}
 .validator-list{display:flex;flex-direction:column;min-height:0;border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}
-.validator-list-header,.validator-row{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,0.7fr) minmax(0,0.9fr);gap:12px;align-items:center}
-.validator-list[data-priority="false"] :is(.validator-list-header,.validator-row){grid-template-columns:minmax(0,1.6fr) minmax(0,0.7fr)}
+.validator-list-header,.validator-row{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,0.7fr);gap:12px;align-items:center}
+.validator-list-header>:last-child{text-align:right}
 .validator-list-header{padding:10px 16px;font-size:.75rem;text-transform:uppercase;letter-spacing:.5px;color:var(--text3);border-bottom:1px solid var(--border);font-weight:600;flex:0 0 auto}
 .validator-list-body{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;overflow:auto}
 .validator-row{padding:0 16px;min-height:44px;flex:0 0 auto;border-bottom:1px solid var(--border);font-size:.78rem;font-family:var(--mono)}
 .validator-row:last-child{border-bottom:none}
-.validator-row.clickable{cursor:pointer}
-.validator-row.clickable:hover{background:var(--surface2)}
 .validator-cell{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .validator-cell:last-child{text-align:right}
 .validator-identity{display:inline-flex;align-items:center;gap:8px;min-height:20px}
@@ -245,10 +250,13 @@ tr.clickable{cursor:pointer}
   .stat{padding:14px}
   .stat-value{font-size:1.1rem}
   .explorer-nav .toggle-pill{padding:7px 9px}
-  .validator-summary{grid-template-columns:1fr}
-  .validator-list-header,.validator-row{grid-template-columns:minmax(0,1.4fr) minmax(0,0.7fr) minmax(0,0.9fr)}
-  .data-key{width:100px}
-  .data-val{max-width:calc(100% - 120px)}
+  .validator-metric{padding:8px}
+  .validator-summary{gap:6px}
+  .validator-metric-label{font-size:.65rem}
+  .validator-summary.panel-summary{grid-template-columns:1fr}
+  .validator-list-header,.validator-row{grid-template-columns:1fr auto;padding-inline:10px}
+  .data-key{width:42%}
+  .data-val{max-width:55%}
   .state-change-head{display:none}
   .state-change-row{grid-template-columns:1fr}
   .state-change-key{padding-bottom:6px}
@@ -274,7 +282,7 @@ tr.clickable{cursor:pointer}
   </nav>
   <div class="header-right">
     <div class="status-stack">
-      <div class="status-line">
+      <div class="status-line" role="status">
         <div class="status-dot" id="status-dot"></div>
         <span class="status-text" id="status-text">connecting...</span>
       </div>
@@ -287,20 +295,32 @@ tr.clickable{cursor:pointer}
   <!-- DASHBOARD -->
   <div class="section active" id="section-dashboard">
     <h1>Node overview</h1>
+    <div id="readiness-detail" role="status"></div>
     <div class="stats" id="stats-row"></div>
     <div class="monitor-grid">
       <div class="card">
-        <h2 class="card-header">Node Information</h2>
+        <h2 class="card-header card-header-flex">Node Information<span class="status-meta" id="feed-status">Polling</span></h2>
         <div class="card-body" id="node-info"><div class="empty"><span class="loading"></span> Loading...</div></div>
       </div>
 
       <div class="card">
-        <h2 class="card-header">Validator Set</h2>
-        <div class="card-body" id="validator-set"><div class="empty"><span class="loading"></span> Loading...</div></div>
+        <h2 class="card-header">Malachite Signing</h2>
+        <div class="card-body" id="signing-info"></div>
       </div>
     </div>
 
     <div class="monitor-grid">
+      <div class="card">
+        <h2 class="card-header">Validator Set</h2>
+        <div class="card-body" id="validator-set"><div class="empty"><span class="loading"></span> Loading...</div></div>
+      </div>
+      <div class="card">
+        <h2 class="card-header">P2P Peers</h2>
+        <div class="card-body" id="peers-info"></div>
+      </div>
+    </div>
+
+    <div class="monitor-grid health-grid">
       <div class="card">
         <h2 class="card-header">BDS Health</h2>
         <div class="card-body" id="bds-health"><div class="empty"><span class="loading"></span> Loading...</div></div>
@@ -329,10 +349,6 @@ tr.clickable{cursor:pointer}
       <div class="card-body" id="validator-votes"><div class="empty"><span class="loading"></span> Loading...</div></div>
     </div>
 
-    <div class="card">
-      <h2 class="card-header">P2P Peers</h2>
-      <div class="card-body" id="peers-info"><div class="empty"><span class="loading"></span> Loading...</div></div>
-    </div>
   </div>
 
   <!-- EXPLORER -->
@@ -415,15 +431,12 @@ const ADDRESSES_PER_PAGE = 50;
 const EVENTS_PER_PAGE = 50;
 const GENESIS_TX_HASH = "GENESIS";
 let ws = null;
-let wsConnected = false;
-let upstreamConnected = false;
 let wsReconnectDelay = 1000;
 const WS_MAX_DELAY = 30000;
-let latestStatusSnapshot = null;
-let latestNetInfoSnapshot = null;
+let latestStatusSnapshot;
+let monitoringSeq = 0;
 let latestValidatorsSnapshot = null;
 let latestValidatorDashboardSnapshot = null;
-let latestMonitoringSnapshot = null;
 let lastRefreshAt = null;
 let explorerView = "blocks";
 let explorerDetailSeq = 0;
@@ -436,13 +449,9 @@ let explorerEventsOffset = 0;
 let currentAddress = null;
 let explorerAddressOffset = 0;
 let explorerAddressesOffset = 0;
-let validatorRpcTargets = {};
 let selectedRpc = null;
 let defaultRpcUrl = null;
-let refreshSlowDataInterval = null;
-let refreshMonitoringInterval = null;
-let refreshBlocksInterval = null;
-let refreshBlocksInFlight = false;
+let refreshingDashboard = false;
 let stateValueSeq = 0;
 const stateValueCache = new Map();
 
@@ -482,19 +491,23 @@ function fmtBytes(value){
   if(value === null || value === undefined) return "\u2014";
   const n = Number(value);
   if(!Number.isFinite(n)) return "\u2014";
-  const units = ["B","KB","MB","GB","TB"];
+  const units = ["B","KiB","MiB","GiB","TiB"];
   let size = n;
   let unit = 0;
   while(size >= 1024 && unit < units.length - 1){
     size /= 1024;
     unit += 1;
   }
-  const digits = size >= 100 ? 0 : size >= 10 ? 1 : 2;
+  const digits = unit === 0 || size >= 100 ? 0 : size >= 10 ? 1 : 2;
   return size.toFixed(digits)+" "+units[unit];
 }
 function fmtBool(value){
-  return value ? "Yes" : "No";
+  return value == null ? "—" : value ? "Yes" : "No";
 }
+function renderAmount(value){
+  return escHtml(value?.__fixed__ ?? value?.__big_int__ ?? value ?? "\u2014");
+}
+
 function fmtBps(value){
   if(value === null || value === undefined) return "\u2014";
   const n = Number(value);
@@ -538,9 +551,6 @@ function navAttrs(view, id){
 function explorerViewAttrs(view){
   return ' href="'+escHtml(withCurrentRpc(explorerListPath(view)))+'" data-action="explorer-view" data-explorer-target="'+dataAttrValue(view)+'"';
 }
-function openRpcAttrs(rpcUrl){
-  return ' data-action="open-rpc" data-rpc-url="'+dataAttrValue(rpcUrl)+'"';
-}
 function pageAttrs(page, dir){
   return ' data-action="page" data-page="'+dataAttrValue(page)+'" data-dir="'+dataAttrValue(dir)+'"';
 }
@@ -567,7 +577,7 @@ function copyableValue(value, opts){
   const text = value === null || value === undefined ? "\u2014" : String(value);
   const left = opts && opts.left ? opts.left : 12;
   const right = opts && opts.right ? opts.right : 10;
-  return '<span class="copyable" data-copy-value="'+encodeDataAttr(text)+'" title="Click to copy full value">'+escHtml(truncateMiddle(text, left, right))+'</span>';
+  return '<button type="button" class="copyable" data-copy-value="'+encodeDataAttr(text)+'" title="Click to copy full value">'+escHtml(truncateMiddle(text, left, right))+'</button>';
 }
 function copyableHashValue(value, opts){
   const normalized = normalizeHex(value);
@@ -789,21 +799,15 @@ function normalizeRpcUrl(value){
     return null;
   }
 }
-function severityRank(level){
-  if(level === "error") return 3;
-  if(level === "warn") return 2;
-  if(level === "ok") return 0;
-  return 1;
-}
 function updateRefreshIndicator(){
   const el = $("last-refresh");
   if(!el) return;
   if(!lastRefreshAt){
-    el.textContent = "refreshing…";
+    el.textContent = latestStatusSnapshot === null ? "retrying…" : "refreshing…";
     return;
   }
   const seconds = Math.floor((Date.now() - lastRefreshAt) / 1000);
-  const prefix = seconds > 60 ? "stale" : "updated";
+  const prefix = !latestStatusSnapshot ? "last seen" : seconds > 60 ? "stale" : "updated";
   if(seconds < 5) el.textContent = prefix + " just now";
   else if(seconds < 60) el.textContent = prefix + " " + seconds + "s ago";
   else el.textContent = prefix + " " + Math.floor(seconds / 60) + "m ago";
@@ -811,28 +815,6 @@ function updateRefreshIndicator(){
 function markRefreshed(){
   lastRefreshAt = Date.now();
   updateRefreshIndicator();
-}
-
-function peerRpcUrl(peer){
-  if(!peer || typeof peer !== "object") return null;
-  const nodeInfo = peer.node_info || {};
-  const other = nodeInfo.other || {};
-  const rpcAddress = other.rpc_address;
-  if(!rpcAddress) return null;
-  const normalized = normalizeRpcUrl(rpcAddress);
-  if(!normalized) return null;
-  try{
-    const url = new URL(normalized);
-    if(["0.0.0.0","127.0.0.1","localhost","::"].includes(stripHostBrackets(url.hostname)) && peer.remote_ip){
-      url.hostname = formatUrlHost(peer.remote_ip);
-    }
-    url.pathname = "";
-    url.search = "";
-    url.hash = "";
-    return url.toString().replace(/\/$/,"");
-  }catch(_){
-    return null;
-  }
 }
 
 function currentBaseRpc(){
@@ -916,20 +898,6 @@ async function api(path){
     return await r.json();
   }catch(e){
     console.error("API error:",path,e);
-    return {error:e.message};
-  }
-}
-
-async function apiForRpc(path, rpcUrl){
-  try{
-    const url = new URL("/api/"+path, location.origin);
-    const normalizedRpc = normalizeRpcUrl(rpcUrl);
-    if(path !== "config" && normalizedRpc) url.searchParams.set("rpc", normalizedRpc);
-    const r = await fetch(url);
-    if(!r.ok) throw new Error(r.statusText);
-    return await r.json();
-  }catch(e){
-    console.error("API error:", path, rpcUrl, e);
     return {error:e.message};
   }
 }
@@ -1075,17 +1043,58 @@ function consensusVersion(nodeInfo){
   return version.replace(/^xian-malachite\//, "Malachite ");
 }
 
+function dataRow(label, value){
+  return '<div class="data-row"><span class="data-key">'+escHtml(label)+'</span><span class="data-val">'+escHtml(value ?? "—")+'</span></div>';
+}
+
 function nodeInfoHtml(nodeInfo, syncInfo){
   return ''+
     '<div class="data-row"><span class="data-key">Node ID</span><span class="data-val">'+copyableValue(nodeInfo.id||"\u2014",{left:8,right:8})+'</span></div>'+
     '<div class="data-row"><span class="data-key">Network</span><span class="data-val">'+copyableValue(nodeInfo.network||"\u2014",{left:18,right:12})+'</span></div>'+
-    '<div class="data-row"><span class="data-key">Moniker</span><span class="data-val">'+copyableValue(nodeInfo.moniker||"\u2014",{left:18,right:12})+'</span></div>'+
+    dataRow("Moniker", nodeInfo.moniker)+
     '<div class="data-row"><span class="data-key">Consensus Engine</span><span class="data-val">'+copyableValue(consensusVersion(nodeInfo),{left:10,right:8})+'</span></div>'+
     '<div class="data-row"><span class="data-key">Latest Block</span><span class="data-val">'+copyableValue(syncInfo.latest_block_height||"\u2014",{left:12,right:8})+'</span></div>'+
     '<div class="data-row"><span class="data-key">Latest Hash</span><span class="data-val">'+copyableHashValue(syncInfo.latest_block_hash,{left:8,right:8})+'</span></div>'+
     '<div class="data-row"><span class="data-key">Block Time</span><span class="data-val">'+copyableValue(fmtTime(syncInfo.latest_block_time),{left:18,right:10})+'</span></div>'+
     '<div class="data-row"><span class="data-key">Earliest Block</span><span class="data-val">'+copyableValue(syncInfo.earliest_block_height||"\u2014",{left:12,right:8})+'</span></div>'+
     '<div class="data-row"><span class="data-key">Catching Up</span><span class="data-val">'+escHtml(fmtBool(syncInfo.catching_up))+'</span></div>';
+}
+
+function nodeRole(status){
+  if(status.signing?.mode === "replica") return "Replica";
+  if(status.validator_info) return "Validator";
+  return status.signing ? "Inactive signer" : "—";
+}
+
+function renderSigning(status){
+  const container = $("signing-info");
+  const signing = status.signing;
+  if(!signing || signing.mode === "replica"){
+    const label = signing ? "Replica · This node follows the chain without signing votes." : "Signing data is unavailable";
+    container.innerHTML = '<div class="empty">'+label+'</div>';
+    return;
+  }
+  const validator = status.validator_info;
+  const mode = signing.mode === "remote" ? "Remote" : "Local";
+  const session = signing.session_up ? "Connected" : "Disconnected";
+  const baseline = Math.max(signing.expected_since_height, signing.last_precommit_height);
+  const lag = Number(status.sync_info.latest_block_height) - baseline;
+  const warning = signing.expected && lag > 10
+    ? '<div class="summary-meta" style="color:var(--amber)">No precommit observed for '+lag+' heights</div>' : '';
+  const keyType = validator?.pub_key?.type;
+  const suite = {ml_dsa_65: "ML-DSA-65", ed25519: "Ed25519"}[keyType] || keyType;
+  container.innerHTML =
+    dataRow("Signer", mode + (suite ? " · "+suite : ""))+
+    (signing.mode === "remote" ? dataRow("Session", session) : "")+
+    (signing.expected && !signing.session_up ? '<div class="summary-meta" style="color:var(--red)">Signing required, session unavailable</div>' : "")+
+    (validator ? '<div class="data-row"><span class="data-key">Validator address</span><span class="data-val">'+copyableHashValue(validator.address)+'</span></div>' : "")+
+    dataRow("Sample height", status.sync_info.latest_block_height)+
+    dataRow("Signing expected", signing.expected ? "Since height "+signing.expected_since_height : "No")+
+    dataRow("Last prevote", signing.last_prevote_height || "None observed")+
+    dataRow("Last precommit", signing.last_precommit_height || "None observed")+
+    dataRow("Signing failures", signing.failures_total)+
+    warning+
+    '<div class="summary-meta">Vote heights and failures are local observations since the last restart. They do not confirm delivery.</div>';
 }
 
 function renderLocalValidator(){
@@ -1100,7 +1109,10 @@ function renderLocalValidator(){
     : [];
 
   if(!localAccount){
-    container.innerHTML = '<div class="empty">Validator identity is unavailable for this RPC target</div>';
+    const role = nodeRole(latestStatusSnapshot || {});
+    const message = role === "Replica" ? "This replica has no validator account." :
+      role === "Inactive signer" ? "The signer is outside the active validator set." : "Validator identity is unavailable";
+    container.innerHTML = '<div class="empty">'+message+'</div>';
     return;
   }
 
@@ -1120,19 +1132,19 @@ function renderLocalValidator(){
   const showRewardKey = validator.reward_key && validator.reward_key !== localAccount;
   const showJailReason = !!(validator.jail_reason || "").trim();
   const showPendingLeave = !!validator.pending_leave_at;
-  const totalSlashed = String(validator.total_slashed ?? 0);
+  const totalSlashed = renderAmount(validator.total_slashed ?? 0);
   const showTotalSlashed = totalSlashed !== "0";
 
   container.innerHTML =
     '<div class="validator-summary panel-summary">'+
-      '<div class="validator-metric"><div class="validator-metric-label">Total Bond</div><div class="validator-metric-value">'+escHtml(String(validator.total_bond ?? "\u2014"))+'</div></div>'+
-      '<div class="validator-metric"><div class="validator-metric-label">Self Bond</div><div class="validator-metric-value">'+escHtml(String(validator.self_bond ?? "\u2014"))+'</div></div>'+
+      '<div class="validator-metric"><div class="validator-metric-label">Total Bond</div><div class="validator-metric-value">'+renderAmount(validator.total_bond)+'</div></div>'+
+      '<div class="validator-metric"><div class="validator-metric-label">Self Bond</div><div class="validator-metric-value">'+renderAmount(validator.self_bond)+'</div></div>'+
       '<div class="validator-metric"><div class="validator-metric-label">Pending Unbonds'+validatorPageLabel('pending_unbonds')+'</div><div class="validator-metric-value">'+escHtml(String(pendingUnbonds.length))+'</div></div>'+
     '</div>'+
     '<div class="data-row"><span class="data-key">Validator Account</span><span class="data-val">'+copyableHashValue(localAccount,{left:10,right:8})+'</span></div>'+
     '<div class="data-row"><span class="data-key">Status</span><span class="data-val">'+escHtml(statusText)+'</span></div>'+
-    '<div class="data-row"><span class="data-key">Power</span><span class="data-val">'+escHtml(String(validator.power ?? "\u2014"))+' / requested '+escHtml(String(validator.requested_power ?? "\u2014"))+'</span></div>'+
-    '<div class="data-row"><span class="data-key">Delegated Stake</span><span class="data-val">'+escHtml(String(validator.total_delegated ?? "\u2014"))+' from '+escHtml(String(validator.delegator_count ?? 0))+' delegators</span></div>'+
+    '<div class="data-row"><span class="data-key">Power</span><span class="data-val">'+renderAmount(validator.power)+' / requested '+renderAmount(validator.requested_power)+'</span></div>'+
+    '<div class="data-row"><span class="data-key">Delegated Stake</span><span class="data-val">'+renderAmount(validator.total_delegated)+' from '+renderAmount(validator.delegator_count ?? 0)+' delegators</span></div>'+
     '<div class="data-row"><span class="data-key">Commission</span><span class="data-val">'+fmtBps(validator.commission_bps)+'</span></div>'+
     (showRewardKey
       ? '<div class="data-row"><span class="data-key">Reward Key</span><span class="data-val">'+addressLink(validator.reward_key,{left:14,right:10})+'</span></div>'
@@ -1149,7 +1161,7 @@ function renderLocalValidator(){
       : ''
     )+
     (showTotalSlashed
-      ? '<div class="data-row"><span class="data-key">Total Slashed</span><span class="data-val">'+escHtml(totalSlashed)+'</span></div>'
+      ? '<div class="data-row"><span class="data-key">Total Slashed</span><span class="data-val">'+totalSlashed+'</span></div>'
       : ''
     )+validatorPageControls('pending_unbonds');
 }
@@ -1202,19 +1214,20 @@ function renderValidatorPolicy(){
       '<div class="validator-metric"><div class="validator-metric-label">Open Votes'+validatorPageLabel('open_votes')+'</div><div class="validator-metric-value">'+escHtml(String(openVotes.length))+'</div></div>'+
     '</div>'+
     '<div class="data-row"><span class="data-key">Selection Mode</span><span class="data-val">'+escHtml(policy.selection_mode || "\u2014")+'</span></div>'+
-    '<div class="data-row"><span class="data-key">Max Validators</span><span class="data-val">'+escHtml(String(policy.max_validators ?? "\u2014"))+'</span></div>'+
+    '<div class="data-row"><span class="data-key">Max Validators</span><span class="data-val">'+renderAmount(policy.max_validators)+'</span></div>'+
     '<div class="data-row"><span class="data-key">Power Mode</span><span class="data-val">'+escHtml(policy.power_mode || "\u2014")+'</span></div>'+
-    '<div class="data-row"><span class="data-key">Rebalance Interval</span><span class="data-val">'+escHtml(String(policy.rebalance_interval ?? "\u2014"))+' blocks</span></div>'+
-    '<div class="data-row"><span class="data-key">Activation Delay</span><span class="data-val">'+escHtml(String(policy.activation_delay_epochs ?? "\u2014"))+' epochs</span></div>'+
-    '<div class="data-row"><span class="data-key">Unbonding Period</span><span class="data-val">'+escHtml(String(policy.unbonding_period_days ?? "\u2014"))+' days</span></div>'+
-    '<div class="data-row"><span class="data-key">Min Self Bond</span><span class="data-val">'+escHtml(String(policy.min_self_bond ?? "\u2014"))+'</span></div>'+
-    '<div class="data-row"><span class="data-key">Min Total Bond</span><span class="data-val">'+escHtml(String(policy.min_total_bond ?? "\u2014"))+'</span></div>'+
+    dataRow("Rebalance Interval", policy.rebalance_interval === 1 ? "1 block" : (policy.rebalance_interval ?? "—")+" blocks")+
+    '<div class="data-row"><span class="data-key">Activation Delay</span><span class="data-val">'+renderAmount(policy.activation_delay_epochs)+' epochs</span></div>'+
+    '<div class="data-row"><span class="data-key">Unbonding Period</span><span class="data-val">'+renderAmount(policy.unbonding_period_days)+' days</span></div>'+
+    '<div class="data-row"><span class="data-key">Min Self Bond</span><span class="data-val">'+renderAmount(policy.min_self_bond)+'</span></div>'+
+    '<div class="data-row"><span class="data-key">Min Total Bond</span><span class="data-val">'+renderAmount(policy.min_total_bond)+'</span></div>'+
     '<div class="data-row"><span class="data-key">Max Commission</span><span class="data-val">'+fmtBps(policy.max_commission_bps)+'</span></div>'+
-    '<div class="data-row"><span class="data-key">Max Set Churn</span><span class="data-val">'+escHtml(String(policy.max_active_set_churn ?? "\u2014"))+'</span></div>'+
+    '<div class="data-row"><span class="data-key">Max Set Churn</span><span class="data-val">'+renderAmount(policy.max_active_set_churn)+'</span></div>'+
     '<div class="data-row"><span class="data-key">Entry Margin</span><span class="data-val">'+fmtBps(policy.min_bond_margin_bps)+'</span></div>'+
     '<div class="data-row"><span class="data-key">Manual Override</span><span class="data-val">'+escHtml(fmtBool(policy.manual_override_enabled))+'</span></div>'+
     '<div class="data-row"><span class="data-key">Slash Destination</span><span class="data-val">'+copyableValue(policy.slash_destination || "\u2014",{left:14,right:10})+'</span></div>'+
-    '<div class="data-row"><span class="data-key">Duplicate Vote</span><span class="data-val">'+fmtBps(policy.duplicate_vote_slash_bps)+' / '+escHtml(fmtBool(policy.duplicate_vote_jail))+' jail</span></div>';
+    dataRow("Duplicate vote slash", fmtBps(policy.duplicate_vote_slash_bps))+
+    dataRow("Jail on duplicate vote", fmtBool(policy.duplicate_vote_jail));
 }
 
 function renderValidatorVotes(){
@@ -1236,12 +1249,12 @@ function renderValidatorVotes(){
     const voted = localAccount ? voters.includes(localAccount) : false;
     const argText = compactText(vote.arg, 72);
     html += '<tr>'+
-      '<td>'+escHtml(String(vote.proposal_id ?? "\u2014"))+'</td>'+
+      '<td>'+renderAmount(vote.proposal_id)+'</td>'+
       '<td>'+escHtml(vote.type || "\u2014")+'</td>'+
       '<td title="'+escHtml(typeof vote.arg === "string" ? vote.arg : JSON.stringify(vote.arg))+'">'+escHtml(argText)+'</td>'+
-      '<td>'+escHtml(String(vote.yes_weight ?? 0))+' ('+escHtml(String(vote.yes ?? 0))+')</td>'+
-      '<td>'+escHtml(String(vote.no_weight ?? 0))+' ('+escHtml(String(vote.no ?? 0))+')</td>'+
-      '<td>'+escHtml(String(vote.required_yes_weight ?? "\u2014"))+' ('+escHtml(String(vote.required_yes_votes ?? "\u2014"))+')</td>'+
+      '<td>'+renderAmount(vote.yes_weight ?? 0)+' ('+renderAmount(vote.yes ?? 0)+')</td>'+
+      '<td>'+renderAmount(vote.no_weight ?? 0)+' ('+renderAmount(vote.no ?? 0)+')</td>'+
+      '<td>'+renderAmount(vote.required_yes_weight)+' ('+renderAmount(vote.required_yes_votes)+')</td>'+
       '<td>'+copyableValue(vote.expiry || "\u2014",{left:16,right:10})+'</td>'+
       '<td>'+escHtml(voted ? "voted" : "\u2014")+'</td>'+
     '</tr>';
@@ -1250,56 +1263,6 @@ function renderValidatorVotes(){
   html += '<div class="summary-meta">Counts are shown as voting weight with raw vote count in parentheses.</div>';
   container.innerHTML = html+validatorPageControls('open_votes');
 }
-
-function knownDashboardTargets(){
-  const targets = [];
-  const pushTarget = (label, rpcUrl) => {
-    const rpc = normalizeRpcUrl(rpcUrl);
-    if(!rpc) return;
-    if(targets.some(target=>target.rpc === rpc)) return;
-    targets.push({label, rpc});
-  };
-  const currentNode = latestStatusSnapshot && latestStatusSnapshot.node_info ? latestStatusSnapshot.node_info : {};
-  pushTarget(currentNode.moniker || "Current node", currentBaseRpc());
-  pushTarget("Default node", defaultRpcUrl);
-  const peers = latestNetInfoSnapshot && Array.isArray(latestNetInfoSnapshot.peers) ? latestNetInfoSnapshot.peers : [];
-  peers.forEach(peer=>{
-    const rpc = peerRpcUrl(peer);
-    if(!rpc) return;
-    const nodeInfo = peer.node_info || {};
-    pushTarget((nodeInfo.moniker || "Peer") + " · " + (peer.remote_ip || rpc), rpc);
-  });
-  return targets;
-}
-
-async function refreshValidatorTargets(){
-  const targets = knownDashboardTargets();
-  const nextTargets = {};
-  const resolvedTargets = await Promise.all(targets.map(async target=>{
-    const rpc = normalizeRpcUrl(target.rpc);
-    if(!rpc) return null;
-    const status = await apiForRpc("status", rpc);
-    const address = normalizeHex(status && status.validator_info ? status.validator_info.address : null);
-    return address ? {address, rpc} : null;
-  }));
-  resolvedTargets.forEach(target=>{
-    if(target && !nextTargets[target.address]) nextTargets[target.address] = target.rpc;
-  });
-  validatorRpcTargets = nextTargets;
-}
-
-function openDashboardForRpc(rpcUrl){
-  const url = new URL(location.href);
-  const normalizedRequested = normalizeRpcUrl(rpcUrl);
-  const normalizedDefault = normalizeRpcUrl(defaultRpcUrl);
-  if(normalizedRequested && normalizedRequested !== normalizedDefault){
-    url.searchParams.set("rpc", normalizedRequested);
-  } else {
-    url.searchParams.delete("rpc");
-  }
-  window.location.href = url.pathname + url.search;
-}
-window.openDashboardForRpc = openDashboardForRpc;
 
 function runPageAction(page, dir){
   if(page === "blocks") explorerBlocksPage(dir);
@@ -1334,9 +1297,6 @@ document.addEventListener("click", event=>{
     if(!isPlainLeftClick(event)) return;
     event.preventDefault();
     setExplorerView(decodeDataAttr(target.dataset.explorerTarget));
-  } else if(action === "open-rpc"){
-    event.preventDefault();
-    openDashboardForRpc(decodeDataAttr(target.dataset.rpcUrl));
   } else if(action === "page"){
     event.preventDefault();
     runPageAction(
@@ -1362,10 +1322,7 @@ document.querySelectorAll(".tab").forEach(t=>{
 
 /* ── WebSocket ── */
 function connectWS(){
-  if(!usingDefaultRpc()){
-    wsConnected = false;
-    return;
-  }
+  if(!usingDefaultRpc()) return;
   if(ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
   const url = proto + "//" + location.host + "/ws";
@@ -1374,7 +1331,6 @@ function connectWS(){
 
   socket.onopen = function(){
     console.log("WS connected");
-    wsConnected = true;
     wsReconnectDelay = 1000;
   };
 
@@ -1393,98 +1349,18 @@ function connectWS(){
   socket.onclose = function(){
     console.log("WS disconnected, reconnecting in", wsReconnectDelay, "ms");
     if(ws === socket) ws = null;
-    wsConnected = false;
-    upstreamConnected = false;
-    $("status-dot").className = "status-dot offline";
-    $("status-text").textContent = "disconnected";
+    $("feed-status").textContent = "Polling";
     setTimeout(connectWS, wsReconnectDelay);
     wsReconnectDelay = Math.min(wsReconnectDelay * 2, WS_MAX_DELAY);
   };
 
-  socket.onerror = function(){
-    wsConnected = false;
-    socket.close();
-  };
+  socket.onerror = () => socket.close();
 }
 
 function startPollingLoops(){
-  if(refreshSlowDataInterval) clearInterval(refreshSlowDataInterval);
-  if(refreshMonitoringInterval) clearInterval(refreshMonitoringInterval);
-  if(refreshBlocksInterval) clearInterval(refreshBlocksInterval);
-  refreshSlowDataInterval = setInterval(
-    refreshSlowData,
-    usingDefaultRpc() ? 30000 : 5000,
-  );
-  refreshMonitoringInterval = setInterval(
-    refreshMonitoring,
-    usingDefaultRpc() ? 10000 : 5000,
-  );
-  refreshBlocksInterval = setInterval(refreshBlocksFallback, 5000);
-}
-
-function websocketLive(){
-  return usingDefaultRpc() && wsConnected && upstreamConnected && ws && ws.readyState === WebSocket.OPEN;
-}
-
-function updateLatestBlockFromStatus(status){
-  if(!status || !status.sync_info) return false;
-  const si = status.sync_info || {};
-  const nextHeight = parseInt(si.latest_block_height || "0", 10);
-  if(nextHeight <= 0 || nextHeight < latestHeight) return false;
-  const changed = nextHeight > latestHeight;
-  latestHeight = nextHeight;
-  lastBlockTime = si.latest_block_time || lastBlockTime;
-  lastBlockHash = si.latest_block_hash || lastBlockHash;
-
-  const cards = document.querySelectorAll("#stats-row .stat");
-  if(cards.length > 0){
-    const hCard = cards[0];
-    const valEl = hCard.querySelector(".stat-value");
-    const subEl = hCard.querySelector(".stat-sub");
-    if(valEl) valEl.textContent = latestHeight.toLocaleString();
-    if(subEl) subEl.textContent = lastBlockTime ? timeAgo(lastBlockTime) : "\u2014";
-  }
-
-  if(latestStatusSnapshot && latestStatusSnapshot.sync_info){
-    latestStatusSnapshot.sync_info.latest_block_height = String(latestHeight);
-    latestStatusSnapshot.sync_info.latest_block_hash = lastBlockHash;
-    latestStatusSnapshot.sync_info.latest_block_time = lastBlockTime;
-    $("node-info").innerHTML = nodeInfoHtml(
-      latestStatusSnapshot.node_info || {},
-      latestStatusSnapshot.sync_info || {}
-    );
-  }
-
-  return changed;
-}
-
-async function refreshBlocksFallback(force = false){
-  if(refreshBlocksInFlight || (!force && websocketLive())) return;
-  refreshBlocksInFlight = true;
-  try{
-    const previousLatestHeight = latestHeight;
-    const status = await api("status");
-    if(status.error) return;
-    latestStatusSnapshot = status;
-    markRefreshed();
-    const changed = updateLatestBlockFromStatus(status);
-    const si = status.sync_info || {};
-    const catching = si.catching_up;
-    $("status-dot").className = "status-dot "+(catching?"syncing":"online");
-    $("status-text").textContent = catching?"syncing":"synced";
-
-    const viewingLatestBlocksPage =
-      explorerView === "blocks" &&
-      explorerMaxHeight > 0 &&
-      explorerMaxHeight >= previousLatestHeight;
-    if(changed && viewingLatestBlocksPage){
-      await loadExplorerBlocks(latestHeight);
-    }
-  }catch(e){
-    console.warn("block fallback refresh failed:", e);
-  }finally{
-    refreshBlocksInFlight = false;
-  }
+  setInterval(refreshDashboard, 5000);
+  setInterval(refreshMonitoring, 10000);
+  setInterval(refreshValidatorDashboard, 30000);
 }
 
 function handleNewBlock(msg){
@@ -1493,27 +1369,7 @@ function handleNewBlock(msg){
   latestHeight = msg.height;
   lastBlockTime = msg.time;
   lastBlockHash = msg.hash;
-  markRefreshed();
-
-  /* update height stat card */
-  const cards = document.querySelectorAll("#stats-row .stat");
-  if(cards.length > 0){
-    const hCard = cards[0];
-    const valEl = hCard.querySelector(".stat-value");
-    const subEl = hCard.querySelector(".stat-sub");
-    if(valEl) valEl.textContent = msg.height.toLocaleString();
-    if(subEl) subEl.textContent = timeAgo(msg.time);
-  }
-
-  if(latestStatusSnapshot && latestStatusSnapshot.sync_info){
-    latestStatusSnapshot.sync_info.latest_block_height = String(msg.height);
-    latestStatusSnapshot.sync_info.latest_block_hash = msg.hash;
-    latestStatusSnapshot.sync_info.latest_block_time = msg.time;
-    $("node-info").innerHTML = nodeInfoHtml(
-      latestStatusSnapshot.node_info || {},
-      latestStatusSnapshot.sync_info || {}
-    );
-  }
+  renderHead();
 
   /* prepend to explorer block list if visible */
   const eb = $("explorer-blocks");
@@ -1533,14 +1389,7 @@ function handleNewBlock(msg){
 }
 
 function handleNodeStatus(msg){
-  const resumed = !upstreamConnected && msg.status === "online";
-  upstreamConnected = msg.status === "online";
-  if(resumed){
-    refreshBlocksFallback(true);
-  } else if(!upstreamConnected){
-    $("status-dot").className = "status-dot offline";
-    $("status-text").textContent = "live feed offline";
-  }
+  $("feed-status").textContent = msg.status === "online" ? "Live blocks" : "Polling";
 }
 
 function handleContractEvent(msg){
@@ -1552,106 +1401,149 @@ function handleStateChange(msg){
 }
 
 /* ── dashboard ── */
-async function refreshDashboard(){
-  const [status, netInfo, validators] = await Promise.all([
-    api("status"), api("net_info"), api("validators")
-  ]);
+function stat(label, value, detail){
+  return '<div class="stat"><div class="stat-label">'+escHtml(label)+'</div>'+
+    '<div class="stat-value">'+escHtml(value ?? "—")+'</div>'+
+    '<div class="stat-sub">'+escHtml(detail)+'</div></div>';
+}
 
-  if(status.error){
-    $("status-dot").className="status-dot offline";
-    $("status-text").textContent="offline";
+function renderHead(){
+  const status = latestStatusSnapshot;
+  if(!status) return;
+  const sync = {...status.sync_info, latest_block_height: String(latestHeight),
+    latest_block_hash: lastBlockHash, latest_block_time: lastBlockTime};
+  const panel = $("node-info");
+  const focused = panel.contains?.(document.activeElement) && document.activeElement.dataset.copyValue;
+  panel.innerHTML = nodeInfoHtml(status.node_info || {}, sync);
+  if(focused) panel.querySelector('[data-copy-value="'+focused+'"]')?.focus({preventScroll:true});
+  const card = document.querySelectorAll("#stats-row .stat")[0];
+  if(card){
+    card.querySelector(".stat-value").textContent = latestHeight.toLocaleString();
+    card.querySelector(".stat-sub").textContent = timeAgo(lastBlockTime);
+  }
+}
+
+function peerRow(peer){
+  const identity = peer.node_info || {};
+  const direction = peer.is_outbound == null ? "Unknown direction" : peer.is_outbound ? "Outbound" : "Inbound";
+  const address = peer.remote_addr || peer.remote_ip || "—";
+  return '<div class="peer"><div class="peer-heading"><strong>'+escHtml(identity.moniker || "Peer")+'</strong>'+
+    '<span class="muted">'+direction+'</span></div><div class="peer-address">'+
+    escHtml(address.split("/p2p/")[0])+'</div>'+
+    (identity.id ? '<div class="peer-address muted">ID '+copyableValue(identity.id)+'</div>' : '')+'</div>';
+}
+
+function renderPeers(net){
+  const peers = net.peers;
+  const panel = $("peers-info");
+  if(!Array.isArray(peers) || !peers.length){
+    panel.innerHTML = '<div class="empty">'+(Array.isArray(peers) ? "No peers connected" : "Peer data is unavailable")+'</div>';
     return;
   }
+  const scrollTop = panel.querySelector?.(".peer-list")?.scrollTop;
+  panel.innerHTML = '<div class="peer-list">'+peers.map(peerRow).join("")+'</div>';
+  if(scrollTop) panel.querySelector(".peer-list").scrollTop = scrollTop;
+}
 
-  latestStatusSnapshot = status;
-  latestNetInfoSnapshot = netInfo;
-  latestValidatorsSnapshot = validators && !validators.error ? validators : null;
-  markRefreshed();
+function renderReadiness(sync, ready){
+  const label = sync.catching_up ? "syncing" : ready.height ? "ready" : ready.error?.data ? "not ready" : "readiness unknown";
+  $("status-dot").className = "status-dot "+(label === "ready" ? "online" : "syncing");
+  $("status-text").textContent = label;
+  $("readiness-detail").textContent = ready.error?.data || "";
+}
 
-  const ni = status.node_info || {};
-  const si = status.sync_info || {};
-  const vi = status.validator_info || {};
-  latestHeight = parseInt(si.latest_block_height||"0",10);
-  lastBlockTime = si.latest_block_time || null;
-  lastBlockHash = si.latest_block_hash || null;
-
-  const catching = si.catching_up;
-  $("status-dot").className = "status-dot "+(catching?"syncing":"online");
-  $("status-text").textContent = catching?"syncing":"synced";
-  $("chain-id").textContent = ni.network || "\u2014";
-
-  $("stats-row").innerHTML = `
-    <div class="stat">
-      <div class="stat-label">Block Height</div>
-      <div class="stat-value">${latestHeight.toLocaleString()}</div>
-      <div class="stat-sub">${timeAgo(si.latest_block_time)}</div>
-    </div>
-    <div class="stat">
-      <div class="stat-label">Peers</div>
-      <div class="stat-value">${netInfo.n_peers||"0"}</div>
-      <div class="stat-sub">${netInfo.listening?"listening":"not listening"}</div>
-    </div>
-    <div class="stat">
-      <div class="stat-label">Validator</div>
-      <div class="stat-value">${vi.address?truncHash(vi.address,8):"N/A"}</div>
-      <div class="stat-sub">power: ${vi.voting_power||"0"}</div>
-    </div>
-    <div class="stat">
-      <div class="stat-label">Moniker</div>
-      <div class="stat-value">${escHtml(ni.moniker||"\u2014")}</div>
-      <div class="stat-sub">${escHtml(consensusVersion(ni))}</div>
-    </div>
-  `;
-
-  $("node-info").innerHTML = nodeInfoHtml(ni, si);
-
-  const peers = netInfo.peers||[];
-  if(peers.length){
-    let html = '<div class="peer-list">';
-    peers.forEach(p=>{
-      const ni2 = p.node_info||{};
-      const rpc = peerRpcUrl(p);
-      const label = (ni2.moniker||"peer")+' \u2014 '+(p.remote_ip||"?");
-      if(rpc){
-        html += `<div class="peer clickable" title="Open dashboard for ${escHtml(label)}"${openRpcAttrs(rpc)}>${escHtml(label)}</div>`;
-      } else {
-        html += `<div class="peer" title="${ni2.id||""}">${escHtml(label)}</div>`;
-      }
-    });
-    html += '</div>';
-    $("peers-info").innerHTML = html;
-  } else {
-    $("peers-info").innerHTML = '<div class="empty">No peers connected</div>';
+function renderOverview(status, net, ready, heightAtRequest){
+  const node = status.node_info || {};
+  const sync = status.sync_info;
+  const validator = status.validator_info;
+  const height = Number(sync.latest_block_height);
+  // A block event may have advanced the head while the HTTP requests ran.
+  if(latestHeight === heightAtRequest || height >= latestHeight){
+    latestHeight = height;
+    lastBlockTime = sync.latest_block_time;
+    lastBlockHash = sync.latest_block_hash;
   }
+  renderReadiness(sync, ready);
+  $("chain-id").textContent = node.network || "—";
+  const peerDetail = net.listening == null ? "Unavailable" : net.listening ? "Listening" : "Not listening";
+  const power = validator ? "Voting power "+validator.voting_power : status.signing ? "No active voting power" : "Role unavailable";
+  $("stats-row").innerHTML =
+    stat("Block Height", latestHeight.toLocaleString(), timeAgo(lastBlockTime))+
+    stat("Peers", net.n_peers, peerDetail)+
+    stat("Node Role", nodeRole(status), power)+
+    stat("Moniker", node.moniker, consensusVersion(node));
+  renderHead();
+  renderSigning(status);
+  if(latestValidatorDashboardSnapshot && !latestValidatorDashboardSnapshot.local_account) renderLocalValidator();
+  markRefreshed();
+}
 
-  await refreshValidatorTargets();
-  renderValidatorSet();
+async function refreshDashboard(){
+  if(refreshingDashboard) return;
+  refreshingDashboard = true;
+  try{
+    const heightAtRequest = latestHeight;
+    const [status, net, validators, ready] = await Promise.all([
+      api("status"), api("net_info"), api("validators"), api("consensus")
+    ]);
+    const previous = latestHeight;
+    const previousStatus = latestStatusSnapshot;
+    latestStatusSnapshot = status.sync_info ? status : null;
+    if(previousStatus !== undefined && (
+      Boolean(previousStatus) !== Boolean(latestStatusSnapshot) ||
+      previousStatus?.node_info?.network !== latestStatusSnapshot?.node_info?.network
+    )){
+      // Do not wait for the slower panel timers across outages or network changes.
+      refreshMonitoring();
+      refreshValidatorDashboard();
+    }
+    latestValidatorsSnapshot = validators;
+    renderPeers(net);
+    renderValidatorSet();
+    if(!latestStatusSnapshot){
+      $("chain-id").textContent = "—";
+      $("status-dot").className = "status-dot offline";
+      $("status-text").textContent = "offline";
+      $("stats-row").innerHTML = "";
+      $("readiness-detail").textContent = "";
+      updateRefreshIndicator();
+      $("node-info").innerHTML = '<div class="empty">Node status is unavailable</div>';
+      renderSigning({});
+      return;
+    }
+    renderOverview(status, net, ready, heightAtRequest);
+    if(latestHeight !== previous && explorerView === "blocks" && explorerMaxHeight > 0 && explorerMaxHeight >= previous){
+      await loadExplorerBlocks(latestHeight);
+    }
+  }finally{
+    refreshingDashboard = false;
+  }
 }
 
 function renderExecutionHealth(monitoring){
-  const perf = monitoring && monitoring.perf ? monitoring.perf : {};
-  const snapshot = perf.snapshot || {};
-  const recentBlocks = snapshot.recent_blocks || [];
-  const latestBlock = recentBlocks.length ? recentBlocks[recentBlocks.length - 1] : null;
-  const latestMetrics = latestBlock && latestBlock.metrics ? latestBlock.metrics : {};
-  const globalMetrics = snapshot.global_metrics || {};
-  const unconfirmed = monitoring && monitoring.unconfirmed_txs ? monitoring.unconfirmed_txs : {};
-
-  $("execution-health").innerHTML =
-    '<div class="data-row"><span class="data-key">Execution</span><span class="data-val">'+escHtml(snapshot.execution_mode||"\u2014")+'</span></div>'+
-    '<div class="data-row"><span class="data-key">Perf Capture</span><span class="data-val">'+escHtml(perf.enabled ? "enabled" : perf.error ? "error" : "disabled")+'</span></div>'+
-    '<div class="data-row"><span class="data-key">Mempool</span><span class="data-val">'+escHtml(String(unconfirmed.n_txs ?? "\u2014"))+' tx / '+fmtBytes(unconfirmed.total_bytes)+'</span></div>'+
-    '<div class="data-row"><span class="data-key">Last Finalize</span><span class="data-val">'+fmtMs(latestBlock ? latestBlock.duration_ms : null)+'</span></div>'+
-    '<div class="data-row"><span class="data-key">Last Block Txs</span><span class="data-val">'+escHtml(String(latestBlock ? latestBlock.tx_count : "\u2014"))+'</span></div>'+
-    '<div class="data-row"><span class="data-key">Finalize Avg</span><span class="data-val">'+fmtMs(globalMetrics.finalize_block ? globalMetrics.finalize_block.avg_ms : null)+'</span></div>'+
-    '<div class="data-row"><span class="data-key">Tx Process Avg</span><span class="data-val">'+fmtMs(globalMetrics.tx_process_total ? globalMetrics.tx_process_total.avg_ms : null)+'</span></div>'+
-    '<div class="data-row"><span class="data-key">Tx Execute Avg</span><span class="data-val">'+fmtMs(globalMetrics.tx_execute ? globalMetrics.tx_execute.avg_ms : null)+'</span></div>'+
-    '<div class="data-row"><span class="data-key">Last Block Loop</span><span class="data-val">'+fmtMs(latestMetrics.finalize_tx_loop ? latestMetrics.finalize_tx_loop.total_ms : null)+'</span></div>'+
-    (
-      perf.enabled
-        ? ''
-        : '<div class="summary-meta" style="margin-top:14px">Enable <span class="mono">XIAN_PERF_ENABLED=true</span> to populate block-finalize timing data.</div>'
-    );
+  const perf = monitoring.perf || {};
+  const pool = monitoring.unconfirmed_txs || {};
+  const mempool = pool.total == null ? "Unavailable" : pool.total+" tx / "+fmtBytes(pool.total_bytes);
+  let html = dataRow("Mempool", mempool);
+  if(perf.enabled){
+    const snapshot = perf.snapshot;
+    const block = snapshot.recent_blocks?.at(-1);
+    const metrics = snapshot.global_metrics || {};
+    html += dataRow("Execution", snapshot.execution_mode)+
+      dataRow("Profiled block", block ? "#"+block.height+" · "+block.tx_count+" tx" : "Waiting for block")+
+      dataRow("Last finalize", fmtMs(block?.metrics?.finalize_block?.total_ms))+
+      dataRow("Last block loop", fmtMs(block?.metrics?.finalize_tx_loop?.total_ms))+
+      dataRow("Finalize average", fmtMs(metrics.finalize_block?.avg_ms))+
+      dataRow("Commit average", fmtMs(metrics.commit?.avg_ms))+
+      dataRow("Batch processing avg", fmtMs(metrics.tx_process_total?.avg_ms))+
+      dataRow("Native execution avg", fmtMs(metrics.tx_native_execute?.avg_ms));
+  } else if(perf.error != null){
+    html += dataRow("Perf capture", "Unavailable");
+  } else {
+    html += dataRow("Perf capture", "Disabled")+
+      '<div class="summary-meta">Enable <span class="mono">XIAN_PERF_ENABLED=true</span> for block and batch timings.</div>';
+  }
+  $("execution-health").innerHTML = html;
 }
 
 function renderBdsHealth(monitoring){
@@ -1664,6 +1556,7 @@ function renderBdsHealth(monitoring){
   const parsedCurrentHeight = Number(currentHeight);
   const parsedIndexedHeight = Number(indexedHeight);
   const hasHeightMismatch =
+    currentHeight != null && indexedHeight != null &&
     Number.isFinite(parsedCurrentHeight) &&
     Number.isFinite(parsedIndexedHeight) &&
     parsedIndexedHeight > parsedCurrentHeight;
@@ -1671,6 +1564,10 @@ function renderBdsHealth(monitoring){
     ? parsedIndexedHeight - parsedCurrentHeight
     : null;
 
+  if(bds.error != null){
+    $("bds-health").innerHTML = '<div class="empty">BDS status is unavailable</div>';
+    return;
+  }
   if(!bds.enabled){
     $("bds-health").innerHTML = '<div class="empty">BDS is disabled for this node</div>';
     return;
@@ -1678,7 +1575,7 @@ function renderBdsHealth(monitoring){
 
   let html =
     '<div class="data-row"><span class="data-key">DB Status</span><span class="data-val">'+escHtml(String(status.db_status || "\u2014"))+'</span></div>'+
-    '<div class="data-row"><span class="data-key">Chain Height</span><span class="data-val">'+escHtml(String(currentHeight ?? "\u2014"))+'</span></div>'+
+    '<div class="data-row"><span class="data-key">Sample height</span><span class="data-val">'+escHtml(String(currentHeight ?? "\u2014"))+'</span></div>'+
     '<div class="data-row"><span class="data-key">Indexed Height</span><span class="data-val">'+escHtml(String(indexed.indexed_height ?? "\u2014"))+'</span></div>'+
     '<div class="data-row"><span class="data-key">Height Lag</span><span class="data-val">'+escHtml(String(status.height_lag ?? "\u2014"))+'</span></div>'+
     (
@@ -1687,6 +1584,10 @@ function renderBdsHealth(monitoring){
         : ''
     )+
     '<div class="data-row"><span class="data-key">Worker</span><span class="data-val">'+(status.worker_running ? 'Running' : 'Stopped')+'</span></div>';
+
+  html += dataRow("Index ready", fmtBool(status.index_ready))+
+    dataRow("Pending spool", status.spool_pending_count == null ? "—" :
+      status.spool_pending_count+(status.spool_pending_count === 1 ? " file / " : " files / ")+fmtBytes(status.spool_total_bytes));
 
   if(alerts.length){
     html += '<div style="margin-top:16px"><div class="stat-label" style="margin-bottom:8px">Alerts</div><div class="alert-list">';
@@ -1709,48 +1610,41 @@ function renderValidatorSet(){
   const status = latestStatusSnapshot || {};
   const validatorInfo = status.validator_info || {};
 
-  if(!validators.length){
+  if(!validators.length || validators.some(v => !v.address || !/^\d+$/.test(v.voting_power))){
     container.innerHTML = '<div class="empty">Validator set data is unavailable</div>';
     return;
   }
 
   const selfAddress = normalizeHex(validatorInfo.address);
-  const hasPriority = validators.some(validator => validator.proposer_priority != null);
-  const totalPower = validators.reduce((sum, validator)=>sum + Number(validator.voting_power || 0), 0);
+  const totalPower = validators.reduce((sum, validator)=>sum + BigInt(validator.voting_power), 0n);
   const setHeight = validatorsResponse.block_height || "\u2014";
   const rows = validators
     .slice()
-    .sort((a, b) => Number(b.voting_power || 0) - Number(a.voting_power || 0))
+    .sort((a, b) => Number(BigInt(b.voting_power) - BigInt(a.voting_power)))
     .map(validator=>{
       const isSelf = normalizeHex(validator.address) === selfAddress;
-      const rpcTarget = validatorRpcTargets[normalizeHex(validator.address)];
-      const clickAttr = rpcTarget ? openRpcAttrs(rpcTarget) : '';
       const identity = '<span class="validator-identity">'+
-        '<span>'+escHtml(truncHash(validator.address || "\u2014", 6))+'</span>'+
+        copyableHashValue(validator.address, {left:6, right:6})+
         (isSelf ? ' <span class="validator-role active">self</span>' : '')+
       '</span>';
-      return '<div class="validator-row'+(rpcTarget ? ' clickable' : '')+'"'+clickAttr+'>'+
+      return '<div class="validator-row">'+
         '<div class="validator-cell">'+identity+'</div>'+
         '<div class="validator-cell">'+escHtml(String(validator.voting_power || 0))+'</div>'+
-        (hasPriority ? '<div class="validator-cell">'+escHtml(String(validator.proposer_priority ?? "\u2014"))+'</div>' : '')+
       '</div>';
     }).join("");
 
+  const scrollTop = container.querySelector?.(".validator-list-body")?.scrollTop;
   container.innerHTML =
     '<div class="validator-summary">'+
       '<div class="validator-metric"><div class="validator-metric-label">Set Height</div><div class="validator-metric-value">'+escHtml(String(setHeight))+'</div></div>'+
       '<div class="validator-metric"><div class="validator-metric-label">Validators</div><div class="validator-metric-value">'+escHtml(String(validators.length))+'</div></div>'+
       '<div class="validator-metric"><div class="validator-metric-label">Total Power</div><div class="validator-metric-value">'+escHtml(String(totalPower))+'</div></div>'+
     '</div>'+
-    '<div class="validator-list" data-priority="'+hasPriority+'">'+
-      '<div class="validator-list-header"><div>Validator</div><div>Power</div>'+(hasPriority ? '<div>Priority</div>' : '')+'</div>'+
+    '<div class="validator-list">'+
+      '<div class="validator-list-header"><div>Validator</div><div>Power</div></div>'+
       '<div class="validator-list-body">'+rows+'</div>'+
-    '</div>'+
-    (
-      validators.length > 8
-        ? '<div class="summary-meta">Showing the full validator set in a scrollable panel so the overview row stays compact.</div>'
-        : ''
-    );
+    '</div>';
+  if(scrollTop) container.querySelector(".validator-list-body").scrollTop = scrollTop;
 }
 
 async function refreshValidatorDashboard(){
@@ -1769,21 +1663,20 @@ async function refreshValidatorDashboard(){
   }
 
   latestValidatorDashboardSnapshot = snapshot;
-  markRefreshed();
   renderLocalValidator();
   renderValidatorPolicy();
   renderValidatorVotes();
 }
 
 async function refreshMonitoring(){
+  const seq = ++monitoringSeq;
   const monitoring = await api("monitoring");
+  if(seq !== monitoringSeq) return;
   if(monitoring.error){
     $("execution-health").innerHTML = '<div class="empty">Monitoring summary is unavailable</div>';
     $("bds-health").innerHTML = '<div class="empty">Monitoring summary is unavailable</div>';
     return;
   }
-  latestMonitoringSnapshot = monitoring;
-  markRefreshed();
   renderExecutionHealth(monitoring);
   renderBdsHealth(monitoring);
 }
@@ -1983,9 +1876,6 @@ function blockHashRows(header, results){
   const rows = [
     ["Previous App Hash", header.app_hash],
     ["Execution App Hash", results.app_hash_hex],
-    ["Consensus Hash", header.consensus_hash],
-    ["Data Hash", header.data_hash],
-    ["Last Commit Hash", header.last_commit_hash],
   ];
   const parentHeight = Number(header.height)-1;
   const parentHash = header.last_block_id?.hash;
@@ -2097,10 +1987,6 @@ function rewardRecords(receipt){
   );
 }
 
-function renderRewardAmount(value){
-  return escHtml(value?.__fixed__ ?? value?.__big_int__ ?? value ?? "\u2014");
-}
-
 function renderRewardRow(record){
   const {type, recipient_key, source_contract, validator_key, value} = record;
   const label = rewardTypes.get(type) ?? type ?? "\u2014";
@@ -2112,7 +1998,7 @@ function renderRewardRow(record){
   if(validator_key && validator_key !== recipient_key){
     context += '<div class="summary-meta">Validator '+addressLink(validator_key, {left:8,right:6})+'</div>';
   }
-  return `<tr><td>${escHtml(label)}${context}</td><td>${recipient}</td><td class="mono" style="overflow-wrap:anywhere">${renderRewardAmount(value)}</td></tr>`;
+  return `<tr><td>${escHtml(label)}${context}</td><td>${recipient}</td><td class="mono" style="overflow-wrap:anywhere">${renderAmount(value)}</td></tr>`;
 }
 
 function renderRewards(receipt){
@@ -2267,7 +2153,7 @@ async function viewAddress(address, opts){
 
   if(rewards){
     html +=
-      '<div class="data-row"><span class="data-key">Developer Rewards</span><span class="data-val">'+renderRewardAmount(rewards.total_rewards)+'</span></div>'+
+      '<div class="data-row"><span class="data-key">Developer Rewards</span><span class="data-val">'+renderAmount(rewards.total_rewards)+'</span></div>'+
       '<div class="data-row"><span class="data-key">Reward Records</span><span class="data-val">'+escHtml(String(rewards.reward_count ?? "\u2014"))+'</span></div>'+
       '<div class="data-row"><span class="data-key">Rewarded Txs</span><span class="data-val">'+escHtml(String(rewards.tx_count ?? "\u2014"))+'</span></div>'+
       '<div class="data-row"><span class="data-key">Rewarded Contracts</span><span class="data-val">'+escHtml(String(rewards.contract_count ?? "\u2014"))+'</span></div>';
@@ -2520,7 +2406,7 @@ async function viewContract(name){
     html +=
       '<div class="data-row"><span class="data-key">Creation Tx</span><span class="data-val">'+creationTx+'</span></div>'+
       '<div class="data-row"><span class="data-key">Created At Block</span><span class="data-val">'+(summary.submitted_at_block ? '<a class="link mono"'+navAttrs('block', String(summary.submitted_at_block))+'>'+escHtml(String(summary.submitted_at_block))+'</a>' : "\u2014")+'</span></div>'+
-      '<div class="data-row"><span class="data-key">Generated Rewards</span><span class="data-val">'+renderRewardAmount(summary.total_rewards)+'</span></div>'+
+      '<div class="data-row"><span class="data-key">Generated Rewards</span><span class="data-val">'+renderAmount(summary.total_rewards)+'</span></div>'+
       '<div class="data-row"><span class="data-key">Reward Records</span><span class="data-val">'+escHtml(String(summary.reward_count ?? "\u2014"))+'</span></div>'+
       '<div class="data-row"><span class="data-key">Indexed Txs</span><span class="data-val">'+escHtml(String(summary.tx_count ?? "\u2014"))+'</span></div>';
   }
@@ -2710,73 +2596,6 @@ document.addEventListener("click", event=>{
   }
 });
 
-/* ── slow poll (peers, validators, node info) ── */
-async function refreshSlowData(){
-  const [status, netInfo, validators] = await Promise.all([
-    api("status"), api("net_info"), api("validators")
-  ]);
-
-  if(status.error) return;
-
-  latestStatusSnapshot = status;
-  latestNetInfoSnapshot = netInfo;
-  latestValidatorsSnapshot = validators && !validators.error ? validators : latestValidatorsSnapshot;
-  markRefreshed();
-
-  const ni = status.node_info || {};
-  const si = status.sync_info || {};
-  const vi = status.validator_info || {};
-  const h = parseInt(si.latest_block_height||"0",10);
-  if(h > latestHeight){
-    latestHeight = h;
-    lastBlockTime = si.latest_block_time || lastBlockTime;
-    lastBlockHash = si.latest_block_hash || lastBlockHash;
-  }
-
-  const catching = si.catching_up;
-  $("status-dot").className = "status-dot "+(catching?"syncing":"online");
-  $("status-text").textContent = catching?"syncing":"synced";
-
-  $("chain-id").textContent = ni.network || "\u2014";
-
-  /* update all stat cards including height */
-  const cards = document.querySelectorAll("#stats-row .stat");
-  if(cards.length >= 4){
-    const subText = lastBlockTime ? timeAgo(lastBlockTime) : "\u2014";
-    cards[0].innerHTML = '<div class="stat-label">Block Height</div><div class="stat-value">'+latestHeight.toLocaleString()+'</div><div class="stat-sub">'+subText+'</div>';
-    cards[1].innerHTML = '<div class="stat-label">Peers</div><div class="stat-value">'+(netInfo.n_peers||"0")+'</div><div class="stat-sub">'+(netInfo.listening?"listening":"not listening")+'</div>';
-    cards[2].innerHTML = '<div class="stat-label">Validator</div><div class="stat-value">'+(vi.address?truncHash(vi.address,8):"N/A")+'</div><div class="stat-sub">power: '+(vi.voting_power||"0")+'</div>';
-    cards[3].innerHTML = '<div class="stat-label">Moniker</div><div class="stat-value">'+escHtml(ni.moniker||"\u2014")+'</div><div class="stat-sub">'+escHtml(consensusVersion(ni))+'</div>';
-  }
-
-  /* node info card */
-  $("node-info").innerHTML = nodeInfoHtml(ni, si);
-
-  /* peers */
-  const peers = netInfo.peers||[];
-  if(peers.length){
-    let html = '<div class="peer-list">';
-    peers.forEach(p=>{
-      const ni2 = p.node_info||{};
-      const rpc = peerRpcUrl(p);
-      const label = (ni2.moniker||"peer")+' \u2014 '+(p.remote_ip||"?");
-      if(rpc){
-        html += '<div class="peer clickable" title="Open dashboard for '+escHtml(label)+'"'+openRpcAttrs(rpc)+'>'+escHtml(label)+'</div>';
-      } else {
-        html += '<div class="peer" title="'+(ni2.id||"")+'">'+escHtml(label)+'</div>';
-      }
-    });
-    html += '</div>';
-    $("peers-info").innerHTML = html;
-  } else {
-    $("peers-info").innerHTML = '<div class="empty">No peers connected</div>';
-  }
-
-  await refreshValidatorTargets();
-  renderValidatorSet();
-  await refreshValidatorDashboard();
-}
-
 /* ── periodic time-ago refresh ── */
 function refreshTimeAgo(){
   /* update block height card sub-text */
@@ -2803,9 +2622,7 @@ async function init(){
   }
   history.replaceState(null, "", withCurrentRpc(location.pathname));
   /* full initial load */
-  await refreshDashboard();
-  await refreshValidatorDashboard();
-  await refreshMonitoring();
+  await Promise.all([refreshDashboard(), refreshValidatorDashboard(), refreshMonitoring()]);
   /* switch to WebSocket for blocks + slow poll for the rest */
   connectWS();
   startPollingLoops();
