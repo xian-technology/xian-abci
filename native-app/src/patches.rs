@@ -1,7 +1,7 @@
 //! Governed patches run after validator selection and before evidence retention.
 mod inventory;
 mod rules;
-pub(crate) use inventory::Inventory;
+pub(crate) use inventory::{Inventory, wire_json};
 
 use crate::system::{evidence, get, stage_value, write};
 use anyhow::{Context, Result, bail, ensure};
@@ -47,7 +47,7 @@ impl Inventory {
     }
 }
 
-fn scheduled(view: &StateView, height: i64) -> Result<Vec<String>> {
+pub(crate) fn scheduled(view: &StateView, height: impl std::fmt::Display) -> Result<Vec<String>> {
     // StateView merges LMDB and pending writes in key order. Collect IDs
     // before reading other keys so no nested LMDB read occurs in the scan.
     let prefix = format!("governance.scheduled_patches:{height}:");

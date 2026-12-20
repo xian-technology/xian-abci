@@ -312,59 +312,63 @@ fn entries_release_full_chunks_before_the_block_is_complete() {
     assert!(!pending.is_empty());
 }
 
+use std::{
+    os::unix::net::{UnixListener, UnixStream},
+    time::Duration,
+};
+
+fn exchange(peer: &mut UnixStream, op: Request) -> Reply {
+    peer.write_all(&wire::Request { value: Some(op) }.encode_length_delimited_to_vec())
+        .unwrap();
+    response(peer)
+}
+
+fn response(peer: &mut UnixStream) -> Reply {
+    let mut frame = vec![0; read_size(peer).unwrap().unwrap()];
+    peer.read_exact(&mut frame).unwrap();
+    wire::Response::decode(frame.as_slice())
+        .unwrap()
+        .value
+        .unwrap()
+}
+
+fn connected(path: &std::path::Path) -> UnixStream {
+    let stream = UnixStream::connect(path).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    stream
+}
+
+fn opened(path: &std::path::Path, role: Role) -> UnixStream {
+    let mut stream = connected(path);
+    let hello = Open {
+        role: role.into(),
+        ..open()
+    };
+    assert_eq!(
+        exchange(&mut stream, Request::Open(hello)),
+        Reply::Open(hello)
+    );
+    stream
+}
+
 #[test]
 fn secondary_limit_and_partial_handshake_do_not_affect_consensus() {
-    use std::{
-        os::unix::net::{UnixListener, UnixStream},
-        time::Duration,
-    };
-
-    fn exchange(peer: &mut UnixStream, op: Request) -> Reply {
-        peer.write_all(&wire::Request { value: Some(op) }.encode_length_delimited_to_vec())
-            .unwrap();
-        response(peer)
-    }
-    fn response(peer: &mut UnixStream) -> Reply {
-        let mut frame = vec![0; read_size(peer).unwrap().unwrap()];
-        peer.read_exact(&mut frame).unwrap();
-        wire::Response::decode(frame.as_slice())
-            .unwrap()
-            .value
-            .unwrap()
-    }
     let dir = tempfile::tempdir_in("/tmp").unwrap();
     let path = dir.path().join("app.sock");
     let listener = UnixListener::bind(&path).unwrap();
     let server = std::thread::spawn(|| {
         serve_pair(listener, |request| match request {
-            Request::Info(_) => Ok(Reply::Info(Default::default())),
-            Request::CheckTx(_) => Ok(Reply::CheckTx(Default::default())),
+            Request::Info(_) => Ok(Dispatch::Ready(Reply::Info(Default::default()))),
+            Request::CheckTx(_) => Ok(Dispatch::Ready(Reply::CheckTx(Default::default()))),
             _ => unreachable!(),
         })
     });
-    let connect = || {
-        let stream = UnixStream::connect(&path).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(3)))
-            .unwrap();
-        stream
-    };
-    let mut primary = connect();
-    assert_eq!(
-        exchange(&mut primary, Request::Open(open())),
-        Reply::Open(open())
-    );
-    let mut pending = connect();
+    let mut primary = opened(&path, Role::Consensus);
+    let mut pending = connected(&path);
     pending.write_all(&[0x80]).unwrap();
-    let mut secondary = connect();
-    let hello = Open {
-        role: Role::Admission.into(),
-        ..open()
-    };
-    assert_eq!(
-        exchange(&mut secondary, Request::Open(hello)),
-        Reply::Open(hello)
-    );
+    let mut secondary = opened(&path, Role::Admission);
     assert_eq!(
         exchange(&mut secondary, Request::CheckTx(Default::default())),
         Reply::CheckTx(Default::default())
@@ -383,5 +387,88 @@ fn secondary_limit_and_partial_handshake_do_not_affect_consensus() {
     );
     drop(primary);
     assert_eq!(pending.read(&mut [0]).unwrap(), 0);
+    server.join().unwrap().unwrap();
+}
+
+#[test]
+fn readers_are_one_shot_with_a_bounded_frame_and_close_on_consensus_loss() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let path = dir.path().join("app.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    let server = std::thread::spawn(|| {
+        serve_pair(listener, |request| match request {
+            Request::Info(_) => Ok(Dispatch::Ready(Reply::Info(Default::default()))),
+            Request::Query(_) => Ok(Dispatch::Ready(Reply::Query(Default::default()))),
+            _ => unreachable!(),
+        })
+    });
+    let mut pending = connected(&path);
+    pending.write_all(&[0x80]).unwrap();
+    let mut early = opened(&path, Role::Read);
+    assert_eq!(
+        exchange(&mut early, Request::Info(Default::default())),
+        Reply::Info(Default::default())
+    );
+    assert_eq!(early.read(&mut [0]).unwrap(), 0);
+    let primary = opened(&path, Role::Consensus);
+    let mut read = opened(&path, Role::Read);
+    let mut prefix = vec![];
+    encode_length_delimiter(11 * 1024 * 1024 + 1, &mut prefix).unwrap();
+    read.write_all(&prefix).unwrap();
+    assert_eq!(read.read(&mut [0]).unwrap(), 0);
+    let mut read = opened(&path, Role::Read);
+    assert_eq!(
+        exchange(&mut read, Request::Query(Default::default())),
+        Reply::Query(Default::default())
+    );
+    assert_eq!(read.read(&mut [0]).unwrap(), 0);
+    let mut empty = opened(&path, Role::Read);
+    empty.write_all(&[0]).unwrap();
+    assert_eq!(
+        response(&mut empty),
+        Reply::Error("operation is unavailable on the read connection".into())
+    );
+    let mut idle = opened(&path, Role::Read);
+    drop(primary);
+    assert_eq!(idle.read(&mut [0]).unwrap(), 0);
+    server.join().unwrap().unwrap();
+}
+
+#[test]
+fn a_deferred_reader_does_not_hold_the_owner() {
+    use std::sync::mpsc::channel;
+
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let path = dir.path().join("app.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    let (started, waiting) = channel();
+    let (release, continue_read) = channel();
+    let server = std::thread::spawn(move || {
+        let mut signal = Some((started, continue_read));
+        serve_pair(listener, |request| match request {
+            Request::Info(_) => Ok(Dispatch::Ready(Reply::Info(Default::default()))),
+            Request::Query(_) => {
+                let (started, continue_read) = signal.take().unwrap();
+                Ok(Dispatch::Later(Box::new(move || {
+                    started.send(())?;
+                    continue_read.recv_timeout(Duration::from_secs(5))?;
+                    Ok(Reply::Query(Default::default()))
+                })))
+            }
+            _ => unreachable!(),
+        })
+    });
+    let mut primary = opened(&path, Role::Consensus);
+    let mut reader = opened(&path, Role::Read);
+    let query =
+        std::thread::spawn(move || exchange(&mut reader, Request::Query(Default::default())));
+    waiting.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert_eq!(
+        exchange(&mut primary, Request::Info(Default::default())),
+        Reply::Info(Default::default())
+    );
+    release.send(()).unwrap();
+    assert_eq!(query.join().unwrap(), Reply::Query(Default::default()));
+    drop(primary);
     server.join().unwrap().unwrap();
 }

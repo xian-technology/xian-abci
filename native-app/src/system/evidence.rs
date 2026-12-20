@@ -95,6 +95,20 @@ impl Retention {
     }
 }
 
+/// The committed policy query uses the same growth and checkpoint rules as
+/// the consensus update, without advancing either checkpoint.
+pub(crate) fn committed_limits(
+    view: &StateView,
+    height: i64,
+    nanos: i64,
+) -> Result<(i64, i64, i64)> {
+    let policy = Retention::read(view)?;
+    let (blocks, duration) = policy
+        .limits(height, nanos)
+        .context("invalid evidence evaluation point")?;
+    Ok((blocks, duration, policy.bytes))
+}
+
 pub fn consensus_params(view: &StateView, height: i64, nanos: i64) -> Result<ConsensusParams> {
     let policy = Retention::read(view)?;
     let period = get(view, PERIOD)?;

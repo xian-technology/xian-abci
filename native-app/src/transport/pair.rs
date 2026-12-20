@@ -1,88 +1,184 @@
-//! Optional admission socket for private, two-stream qualification.
-
-use super::{MAX_FRAME, Reply, Request, Role, handshake, reject, requests, send};
+//! One consensus owner, one admission stream and one-shot readers.
+use super::{Dispatch, MAX_FRAME, Reply, Request, Role, frame, handshake, requests, send, wire};
 use anyhow::Result;
 use std::{
     io,
     net::Shutdown,
     os::unix::net::{UnixListener, UnixStream},
     sync::{
-        Mutex,
+        Arc, Mutex, OnceLock,
         mpsc::{SyncSender, sync_channel},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-const ADMISSION_LIMIT: usize = 11 * 1024 * 1024;
+const READ_LIMIT: usize = 11 * 1024 * 1024;
+const MAX_READERS: usize = 64;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
-// Bound threads for incomplete handshakes. Only one can hold the admission slot.
-const MAX_SECONDARY_WORKERS: usize = 8;
+const READ_TIMEOUT: Duration = Duration::from_secs(10);
+// Leave room for admission, consensus and handshakes at reader capacity.
+const MAX_WORKERS: usize = MAX_READERS + 2 + 8;
 
-fn accept_consensus(listener: &UnixListener) -> Result<UnixStream> {
-    loop {
-        let (mut stream, _) = listener.accept()?;
-        stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
-        if let Ok(hello) = handshake(
-            &mut stream,
-            Role::Consensus,
-            "admission connection unavailable",
-        ) {
-            stream.set_read_timeout(None)?;
-            send(&mut stream, Reply::Open(hello))?;
-            return Ok(stream);
-        }
-    }
+struct Call {
+    request: Request,
+    expires: Option<Instant>,
+    response: SyncSender<Result<Dispatch>>,
 }
 
 // The replica owns thread-local VM data. Hand decoded requests to its
 // owner and keep all potentially blocking wire I/O off that thread.
 pub fn serve_pair(
     listener: UnixListener,
-    mut handle: impl FnMut(Request) -> Result<Reply>,
+    mut handle: impl FnMut(Request) -> Result<Dispatch>,
 ) -> Result<()> {
-    type Call = (Request, SyncSender<Result<Reply>>);
+    listener.set_nonblocking(true)?;
     thread::scope(|scope| {
         let (dispatch, incoming) = sync_channel::<Call>(0);
-        let sockets = scope.spawn(move || {
-            serve_streams(listener, |request| {
-                let (respond, reply) = sync_channel(0);
-                dispatch.send((request, respond))?;
-                reply.recv()?
-            })
-        });
-        // The socket thread drops the last sender when consensus disconnects.
-        for (request, response) in incoming {
-            let _ = response.send(handle(request));
+        let sockets = scope.spawn(move || Session::new(dispatch).listen(listener));
+        // Dropping an expired read releases its caller without touching the VM.
+        for call in incoming {
+            if call.expires.is_none_or(|end| Instant::now() < end) {
+                let _ = call.response.send(handle(call.request));
+            }
         }
         sockets.join().expect("socket thread panicked")
     })
 }
 
-fn serve_streams(
-    listener: UnixListener,
-    handle: impl Fn(Request) -> Result<Reply> + Sync,
-) -> Result<()> {
-    let consensus = accept_consensus(&listener)?;
-    listener.set_nonblocking(true)?;
-    let stop = consensus.try_clone()?;
-    thread::scope(|scope| {
-        let primary = scope.spawn(|| {
-            requests(consensus, MAX_FRAME, |request| {
-                if matches!(request, Request::Open(_) | Request::Query(_)) {
-                    return Ok(Reply::Error(
-                        "operation is unavailable on the consensus connection".into(),
-                    ));
+struct Session {
+    dispatch: SyncSender<Call>,
+    consensus: OnceLock<()>,
+    finished: OnceLock<Result<()>>,
+    admission: Mutex<()>,
+    readers: [Mutex<()>; MAX_READERS],
+}
+
+impl Session {
+    fn new(dispatch: SyncSender<Call>) -> Self {
+        Self {
+            dispatch,
+            consensus: OnceLock::new(),
+            finished: OnceLock::new(),
+            admission: Mutex::new(()),
+            readers: std::array::from_fn(|_| Mutex::new(())),
+        }
+    }
+
+    fn call(&self, request: Request, expires: Option<Instant>) -> Result<Reply> {
+        let (response, reply) = sync_channel(0);
+        self.dispatch.send(Call {
+            request,
+            expires,
+            response,
+        })?;
+        match reply.recv()?? {
+            Dispatch::Ready(result) => Ok(result),
+            Dispatch::Later(run) => run(),
+        }
+    }
+
+    fn listen(self, listener: UnixListener) -> Result<()> {
+        thread::scope(|scope| -> io::Result<()> {
+            let mut workers = Vec::new();
+            let result = (|| {
+                while self.finished.get().is_none() {
+                    workers.retain(Worker::active);
+                    if let Some(stream) = poll(&listener)?
+                        && workers.len() < MAX_WORKERS
+                    {
+                        workers.push(Worker::start(scope, stream, &self)?);
+                    }
                 }
-                handle(request)
-            })
-        });
-        let result = listen(listener, &handle, || primary.is_finished());
-        // Also interrupt a blocked consensus read if the listener itself failed.
-        let _ = stop.shutdown(Shutdown::Both);
-        result?;
-        primary.join().expect("consensus thread panicked")
-    })
+                Ok(())
+            })();
+            for worker in workers {
+                let _ = worker.socket.shutdown(Shutdown::Both);
+            }
+            result
+        })?;
+        self.finished
+            .into_inner()
+            .expect("consensus did not finish")
+    }
+
+    fn connection(&self, mut stream: UnixStream, deadline: &Deadline) -> Result<()> {
+        let hello = handshake(&mut stream)?;
+        match hello.role() {
+            Role::Consensus if self.consensus.set(()).is_ok() => {
+                deadline.start(None);
+                let result = self.primary(stream, hello);
+                let _ = self.finished.set(result);
+                Ok(())
+            }
+            Role::Admission => {
+                deadline.start(None);
+                self.admit(stream, hello)
+            }
+            Role::Read => {
+                let end = Instant::now() + READ_TIMEOUT;
+                deadline.start(Some(end));
+                self.read(stream, hello, end)
+            }
+            _ => send(
+                &mut stream,
+                Reply::Error("consensus connection unavailable".into()),
+            ),
+        }
+    }
+
+    fn primary(&self, mut stream: UnixStream, hello: wire::Open) -> Result<()> {
+        send(&mut stream, Reply::Open(hello))?;
+        requests(stream, MAX_FRAME, |request| match request {
+            Request::Open(_) | Request::Query(_) => Ok(unavailable("consensus")),
+            _ => self.call(request, None),
+        })
+    }
+
+    fn admit(&self, mut stream: UnixStream, hello: wire::Open) -> Result<()> {
+        let Some(_slot) = self
+            .consensus
+            .get()
+            .and_then(|_| self.admission.try_lock().ok())
+        else {
+            return send(
+                &mut stream,
+                Reply::Error("admission connection unavailable".into()),
+            );
+        };
+        send(&mut stream, Reply::Open(hello))?;
+        requests(stream, READ_LIMIT, |request| match request {
+            Request::CheckTx(_) => self.call(request, None),
+            _ => Ok(unavailable("admission")),
+        })
+    }
+
+    fn read(&self, mut stream: UnixStream, hello: wire::Open, end: Instant) -> Result<()> {
+        let Some(slot) = self.readers.iter().find_map(|slot| slot.try_lock().ok()) else {
+            return send(
+                &mut stream,
+                Reply::Error("too many Malachite readers".into()),
+            );
+        };
+        send(&mut stream, Reply::Open(hello))?;
+        let Some(request) = frame(&mut stream, READ_LIMIT)? else {
+            return Ok(());
+        };
+        let reply = match request.value {
+            Some(op @ (Request::Query(_) | Request::Info(_))) => self.call(op, Some(end))?,
+            _ => unavailable("read"),
+        };
+        send(&mut stream, reply)?;
+        // The listener has a second descriptor for deadlines. Explicit EOF
+        // lets the client reuse this reader slot without waiting for a poll.
+        drop(slot);
+        stream.shutdown(Shutdown::Write)?;
+        Ok(())
+    }
+}
+
+fn unavailable(role: &str) -> Reply {
+    Reply::Error(format!("operation is unavailable on the {role} connection"))
 }
 
 fn poll(listener: &UnixListener) -> io::Result<Option<UnixStream>> {
@@ -92,7 +188,7 @@ fn poll(listener: &UnixListener) -> io::Result<Option<UnixStream>> {
             Ok(Some(stream))
         }
         Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-            thread::sleep(Duration::from_millis(5));
+            thread::sleep(Duration::from_millis(1));
             Ok(None)
         }
         Err(e) if e.kind() == io::ErrorKind::Interrupted => Ok(None),
@@ -100,62 +196,59 @@ fn poll(listener: &UnixListener) -> io::Result<Option<UnixStream>> {
     }
 }
 
-// A stalled handshake must not delay writer shutdown or a new connection.
-fn listen(
-    listener: UnixListener,
-    handle: &(impl Fn(Request) -> Result<Reply> + Sync),
-    done: impl Fn() -> bool,
-) -> io::Result<()> {
-    let gate = &Mutex::new(());
-    thread::scope(|scope| {
-        let mut workers: Vec<(UnixStream, thread::ScopedJoinHandle<'_, ()>)> = Vec::new();
-        let result = (|| {
-            while !done() {
-                workers.retain(|(_, worker)| !worker.is_finished());
-                if let Some(stream) = poll(&listener)?
-                    && workers.len() < MAX_SECONDARY_WORKERS
-                {
-                    let socket = stream.try_clone()?;
-                    let worker = scope.spawn(move || {
-                        // Secondary I/O errors only terminate this stream.
-                        let _ = secondary(stream, gate, handle);
-                    });
-                    workers.push((socket, worker));
-                }
-            }
-            Ok(())
-        })();
-        for (stream, _) in workers {
-            let _ = stream.shutdown(Shutdown::Both);
-        }
-        result
-    })
+// Use absolute deadlines, including time spent waiting on the VM or writing a reply.
+struct Deadline {
+    handshake: Instant,
+    service: OnceLock<Option<Instant>>,
 }
 
-fn secondary(
-    mut stream: UnixStream,
-    gate: &Mutex<()>,
-    handle: impl Fn(Request) -> Result<Reply>,
-) -> Result<()> {
-    stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
-    let hello = handshake(
-        &mut stream,
-        Role::Admission,
-        "consensus connection unavailable",
-    )?;
-    stream.set_read_timeout(None)?;
-    let Ok(_active) = gate.try_lock() else {
-        reject(
-            &mut stream,
-            &anyhow::anyhow!("admission connection unavailable"),
-        );
-        return Ok(());
-    };
-    send(&mut stream, Reply::Open(hello))?;
-    requests(stream, ADMISSION_LIMIT, |request| match request {
-        Request::CheckTx(_) => handle(request),
-        _ => Ok(Reply::Error(
-            "operation is unavailable on the admission connection".into(),
-        )),
-    })
+impl Deadline {
+    fn start(&self, end: Option<Instant>) {
+        self.service.set(end).expect("already opened");
+    }
+
+    fn expired(&self) -> bool {
+        self.service
+            .get()
+            .copied()
+            .unwrap_or(Some(self.handshake))
+            .is_some_and(|end| Instant::now() >= end)
+    }
+}
+
+struct Worker<'scope> {
+    socket: UnixStream,
+    deadline: Arc<Deadline>,
+    task: thread::ScopedJoinHandle<'scope, ()>,
+}
+
+impl<'scope> Worker<'scope> {
+    fn start(
+        scope: &'scope thread::Scope<'scope, '_>,
+        stream: UnixStream,
+        session: &'scope Session,
+    ) -> io::Result<Self> {
+        let socket = stream.try_clone()?;
+        let timer = Arc::new(Deadline {
+            handshake: Instant::now() + HANDSHAKE_TIMEOUT,
+            service: OnceLock::new(),
+        });
+        let deadline = timer.clone();
+        let task = thread::Builder::new().spawn_scoped(scope, move || {
+            // Only a lost consensus stream ends the session.
+            let _ = session.connection(stream, &timer);
+        })?;
+        Ok(Self {
+            socket,
+            deadline,
+            task,
+        })
+    }
+
+    fn active(&self) -> bool {
+        if self.deadline.expired() {
+            let _ = self.socket.shutdown(Shutdown::Both);
+        }
+        !self.task.is_finished()
+    }
 }

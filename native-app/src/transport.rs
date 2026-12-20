@@ -11,6 +11,14 @@ use prost::{Message, encode_length_delimiter};
 
 use crate::wire::{self, Role, request::Value as Request, response::Value as Reply};
 
+/// The owner captures immutable inputs before returning work to a reader.
+pub type Deferred = Box<dyn FnOnce() -> Result<Reply> + Send>;
+
+pub enum Dispatch {
+    Ready(Reply),
+    Later(Deferred),
+}
+
 const MAX_FRAME: usize = 96 * 1024 * 1024;
 const CHUNK: usize = 64 * 1024;
 
@@ -18,11 +26,12 @@ pub fn serve(
     mut stream: impl Read + Write,
     mut handle: impl FnMut(Request) -> Result<Reply>,
 ) -> Result<()> {
-    let hello = handshake(
-        &mut stream,
-        Role::Consensus,
-        "expected a consensus connection",
-    )?;
+    let hello = handshake(&mut stream)?;
+    if hello.role() != Role::Consensus {
+        let error = anyhow::anyhow!("expected a consensus connection");
+        reject(&mut stream, &error);
+        return Err(error);
+    }
     send(&mut stream, Reply::Open(hello))?;
     requests(stream, MAX_FRAME, |request| {
         ensure!(
@@ -33,11 +42,7 @@ pub fn serve(
     })
 }
 
-fn handshake(
-    stream: &mut (impl Read + Write),
-    role: Role,
-    unavailable: &str,
-) -> Result<wire::Open> {
+fn handshake(stream: &mut (impl Read + Write)) -> Result<wire::Open> {
     receive(stream, 64)
         .and_then(|request| {
             let Some(Request::Open(hello)) = request else {
@@ -45,7 +50,6 @@ fn handshake(
                 bail!("expected a Malachite v1 open frame");
             };
             ensure!(hello.version == 1, "expected a Malachite v1 open frame");
-            ensure!(hello.role() == role, "{unavailable}");
             Ok(hello)
         })
         .inspect_err(|error| reject(stream, error))
@@ -67,6 +71,12 @@ fn requests(
 }
 
 fn receive(reader: &mut impl Read, limit: usize) -> Result<Option<Request>> {
+    frame(reader, limit)?
+        .map(|request| request.value.context("missing operation"))
+        .transpose()
+}
+
+fn frame(reader: &mut impl Read, limit: usize) -> Result<Option<wire::Request>> {
     let Some(size) = read_size(reader)? else {
         return Ok(None);
     };
@@ -76,10 +86,7 @@ fn receive(reader: &mut impl Read, limit: usize) -> Result<Option<Request>> {
     let mut frame = Vec::new();
     reader.take(size as u64).read_to_end(&mut frame)?;
     ensure!(frame.len() == size, "truncated application request");
-    let request = wire::Request::decode(&frame[..])?
-        .value
-        .context("missing operation")?;
-    Ok(Some(request))
+    Ok(Some(wire::Request::decode(&frame[..])?))
 }
 
 fn read_size(reader: &mut impl Read) -> Result<Option<usize>> {

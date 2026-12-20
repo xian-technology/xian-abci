@@ -11,8 +11,8 @@ consensus and serves the client RPC. The `xian-stack` images
 package both processes from the same revision.
 
 For certified checkpoint validation and private candidate testing with
-matching sibling source checkouts, see [native replay and proposal
-rehearsal](native-app/README.md). Deployed validators still use the Python
+matching sibling source checkouts, see [native replay, proposals, queries and
+simulation](native-app/README.md). Deployed validators still use the Python
 application.
 
 ## Runtime Shape

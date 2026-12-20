@@ -11,7 +11,7 @@ use xian_vm_core::validator::{
 use xian_vm_core::{VmEvent, VmValue};
 
 mod printable;
-mod text;
+pub(crate) mod text;
 
 // Python's json.dumps({"error": message}) includes one space after the
 // colon and escapes non-ASCII text. These bytes are part of the decision.

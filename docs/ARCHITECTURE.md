@@ -9,9 +9,11 @@ Main areas:
   and client RPC
 - [`native-app/`](../native-app/README.md) initializes a fresh isolated store
   and runs checkpoint replay and local proposal rehearsals through the same
-  private protocol and Rust VM. The optional admission connection shares one
-  application thread with consensus. Queue checks and proposal packing read
-  committed state until CommitBlock publishes the new parent.
+  private protocol and Rust VM. Admission and one-shot reads share one
+  application thread with consensus. Queue checks, proposal packing and
+  queries read committed state until CommitBlock publishes the new parent.
+  Simulation workers pin the selected parent and fork an isolated VM view
+  for each estimate trial. They cannot publish writes.
 - `src/xian/xian_abci.py`: runtime assembly, startup wiring, and ABCI dispatch
 - `src/xian/malachite_application.py`: Malachite genesis, proposal boundary,
   and application restart validation

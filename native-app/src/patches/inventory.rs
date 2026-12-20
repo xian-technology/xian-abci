@@ -19,6 +19,7 @@ use xian_vm_core::{
 
 use super::rules;
 use wire::Object;
+pub(crate) use wire::json as wire_json;
 mod wire;
 
 const VERSION: u64 = 1;
@@ -35,6 +36,10 @@ pub(crate) struct Bundle {
     pub governance_contract: String,
     pub bundle_hash: String,
     pub changes: Vec<(String, VmValue)>,
+    pub summary: VmValue,
+    pub uri: VmValue,
+    pub file_path: PathBuf,
+    pub authored_count: usize,
     applied: Vec<Value>,
 }
 
@@ -70,6 +75,10 @@ impl Inventory {
             inventory.bundles.insert(b.id.clone(), b);
         }
         Ok(inventory)
+    }
+
+    pub fn entries(&self) -> impl Iterator<Item = (&String, &Bundle)> {
+        self.bundles.iter()
     }
 
     pub fn get(&self, id: &str) -> Option<&Bundle> {
@@ -121,14 +130,24 @@ impl Bundle {
         let (id, activation_height) = identity(&root)?;
         let (governance_contract, chain_id) = target(&root)?;
         let changes = Changes::read(&root)?;
+        // The inventory reports authored edits, before source compilation
+        // adds generated IR to the execution plan.
+        let authored_count = changes.authored.len();
+        let metadata = |name| {
+            root.get(name)
+                .cloned()
+                .unwrap_or_else(|| VmValue::String(String::new()))
+        };
+        let summary = metadata("summary");
+        let uri = metadata("uri");
         let bundle_hash = hash(json!({
             "version": VERSION,
             "patch_id": id,
             "activation_height": activation_height,
             "governance_contract": governance_contract,
             "chain_id": chain_id,
-            "summary": root.metadata("summary")?,
-            "uri": root.metadata("uri")?,
+            "summary": wire::json(&summary)?,
+            "uri": wire::json(&uri)?,
             "changes": changes.authored.into_values().collect::<Vec<_>>(),
         }));
         let (applied, changes) = changes
@@ -142,6 +161,10 @@ impl Bundle {
             chain_id,
             governance_contract,
             bundle_hash,
+            summary,
+            uri,
+            file_path: path.canonicalize()?,
+            authored_count,
             changes,
             applied,
         })

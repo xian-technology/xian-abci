@@ -121,6 +121,10 @@ impl Store {
         &self.committed
     }
 
+    pub(crate) fn committed_store(&self) -> &xian_vm_core::lmdb_env::LmdbEnv {
+        &self.env
+    }
+
     pub fn view(&self) -> StateView {
         StateView::new(self.env.clone(), Default::default())
     }

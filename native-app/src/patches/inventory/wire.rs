@@ -46,7 +46,7 @@ impl<'a> Object<'a> {
     }
 }
 
-pub(super) fn json(value: &VmValue) -> Result<Value> {
+pub(crate) fn json(value: &VmValue) -> Result<Value> {
     match value {
         VmValue::List(items) => items
             .iter()

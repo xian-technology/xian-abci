@@ -41,7 +41,7 @@ def hello(role):
 
 
 async def check_roles(server, path, consensus, admission):
-    for role in [wire.ROLE_CONSENSUS, wire.ROLE_ADMISSION, wire.ROLE_READ]:
+    for role in [wire.ROLE_CONSENSUS, wire.ROLE_ADMISSION]:
         async with connection(server, path) as extra:
             assert (await extra(open=hello(role))).error
     assert (

@@ -75,8 +75,8 @@ valid calls in the same batch, fees, nonces and recovery on both stores.
 
 Use a fresh private home as above. Run `xian-replay serve HOME` to keep
 `HOME/replay.sock` available for an admission connection alongside one
-Malachite consensus connection. Open consensus first. Its disconnect ends
-the session, including any idle admission connection. The plain
+Malachite consensus connection. Open consensus before admission.
+A consensus disconnect ends the session and closes the other sockets. The plain
 `xian-replay HOME` command still accepts a single consensus connection.
 Both commands take the exclusive store lock before replacing a stale socket.
 
@@ -99,9 +99,37 @@ FinalizeBlock and CommitBlock.
   sender by nonce. An accepted account transition closes that sender for
   the block. The proposer leaves balance checks to execution.
 
-Use disposable local chains only. This profile has no read connection for
-queries, simulation or operator services. The tests check response bytes and
-state. They do not establish throughput or latency under production load.
+## Read committed state and simulate a call
+
+In `serve` mode, open a fresh Malachite v1 `ROLE_READ` connection for each
+Info or Query request. Reads can start before consensus connects. The server
+allows up to 64 readers, five seconds to complete the handshake and ten
+seconds per read after the handshake. Closing a reader leaves consensus and
+admission available. The single-connection replay command remains unchanged.
+
+Use height zero or the latest committed height with `prove=false`. A read
+between FinalizeBlock and CommitBlock still sees the previous parent. The
+private profile covers health, ping, disabled performance reporting, stored
+values, key pages, next nonces, contract metadata, validator views, evidence
+and retention policy, patch inventories and disabled MatRiCT status. Resume
+key pages with `next_after_hex` as `after_hex` for unambiguous storage keys.
+
+Send one JSON call in the data of `/simulate_tx` or its hexadecimal bytes in
+`/simulate_tx/<hex>`. The decoded limit is 131,072 bytes. Each estimate pins
+one committed snapshot. Every trial starts from that snapshot and discards
+its writes. The response describes the result, proposed writes, events and
+chi estimate. A simulation reserves no nonce or balance. A later proposal
+can encounter different state or policy.
+
+Up to two workers run simulations outside the consensus thread. The caller
+waits up to three seconds. A timeout or disconnect leaves the slot occupied
+until execution actually finishes. Shutdown waits for workers to release
+their snapshots before unlocking the store. Ordinary queries still share the
+application thread with consensus.
+
+Use disposable local chains only. BDS, historical reads, proof queries and
+enabled optional features are outside this profile. The tests check response
+bytes and state. They do not establish latency under production load.
 
 ## Native genesis
 
@@ -162,5 +190,4 @@ no block budget, fee or nonce. Valid calls still execute in order. A contract
 failure consumes the admitted nonce and follows the usual metering rules.
 Storage and internal execution errors stop replay.
 
-Enabled optional proof features, queries and simulations remain outside this path.
 Do not infer launch support from an archive match.

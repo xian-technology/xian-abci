@@ -6,7 +6,7 @@ use anyhow::{Result, bail};
 use xian_vm_core::VmValue;
 use xian_vm_core::validator::{TxOutcome, bytes_repr, escape_character};
 
-pub(super) fn state(value: &VmValue) -> Result<String> {
+pub(crate) fn state(value: &VmValue) -> Result<String> {
     render(value, false, false)
 }
 
@@ -14,7 +14,7 @@ pub(super) fn event(value: &VmValue) -> Result<String> {
     render(value, true, false)
 }
 
-pub(super) fn failure(outcome: &TxOutcome) -> String {
+pub(crate) fn failure(outcome: &TxOutcome) -> String {
     let repr = match (&outcome.result, &outcome.exception) {
         (VmValue::String(_), Some(exc)) if supported(&exc.name) => {
             let args = exc.args.iter().map(exception_arg).collect::<Vec<_>>();
@@ -47,7 +47,7 @@ fn exception_arg(value: &VmValue) -> String {
     render(value, false, true).unwrap_or_else(|_| quoted(&value.to_string()))
 }
 
-fn quoted(text: &str) -> String {
+pub(crate) fn quoted(text: &str) -> String {
     let quote = if text.contains('\'') && !text.contains('"') {
         '"'
     } else {

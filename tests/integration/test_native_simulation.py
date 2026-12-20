@@ -1,0 +1,195 @@
+"""Simulate on independent application stores, then execute real signed transactions."""
+
+import asyncio
+import json
+
+import pytest
+from abci_methods.test_account_registry import record
+from abci_node import FOUNDER, local_genesis, signed_tx
+from nacl.signing import SigningKey
+from native_query_helpers import history
+from test_native_accounts import FOUNDER_ID, VALIDATOR_ID, genesis, spend, transition
+from test_native_patches import genesis as patch_genesis
+from test_native_patches import inventory, prepare
+from test_native_rejected import RECIPIENT, metered_genesis, transfer
+from test_native_replay import BINARY
+
+pytestmark = pytest.mark.skipif(not BINARY, reason="Use scripts/validate-replay.sh")
+ROUTE = "/simulate_tx"
+BALANCE = f"currency.balances:{RECIPIENT}"
+SOURCE = """@export
+def reveal(options: dict):
+    return [block_num, now.year, block_hash, list(options.keys()), options]
+"""
+
+
+def payment(amount=1):
+    return {
+        "sender": FOUNDER_ID,
+        "contract": "currency",
+        "function": "transfer",
+        "kwargs": {"to": RECIPIENT, "amount": amount},
+    }
+
+
+def encode(payload):
+    return json.dumps(payload, ensure_ascii=False).encode()
+
+
+async def simulate(chain, payload):
+    raw = encode(payload)
+    by_data = await chain.query(ROUTE, raw)
+    by_path = await chain.query(f"{ROUTE}/{raw.hex()}")
+    assert by_data.code == by_path.code == 0
+    assert by_data.info == by_path.info == "dict"
+    assert by_data.key == b"" and by_path.key == raw.hex().encode()
+    assert by_data.value == by_path.value
+    return json.loads(by_data.value)
+
+
+@pytest.mark.parametrize("mode", ["paid_metered", "free_metered"])
+def test_simulation_estimate_funds_real_payment_without_earlier_writes(tmp_path, mode):
+    async def run():
+        async with history(tmp_path, metered_genesis(mode)) as chain:
+            payload = dict(payment(), nonce=9)
+            prior = await chain.query(f"/get/{BALANCE}")
+            quote = await simulate(chain, {"payload": dict(payload, chi_supplied=1)})
+            assert quote["payload"] == payload
+            assert quote["status"] == 0
+            assert quote["events"][0]["event"] == "Transfer"
+            assert (await chain.query(f"/get/{BALANCE}")) == prior
+            block = await chain.finalize([transfer(9, chi=quote["chi_used"])])
+            receipt = block.tx_results[0]
+            assert receipt.code == 0
+            assert json.loads(receipt.data)["chi_used"] == quote["chi_used"]
+            assert await simulate(chain, payload) == quote
+            await chain.commit()
+            assert (await chain.query(f"/get/{BALANCE}")).value == b"1"
+            next_quote = await simulate(chain, payment())
+            writes = {row["key"]: row["value"] for row in next_quote["state"]}
+            assert writes[BALANCE] == {"__fixed__": "2"}
+            assert (await chain.query(f"/get/{BALANCE}")).value == b"1"
+            failed = await simulate(chain, payment(-1))
+            assert failed["status"] == 1 and failed["events"] == []
+            assert "Cannot send negative balances" in failed["result"]
+            assert bool(failed["state"]) == (mode == "paid_metered")
+
+    asyncio.run(run())
+
+
+def test_simulation_uses_registration_only_after_commit(tmp_path):
+    async def run():
+        async with history(tmp_path, genesis()) as chain:
+            call = payment({"__fixed__": "1.99"})
+            legacy = await simulate(chain, call)
+            keys = record()
+            old = SigningKey(bytes.fromhex(FOUNDER.private_key))
+            await chain.finalize([transition(FOUNDER_ID, 0, "enroll", keys, old)])
+            assert await simulate(chain, call) == legacy
+            await chain.commit()
+            enrolled = await simulate(chain, call)
+            assert enrolled["status"] == legacy["status"] == 0
+            assert enrolled["chi_used"] > legacy["chi_used"]
+            await chain.block([spend(FOUNDER_ID, keys, 1, compact=False)])
+
+    asyncio.run(run())
+
+
+def test_simulation_compact_spend_with_explicit_nonce(tmp_path):
+    async def run():
+        keys = record()
+        initial = genesis({FOUNDER_ID: keys[0].to_dict(), VALIDATOR_ID: record()[0].to_dict()})
+        async with history(tmp_path, initial) as chain:
+            call = dict(payment(), nonce=1023)
+            quote = await simulate(chain, call)
+            assert quote["status"] == 0 and quote["payload"] == call
+            await chain.block([spend(FOUNDER_ID, keys, 1023, to=RECIPIENT)])
+            assert (await simulate(chain, payment()))["state"] != quote["state"]
+
+    asyncio.run(run())
+
+
+def test_simulation_uses_committed_code_and_fee_schedule(tmp_path):
+    async def run():
+        patches = inventory(6000)
+        async with history(tmp_path, patch_genesis(), patches=patches) as chain:
+            await prepare(chain, patches)
+            call = dict(sender=FOUNDER_ID, contract="con_cutover", function="update")
+            before = await simulate(chain, call)
+            assert {"key": "con_cutover.current", "value": 11} in before["state"]
+            await chain.finalize([])
+            assert await simulate(chain, call) == before
+            await chain.commit()
+            after = await simulate(chain, call)
+            assert after["chi_used"] == 5000
+            assert after["state"] == [{"key": "con_cutover.current", "value": 77}]
+            assert not (await chain.query("/get/con_cutover.current")).value
+
+    asyncio.run(run())
+
+
+def test_simulated_deployment_is_discarded_and_kwargs_follow_signing_order(tmp_path):
+    async def run():
+        async with history(tmp_path, local_genesis()) as chain:
+            args = {"name": "con_sim", "code": SOURCE}
+            call = dict(
+                sender=FOUNDER_ID, contract="submission", function="submit_contract", kwargs=args
+            )
+            deploy = await simulate(chain, call)
+            assert deploy["status"] == 0 and deploy["events"][0]["event"] == "ContractDeployed"
+            options = {"z": "É 🧭", "a": {"__big_int__": str(10**30)}}
+            view = dict(
+                sender=FOUNDER_ID,
+                contract="con_sim",
+                function="reveal",
+                kwargs={"options": options},
+            )
+            assert (await simulate(chain, view))["status"] == 1
+            tx = signed_tx(FOUNDER, "submission", "submit_contract", args, nonce=0, chi=150_000)
+            await chain.block([tx])
+            result = (await simulate(chain, view))["result"]
+            assert result[:2] == [1, 2026]
+            assert result[3:] == [["a", "z"], options]
+            await chain.block([])
+            later = (await simulate(chain, view))["result"]
+            assert later[0] == 2 and later[2] != result[2]
+
+    asyncio.run(run())
+
+
+def test_simulation_distinguishes_query_and_payload_failures(tmp_path):
+    async def run():
+        async with history(tmp_path, local_genesis()) as chain:
+            raw = encode(payment())
+            for path, data in [
+                (ROUTE, b""),
+                (f"{ROUTE}/{raw.hex()}", raw),
+                (f"{ROUTE}/aa/bb", b""),
+            ]:
+                refused = await chain.query(path, data)
+                assert refused.code == 1 and "single simulation payload" in refused.log
+            invalid_tag = encode(payment({"__fixed__": "0.500"}))
+            assert (await chain.query(ROUTE, invalid_tag)).code == 1
+            for body in [
+                b"bad",
+                b"[]",
+                b"{}",
+                b'{"payload":null}',
+                b'{"x":-0}',
+                b'{"x":2.5}',
+                encode(dict(payment(), nonce=True)),
+                encode(dict(payment(), nonce=-1)),
+                encode(dict(payment(), kwargs=[])),
+                raw.ljust(131073),
+            ]:
+                response = await chain.query(ROUTE, body)
+                assert response.code == 0
+                error = json.loads(response.value)
+                assert error["status"] == 1 and error["chi_used"] == 0
+                assert error["payload"] is None and error["state"] == []
+            bad_hex = await chain.query(f"{ROUTE}/not-hex")
+            assert json.loads(bad_hex.value)["status"] == 1
+            accepted = await chain.query(ROUTE, raw.ljust(131072))
+            assert json.loads(accepted.value)["status"] == 0
+
+    asyncio.run(run())

@@ -2,6 +2,7 @@
 mod admission;
 mod genesis;
 mod patches;
+mod query;
 mod receipt;
 mod store;
 mod system;
@@ -49,7 +50,7 @@ fn listen(home: &Path) -> Result<UnixListener> {
 pub fn serve(home: &Path) -> Result<()> {
     let mut app = Replica::open(home)?;
     let listener = listen(home)?;
-    let result = transport::serve_pair(listener, |request| app.handle(request));
+    let result = transport::serve_pair(listener, |request| app.dispatch(request));
     std::fs::remove_file(home.join("replay.sock"))?;
     result
 }
@@ -65,6 +66,7 @@ pub fn run(home: &Path) -> Result<()> {
 }
 
 struct Replica {
+    simulations: query::Workers,
     patches: patches::Inventory,
     genesis: Genesis,
     store: Store,
@@ -80,10 +82,18 @@ impl Replica {
             admission::policy(&view)?;
         }
         Ok(Self {
+            simulations: Default::default(),
             genesis,
             patches: patches::Inventory::load(&home.join("config/state-patches"))?,
             store,
         })
+    }
+
+    fn dispatch(&mut self, request: Request) -> Result<transport::Dispatch> {
+        if let Request::Query(req) = request {
+            return Ok(query::query(self, &req));
+        }
+        self.handle(request).map(transport::Dispatch::Ready)
     }
 
     fn handle(&mut self, request: Request) -> Result<Reply> {

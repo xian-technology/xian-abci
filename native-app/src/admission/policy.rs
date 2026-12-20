@@ -159,6 +159,10 @@ pub(crate) struct Limits {
 }
 
 impl Limits {
+    pub(crate) fn registry_version(&self) -> Option<u64> {
+        self.registry.as_ref().map(|p| p.version)
+    }
+
     pub fn read(view: &StateView) -> Result<Self> {
         ensure!(
             view.overlay()
