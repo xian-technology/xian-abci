@@ -16,7 +16,7 @@ from nacl.signing import SigningKey
 from xian_accounts import hybrid
 from xian_runtime_types.decimal import ContractingDecimal
 
-from tendermint.abci.types_pb2 import (
+from abci.malachite.v1.types_pb2 import (
     RequestFinalizeBlock,
     RequestPrepareProposal,
     RequestProcessProposal,
@@ -164,7 +164,7 @@ class TestAccountRegistry(unittest.IsolatedAsyncioTestCase):
         }
 
     async def finalize(self, txs, commit=True):
-        response = await self.app.finalize_block(
+        response = await self.app._finalize_block(
             RequestFinalizeBlock(
                 height=self.height, txs=[wire(t) for t in txs], hash=bytes([self.height]) * 32
             )
@@ -191,7 +191,7 @@ class TestAccountRegistry(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.app.check_tx(wire(self.legacy()))).code, 0)
         self.assertEqual((await self.app.check_tx(wire(tx))).code, 0)
         self.assertIsNone(self.driver.get(RECORD_PREFIX + self.sender))
-        proposal = await self.app.process_proposal(RequestProcessProposal(txs=[wire(tx)]))
+        proposal = await self.app._process_proposal(RequestProcessProposal(txs=[wire(tx)]))
         self.assertEqual(proposal.status, 1)
         response = await self.finalize([tx], commit=False)
         self.assertEqual(response.tx_results[0].code, 0, response.tx_results[0].data)
@@ -214,7 +214,7 @@ class TestAccountRegistry(unittest.IsolatedAsyncioTestCase):
             RequestPrepareProposal(max_tx_bytes=1_000_000, txs=[wire(t) for t in txs])
         )
         self.assertEqual(list(prepared.txs), [wire(txs[0])])
-        rejected = await self.app.process_proposal(
+        rejected = await self.app._process_proposal(
             RequestProcessProposal(txs=[wire(t) for t in txs[:2]])
         )
         self.assertEqual(rejected.status, 2)
@@ -273,7 +273,7 @@ class TestAccountRegistry(unittest.IsolatedAsyncioTestCase):
                     RequestPrepareProposal(max_tx_bytes=1_000_000, txs=[raw])
                 )
                 self.assertEqual(list(prepared.txs), [])
-                proposal = await self.app.process_proposal(RequestProcessProposal(txs=[raw]))
+                proposal = await self.app._process_proposal(RequestProcessProposal(txs=[raw]))
                 self.assertEqual(proposal.status, 2)
                 result = await self.finalize([tx])
                 self.assertEqual(result.tx_results[0].code, 1)
@@ -533,7 +533,7 @@ def transfer(to: str, amount: int):
         self.assertEqual(self.driver.get("con_owned.owner"), self.sender)
 
     async def test_registry_absence_has_explicit_wire_marker(self):
-        from tendermint.abci.types_pb2 import RequestQuery
+        from abci.malachite.v1.types_pb2 import RequestQuery
 
         response = await self.app.query(RequestQuery(path="/get/" + RECORD_PREFIX + self.sender))
         self.assertEqual(response.code, 0)
@@ -569,7 +569,7 @@ def transfer(to: str, amount: int):
             hybrid.COMPACT_TAG + sig + message,
         ):
             self.assertNotEqual((await self.app.check_tx(bad)).code, 0)
-            proposal = await self.app.process_proposal(RequestProcessProposal(txs=[bad]))
+            proposal = await self.app._process_proposal(RequestProcessProposal(txs=[bad]))
             self.assertEqual(proposal.status, 2)
 
     def compact_spend(self, nonce):
@@ -603,7 +603,7 @@ def transfer(to: str, amount: int):
             RequestPrepareProposal(txs=[a, c, far, b], max_tx_bytes=100000)
         )
         self.assertEqual(list(prepared.txs), [a, b, c])
-        accepted = await self.app.process_proposal(RequestProcessProposal(txs=prepared.txs))
+        accepted = await self.app._process_proposal(RequestProcessProposal(txs=prepared.txs))
         self.assertEqual(accepted.status, 1)
 
     async def test_proposer_orders_adjacent_compact_spends_after_relay_inversion(self):
@@ -620,9 +620,9 @@ def transfer(to: str, amount: int):
             RequestPrepareProposal(txs=[middle, stale, middle, high, low], max_tx_bytes=limit)
         )
         self.assertEqual(list(prepared.txs), [low, middle, high])
-        accepted = await self.app.process_proposal(RequestProcessProposal(txs=prepared.txs))
+        accepted = await self.app._process_proposal(RequestProcessProposal(txs=prepared.txs))
         self.assertEqual(accepted.status, 1)
-        rejected = await self.app.process_proposal(RequestProcessProposal(txs=[middle, low]))
+        rejected = await self.app._process_proposal(RequestProcessProposal(txs=[middle, low]))
         self.assertEqual(rejected.status, 2)
 
         # The proposer may not move the low spend across a different sender.
@@ -676,15 +676,7 @@ def transfer(to: str, amount: int):
         swap = {"tx": {"payload": dict(self.payload(), contract="con_dex", function="swap")}}
         token = {"tx": {"payload": dict(self.payload(), contract="con_token")}}
         approval = {"tx": {"payload": dict(self.payload(), function="approve")}}
-        for malachite, entries in (
-            (True, [swap]),
-            (True, [token]),
-            (True, [approval]),
-            (True, [transfer, swap]),
-            (True, [transfer, {"error": {}}]),
-            (False, [transfer]),
-        ):
-            self.app.malachite = malachite
+        for entries in ([swap], [token], [approval], [transfer, swap], [transfer, {"error": {}}]):
             with patch(
                 "xian.methods.finalize_block._execute_block_transactions",
                 side_effect=lambda *a, **k: threading.get_ident(),
@@ -697,7 +689,6 @@ def transfer(to: str, amount: int):
         self.driver.set(POLICY_KEY, {"version": 2, "transition_chi": 1000})
         self.driver.set(RECORD_PREFIX + self.sender, self.current.to_dict())
         self.driver.commit()
-        self.app.malachite = True
         spend = self.hybrid_tx(5)
         raw = hybrid.compact_transaction(
             canonical_json_text(spend["payload"]).encode(),
@@ -875,10 +866,10 @@ def transfer(to: str, amount: int):
         compact = b"XIAN\x01" + compact + canonical_json_text(spend["payload"]).encode()
         self.assertEqual((await self.app.check_tx(compact)).code, 0)
         self.assertEqual(
-            (await self.app.process_proposal(RequestProcessProposal(txs=[compact]))).status, 1
+            (await self.app._process_proposal(RequestProcessProposal(txs=[compact]))).status, 1
         )
         self.assertEqual(
-            (await self.app.process_proposal(RequestProcessProposal(txs=[wire(spend)]))).status, 2
+            (await self.app._process_proposal(RequestProcessProposal(txs=[wire(spend)]))).status, 2
         )
         self.assertEqual((await self.app.check_tx(wire(create))).code, 1)
         for offset in (
@@ -888,7 +879,7 @@ def transfer(to: str, amount: int):
             damaged = bytearray(compact)
             damaged[offset] ^= 1
             self.assertEqual((await self.app.check_tx(bytes(damaged))).code, 1)
-        response = await self.app.finalize_block(
+        response = await self.app._finalize_block(
             RequestFinalizeBlock(height=self.height, txs=[compact], hash=b"x" * 32)
         )
         self.assertEqual(len(response.tx_results), 1)

@@ -80,7 +80,7 @@ async function renderExplorer(route, response) {
     return detail.innerHTML;
 }
 
-test('shows native predecessor and execution roots without empty CometBFT hash fields', async () => {
+test('shows native predecessor and execution roots without empty hash fields', async () => {
     const height = '12';
     const predecessor = 'A'.repeat(64);
     const parentRoot = 'B'.repeat(64);

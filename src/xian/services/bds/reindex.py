@@ -22,17 +22,15 @@ from xian.execution_policy import (
     validate_execution_policy,
     validate_genesis_execution_policy,
 )
-from xian.node_defaults import DEFAULT_RPC_LADDR
+from xian.node_defaults import DEFAULT_RPC_URL
 from xian.perf import NoopPerfTracker
 from xian.services.bds.bds import BDS, initial_block_height
 from xian.services.bds.payloads import BdsBlockPayload, BdsTransactionPayload
 from xian.services.bds.runtime import resolve_bds_config
 from xian.services.bds.serializer import utc_datetime
-from xian.utils.cometbft import (
+from xian.utils.config import (
     load_genesis_data,
-    load_tendermint_config,
     normalize_rpc_url,
-    resolve_local_rpc_url,
 )
 from xian.utils.encoding import decode_transaction_bytes, hash_bytes
 from xian.utils.state_patches import StatePatchManager, resolve_state_patch_dir
@@ -77,7 +75,6 @@ def datetime_to_nanos(value: datetime) -> int:
 
 
 def resolve_rpc_url(
-    constants: Constants,
     explicit_rpc_url: str | None = None,
     *,
     configured_rpc_url: str | None = None,
@@ -85,12 +82,10 @@ def resolve_rpc_url(
     if rpc_url := explicit_rpc_url or configured_rpc_url:
         return normalize_rpc_url(rpc_url)
 
-    config = load_tendermint_config(constants) if constants.COMETBFT_CONFIG.exists() else {}
-    laddr = str(config.get("rpc", {}).get("laddr", DEFAULT_RPC_LADDR))
-    return resolve_local_rpc_url(laddr)
+    return DEFAULT_RPC_URL
 
 
-class CometBftRpcClient:
+class MalachiteRpcClient:
     def __init__(self, rpc_url: str):
         self.rpc_url = normalize_rpc_url(rpc_url)
         self._session: aiohttp.ClientSession | None = None
@@ -110,7 +105,7 @@ class CometBftRpcClient:
             response.raise_for_status()
             payload = await response.json()
         if "error" in payload:
-            raise ValueError(f"CometBFT {path} {params or {}}: {payload['error']}")
+            raise ValueError(f"Malachite {path} {params or {}}: {payload['error']}")
         return payload["result"]
 
     async def execution_policy(self) -> dict[str, Any]:
@@ -537,22 +532,22 @@ async def run_bds_reindex(
 ) -> ReindexPlan:
     if rpc_url and trusted_archive_rpc_url:
         raise ValueError("Choose either an RPC source or a trusted archival RPC")
-    cometbft_genesis = load_genesis_data(constants)
-    chain_id = cometbft_genesis.get("chain_id")
+    genesis = load_genesis_data(constants)
+    chain_id = genesis.get("chain_id")
     bds_config = resolve_bds_config(constants)
     bds = BDS(config=bds_config)
     source_rpc_url = resolve_rpc_url(
-        constants, rpc_url or trusted_archive_rpc_url, configured_rpc_url=bds_config.rpc_url
+        rpc_url or trusted_archive_rpc_url, configured_rpc_url=bds_config.rpc_url
     )
-    trusted_rpc_url = resolve_rpc_url(constants, configured_rpc_url=bds_config.rpc_url)
-    block_source = CometBftRpcClient(source_rpc_url)
+    trusted_rpc_url = resolve_rpc_url(configured_rpc_url=bds_config.rpc_url)
+    block_source = MalachiteRpcClient(source_rpc_url)
     trusted_block_source = (
-        None if source_rpc_url == trusted_rpc_url else CometBftRpcClient(trusted_rpc_url)
+        None if source_rpc_url == trusted_rpc_url else MalachiteRpcClient(trusted_rpc_url)
     )
     try:
-        validate_genesis_execution_policy(cometbft_genesis)
+        validate_genesis_execution_policy(genesis)
         await _validate_source_policies(block_source, trusted_block_source)
-        first_height = initial_block_height(cometbft_genesis)
+        first_height = initial_block_height(genesis)
         archive_checkpoint_height = None
         if trusted_archive_rpc_url and trusted_block_source is not None:
             archive_checkpoint_height = await _verified_archive_height(
@@ -570,9 +565,9 @@ async def run_bds_reindex(
                 archive_checkpoint_height=archive_checkpoint_height,
             )
             if reset:
-                bds.follow_chain_start(cometbft_genesis)
+                bds.follow_chain_start(genesis)
                 await reindexer.verify_rebuild_range(first_height, start_height, end_height)
-            await bds.initialize_storage(cometbft_genesis, reset=reset)
+            await bds.initialize_storage(genesis, reset=reset)
             plan = await reindexer.build_plan(
                 start_height=start_height,
                 end_height=end_height,

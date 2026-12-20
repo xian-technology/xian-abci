@@ -46,6 +46,12 @@ adds.
 
 ## Approved changes since the corpora were frozen
 
+The Malachite system corpus uses eligible Ed25519 keys and duplicate votes
+from previously committed heights. Its two deterministic captures agreed.
+All nine blocks retain their previous receipt statuses and validator power
+changes. Validator identities, evidence IDs, affected penalty amounts,
+contract sources and application roots reflect the native inputs.
+
 `xian-account-authorization-3` bounds each sender's nonce jump. The genesis
 policy changes only the nine application hashes and their copies in the
 serialized responses in `system_blocks.json`. All other corpus bytes match.

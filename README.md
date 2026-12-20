@@ -7,7 +7,7 @@ such as BDS indexing and metrics.
 
 The PyPI package `xian-tech-abci` installs the `xian-abci` application process,
 the dashboard, and backend tools. The Rust `xian-malachite` binary runs
-consensus and serves the Comet-shaped client RPC. The `xian-stack` images
+consensus and serves the client RPC. The `xian-stack` images
 package both processes from the same revision.
 
 ## Runtime Shape
@@ -39,7 +39,6 @@ Inspect the available command surface:
 ```bash
 uv run xian-abci --help
 uv run xian-dashboard --help
-uv run xian-configure-node --help
 uv run xian-export-state --help
 uv run xian-state-snapshot --help
 uv run xian-bds-reindex --help
@@ -98,7 +97,7 @@ Local `uv` development requires a sibling checkout of
   - `methods/` — ABCI request handlers (CheckTx, proposal checks, FinalizeBlock,
     Commit, Query).
   - `services/` — background services such as the simulator and BDS support.
-  - `cli/` — backend and developer entrypoints (configure-node, export-state,
+  - `cli/` — backend and developer entrypoints (export-state,
     BDS helpers, …) wrapping importable helpers.
   - `tools/` — one-off upgrade data and state-patch payloads. Treated as a
     transition area; new code should live as importable helpers under
@@ -106,7 +105,7 @@ Local `uv` development requires a sibling checkout of
   - `dashboard/` — the optional operator dashboard.
 - `malachite-node/` — Rust consensus host, transaction queue and client RPC.
 - `src/abci/` — private Unix socket server and protocol glue.
-- `protos/` — ABCI protobuf schemas shared by the Rust host and Python application, from CometBFT 0.40.0.
+- `protos/` — ABCI protobuf schemas shared by the Rust host and Python application.
 - `build_proto.py` — regenerates checked-in protobuf Python stubs under `src/`.
 - `scripts/` — repo-level validation and manual benchmark entrypoints.
 - `tests/` — unit, ABCI-method, integration, governance, tools, and system

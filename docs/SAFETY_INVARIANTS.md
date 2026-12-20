@@ -110,22 +110,15 @@ This file records the runtime properties that must hold before an
 
 ## Validator Selection
 
-- Consensus identities are exactly 64 lowercase ASCII hexadecimal characters
-  encoding an Ed25519 public key. Other spellings are rejected at registration
-  and excluded from consensus updates, so one signing key has one account name.
-- Malformed identities are excluded. An empty or entirely invalid selection
-  retains the last effective nonempty consensus set, including across blocks,
-  restart, export, and full node-store restore.
+- The application resolves registered members to the consensus key suite
+  selected at genesis. A malformed identity, an invalid key, or an empty
+  selection preserves the last effective nonempty consensus set.
 - Node-managed `validators.__consensus__` records that effective set in the
   same committed state and app hash as the block. Contracts cannot declare
   this reserved metadata name or write it through foreign state access.
-- Existing state without this metadata bootstraps from its committed valid
-  active validators. This is an upgrade boundary, not recovery for a chain
-  whose previous contract state already disagrees with CometBFT.
-
 ## Validator Penalties And Queries
 
-- The agreed block's evidence and liveness are applied before user
+- The agreed block's duplicate-vote penalties are applied before user
   transactions, so a claim in that block cannot withdraw stake before its
   penalty freezes it. Fee rewards therefore use the membership after those
   immediate jails. Pending penalties then share one bounded continuation call
@@ -135,8 +128,8 @@ This file records the runtime properties that must hold before an
   visits only its bounded batch per block and uses no local work queue.
 - Historical evidence resolves a consensus address through
   `validators.consensus_keys:<address>`. The resolved public key is checked
-  against the address before a penalty is applied. Liveness only scans the
-  bounded active set, never the lifetime registry.
+  against the address before a penalty is applied. An absent certificate signature
+  alone does not establish validator downtime.
 - The pending-unbond page route executes one bounded contract call. The
   legacy list route returns the same complete list only when it fits in one
   page; larger lists return an explicit pagination error rather than blocking

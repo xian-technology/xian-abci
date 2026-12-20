@@ -7,7 +7,7 @@ import pytest
 from google.protobuf.timestamp_pb2 import Timestamp
 from xian_runtime_types.time import Datetime
 
-from tendermint.abci.types_pb2 import RequestFinalizeBlock
+from abci.malachite.v1.types_pb2 import RequestFinalizeBlock
 from xian.config_paths import resolve_contracts_dir
 from xian.evidence_policy import EVIDENCE_POLICY_KEY, EvidencePolicy
 from xian.state_root import compute_driver_state_root
@@ -68,7 +68,7 @@ def _checkpoint(app):
 
 def _empty(app, height, seconds):
     response = asyncio.run(
-        app.finalize_block(
+        app._finalize_block(
             RequestFinalizeBlock(height=height, time=Timestamp(seconds=seconds), txs=[])
         )
     )

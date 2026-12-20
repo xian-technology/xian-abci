@@ -60,17 +60,16 @@ def test_failed_or_empty_batch_is_retryable_next_block(result):
     assert app.tx_processor.process_system_tx.call_count == 2
 
 
-def test_pending_penalties_run_after_new_evidence_and_liveness_before_epoch_selection():
+def test_pending_penalties_run_after_new_evidence_before_epoch_selection():
     app = SimpleNamespace(profiler=NoopPerfTracker())
     order = []
     with (
         patch.object(finalize_block, "maybe_apply_evidence_penalties", side_effect=lambda *a, **k: order.append("evidence")),
-        patch.object(finalize_block, "maybe_record_liveness", side_effect=lambda *a, **k: order.append("liveness")),
         patch.object(finalize_block, "maybe_process_pending_slashes", side_effect=lambda *a, **k: order.append("penalties")),
         patch.object(finalize_block, "_maybe_run_validator_epoch_rebalance", side_effect=lambda *a, **k: order.append("epoch")),
     ):
-        finalize_block._apply_evidence_and_liveness(app, object(), height=7)
+        finalize_block._apply_evidence(app, object(), height=7)
         order.append("paid_transactions")
         finalize_block._continue_penalties_and_rebalance(app, height=7)
 
-    assert order == ["evidence", "liveness", "paid_transactions", "penalties", "epoch"]
+    assert order == ["evidence", "paid_transactions", "penalties", "epoch"]

@@ -8,7 +8,7 @@ from google.protobuf.timestamp_pb2 import Timestamp
 from receipt_fixture import receipt_response
 from test_evidence_retention import app as app
 
-from tendermint.abci.types_pb2 import RequestFinalizeBlock
+from abci.malachite.v1.types_pb2 import RequestFinalizeBlock
 from xian.methods.finalize_block import finalize_block
 
 HEAD = "validator_penalties.time_anchor_head"
@@ -37,7 +37,15 @@ def _receipt():
 
 
 def _finalize(app, *, height, seconds, paid=None):
-    transaction = {"payload": {"sender": "alice", "nonce": 0, "chi_supplied": 100}}
+    transaction = {
+        "payload": {
+            "sender": "alice",
+            "nonce": 0,
+            "chi_supplied": 100,
+            "contract": "validators",
+            "function": "unbond_self",
+        }
+    }
     request = RequestFinalizeBlock(
         height=height,
         time=Timestamp(seconds=seconds),
@@ -65,7 +73,7 @@ def _enqueue(driver, height):
     driver.set(JOBS + "1", {"kind": "unbond", "reference": 1, "height": height})
 
 
-def test_older_time_jobs_run_after_evidence_liveness_before_paid_even_with_pending_slashes(app):
+def test_older_time_jobs_run_after_evidence_before_paid_even_with_pending_slashes(app):
     events = []
     driver = app.client.raw_driver
     _enqueue(driver, 0)
@@ -108,14 +116,10 @@ def test_older_time_jobs_run_after_evidence_liveness_before_paid_even_with_pendi
             "xian.methods.finalize_block.maybe_apply_evidence_penalties",
             side_effect=lambda *a, **kw: events.append("evidence"),
         ),
-        patch(
-            "xian.methods.finalize_block.maybe_record_liveness",
-            side_effect=lambda *a, **kw: events.append("liveness"),
-        ),
         patch.object(app.tx_processor, "process_system_tx", side_effect=system),
     ):
         _finalize(app, height=1, seconds=seconds, paid=paid)
-    assert events == ["evidence", "liveness", "anchors", "paid", "slashes"]
+    assert events == ["evidence", "anchors", "paid", "slashes"]
 
 
 def test_same_height_job_waits_then_queue_drains_and_empty_hashes_settle(app):

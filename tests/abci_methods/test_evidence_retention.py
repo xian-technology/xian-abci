@@ -8,7 +8,7 @@ from google.protobuf.timestamp_pb2 import Timestamp
 from receipt_fixture import receipt_response
 from xian_runtime_types.encoding import decode_wire_numbers, encode_wire, loads_wire_json
 
-from tendermint.abci.types_pb2 import RequestFinalizeBlock, RequestInitChain
+from abci.malachite.v1.types_pb2 import RequestFinalizeBlock, RequestInitChain
 from xian.evidence_policy import DAY_NS, EVIDENCE_POLICY_KEY, UNBONDING_PERIOD_KEY, EvidencePolicy
 from xian.methods.commit import commit
 from xian.methods.finalize_block import finalize_block
@@ -18,20 +18,14 @@ from xian.xian_abci import Xian
 
 
 def _init_request(app):
-    timestamp = Timestamp()
-    timestamp.FromNanoseconds(app.genesis_evidence_policy.growth_start_nanos)
-    return RequestInitChain(
-        time=timestamp,
-        consensus_params=app.genesis_evidence_policy.consensus_params(
-            nanos=(app.genesis_evidence_policy).growth_start_nanos,
-            height=(app.genesis_evidence_policy).security_checkpoint_height,
-        ),
-    )
+    from node_requests import init_request
+
+    return init_request(app.genesis)
 
 
 @pytest.fixture
 def app(node_fixture, node_constants):
-    path = node_constants.COMETBFT_GENESIS
+    path = node_constants.GENESIS
     genesis = decode_wire_numbers(loads_wire_json(path.read_bytes()))
     policy = EvidencePolicy.seed(7, nanos=10 * DAY_NS)
     genesis["abci_genesis"]["genesis"] = [
@@ -44,7 +38,7 @@ def app(node_fixture, node_constants):
     genesis["app_hash"] = genesis["abci_genesis"]["hash"]
     genesis["genesis_time"] = "1970-01-11T00:00:00Z"
     genesis["abci_genesis"]["nanos"] = 10 * DAY_NS
-    genesis["consensus_params"]["evidence"] = policy.comet_json(
+    genesis["consensus_params"]["evidence"] = policy.consensus_json(
         nanos=(policy).growth_start_nanos, height=(policy).security_checkpoint_height
     )
     path.write_text(encode_wire(genesis, vm_profile="xian_vm_v2"))
@@ -78,7 +72,15 @@ def test_same_block_increase_and_reduction_preserve_the_longer_claim_window(app)
                 }
             )
         )
-    tx = {"payload": {"sender": "alice", "nonce": 0, "chi_supplied": 100}}
+    tx = {
+        "payload": {
+            "sender": "alice",
+            "nonce": 0,
+            "chi_supplied": 100,
+            "contract": "validators",
+            "function": "set_config",
+        }
+    }
 
     def process(*args, **kwargs):
         app.client.raw_driver.set(UNBONDING_PERIOD_KEY, 7)
@@ -108,12 +110,20 @@ def test_same_block_increase_and_reduction_preserve_the_longer_claim_window(app)
     assert persisted["base_max_age_duration"] == 8 * DAY_NS
     assert persisted["growth_start_nanos"] == (10 * 86400 + 5) * 1_000_000_000
     assert app.client.raw_driver.get(UNBONDING_PERIOD_KEY) == 7
-    # The app root commits the same record Comet receives.
+    # The app root commits the same record the host receives.
     assert response.app_hash == app.state_root_cache.root_hash
 
 
 def _paid_policy_block(app, days, *, height=1, seconds=10 * 86400 + 5, failed=False):
-    tx = {"payload": {"sender": "alice", "nonce": 0, "chi_supplied": 100}}
+    tx = {
+        "payload": {
+            "sender": "alice",
+            "nonce": 0,
+            "chi_supplied": 100,
+            "contract": "validators",
+            "function": "set_config",
+        }
+    }
 
     def process(*args, **kwargs):
         if not failed:
@@ -289,16 +299,9 @@ def test_serialized_modern_genesis_wire_integer_anchor_starts_and_initializes(
 
 
 def _evidence_query(app, *, height=0, path="/evidence_policy"):
-    from io import BytesIO
+    from abci.malachite.v1.types_pb2 import RequestQuery
 
-    from abci.server import ProtocolHandler
-    from abci.utils import read_messages
-    from tendermint.abci.types_pb2 import Request, RequestQuery, Response
-
-    raw = asyncio.run(
-        ProtocolHandler(app).process("query", Request(query=RequestQuery(path=path, height=height)))
-    )
-    return next(read_messages(BytesIO(raw), Response)).query
+    return asyncio.run(app.query(RequestQuery(path=path, height=height)))
 
 
 def test_evidence_query_accepts_the_native_committed_marker(app):
@@ -509,34 +512,3 @@ def test_committed_query_and_native_update_use_derived_height_floor_not_base(app
     assert later.consensus_param_updates.evidence.max_age_num_blocks == 100002
     assert loads_wire_json(_evidence_query(app).value)["evidence"]["max_age_num_blocks"] == "100002"
     assert later.app_hash == jumped.app_hash
-
-
-def test_positive_height_init_chain_uses_export_height_for_effective_block_limit(app):
-    from dataclasses import replace
-
-    policy = replace(app.genesis_evidence_policy, max_age_num_blocks=1)
-    state = app.genesis["abci_genesis"]
-    for entry in state["genesis"]:
-        if entry["key"] == EVIDENCE_POLICY_KEY:
-            entry["value"] = policy.to_state()
-    state["number"] = "100002"
-    from xian_runtime_types.encoding import convert_dict
-
-    from xian.state_root import StateRootCache
-
-    state["hash"] = StateRootCache(
-        (entry["key"], convert_dict(entry["value"])) for entry in state["genesis"]
-    ).root_hash.hex()
-    app.genesis["app_hash"] = state["hash"]
-    app.genesis["consensus_params"]["evidence"] = policy.comet_json(
-        nanos=10 * DAY_NS, height=100002
-    )
-    request = RequestInitChain(
-        time=Timestamp(seconds=10 * 86400),
-        consensus_params=policy.consensus_params(nanos=10 * DAY_NS, height=100002),
-    )
-    response = asyncio.run(init_chain(app, request))
-    assert response.consensus_params.evidence.max_age_num_blocks == 100002
-    from xian.utils.block import get_latest_block_height
-
-    assert get_latest_block_height(app.constants.STORAGE_HOME) == 100002

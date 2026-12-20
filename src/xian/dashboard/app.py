@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-import re
 import socket
 import time
 from dataclasses import dataclass
@@ -19,12 +18,11 @@ from loguru import logger
 from xian.account_registry import COMPACT_PREFIX
 from xian.config_values import finite_float
 from xian.dashboard.pages import bounded_page, namespace_cursor, numeric_cursor
-from xian.utils.cometbft import format_url_netloc, normalize_rpc_url
+from xian.utils.config import format_url_netloc, normalize_rpc_url
 from xian.utils.encoding import hash_bytes
 from xian.validator_keys import ADDRESS_PREFIX, ValidatorSuite, consensus_address
 
 STATIC_DIR = Path(__file__).parent / "static"
-LOCALNET_PORT_STRIDE = 100
 DEFAULT_MAX_WS_CLIENTS = 100
 DEFAULT_MAX_WS_CLIENTS_PER_CLIENT = 8
 DEFAULT_MAX_STATE_SUBSCRIPTIONS_PER_CLIENT = 64
@@ -344,9 +342,9 @@ async def _local_validator_member(status, session, rpc) -> str | None:
     try:
         # Older status responses expose the value alone for Ed25519.
         suite = ValidatorSuite.from_json_key(
-            {"type": key.get("type", ValidatorSuite.ED25519.json_name)}
+            {"type": key.get("type", ValidatorSuite.ED25519.key_type)}
         )
-        raw = suite.decode_json({"type": suite.json_name, "value": key["value"]})
+        raw = suite.decode_json({"type": suite.key_type, "value": key["value"]})
     except (ValueError, TypeError):
         return None
     if suite is ValidatorSuite.ED25519:
@@ -377,47 +375,6 @@ def _normalize_peer_rpc_url(peer: dict) -> str | None:
         return None
 
     return urlunsplit((parsed.scheme or "http", format_url_netloc(host, port), "", "", ""))
-
-
-def _node_index_from_moniker(moniker: str | None) -> int | None:
-    if not isinstance(moniker, str):
-        return None
-    match = re.fullmatch(r"node-(\d+)", moniker.strip())
-    if match is None:
-        return None
-    return int(match.group(1))
-
-
-def _loopback_host(host: str | None) -> bool:
-    return host in {"127.0.0.1", "localhost", "::1"}
-
-
-def _localnet_rpc_variants(
-    base_rpc_url: str,
-    current_moniker: str | None,
-    peer_moniker: str | None,
-) -> set[str]:
-    parsed = urlsplit(base_rpc_url)
-    base_host = parsed.hostname
-    base_port = parsed.port
-    current_index = _node_index_from_moniker(current_moniker)
-    peer_index = _node_index_from_moniker(peer_moniker)
-
-    if (
-        not _loopback_host(base_host)
-        or base_port is None
-        or current_index is None
-        or peer_index is None
-    ):
-        return set()
-
-    port = base_port + (peer_index - current_index) * LOCALNET_PORT_STRIDE
-    if port <= 0:
-        return set()
-
-    scheme = parsed.scheme or "http"
-    hosts = ("::1", "localhost") if base_host == "::1" else ("127.0.0.1", "localhost")
-    return {urlunsplit((scheme, format_url_netloc(host, port), "", "", "")) for host in hosts}
 
 
 def _netloc_for_host_port(host: str, port: int) -> str:
@@ -466,23 +423,14 @@ async def _allowed_rpc_urls(
     allowed = {rpc_url}
     allowed.update(_resolved_rpc_url_variants(rpc_url))
     try:
-        status = await _raw_rpc(session, rpc_url, "status")
         net_info = await _raw_rpc(session, rpc_url, "net_info")
     except Exception:
         return allowed
-
-    node_info = status.get("node_info", {}) if isinstance(status, dict) else {}
-    current_moniker = node_info.get("moniker")
-    native = str(node_info.get("version", "")).startswith("xian-malachite/")
 
     for peer in net_info.get("peers", []) or []:
         peer_rpc_url = _normalize_peer_rpc_url(peer)
         if peer_rpc_url:
             allowed.add(peer_rpc_url)
-        if not native and isinstance(peer, dict):
-            peer_moniker = peer.get("node_info", {}).get("moniker")
-            allowed.update(_localnet_rpc_variants(rpc_url, current_moniker, peer_moniker))
-
     return allowed
 
 
@@ -899,20 +847,20 @@ async def _read_node_events(app: web.Application, ws: aiohttp.ClientWebSocketRes
             if not pending:
                 await _broadcast_status(app, "online")
         try:
-            await _handle_cometbft_event(app, data)
+            await _handle_node_event(app, data)
         except Exception:
             logger.exception("Error handling node event")
 
 
-async def _handle_cometbft_event(app: web.Application, data: dict) -> None:
-    """Route node events in the Tendermint JSON-RPC envelope."""
+async def _handle_node_event(app: web.Application, data: dict) -> None:
+    """Route node events in the node JSON-RPC envelope."""
     result = data.get("result", {})
     event_data = result.get("data", {})
     event_type = event_data.get("type")
 
-    if event_type == "tendermint/event/NewBlock":
+    if event_type == "xian/event/NewBlock":
         await _handle_new_block(app, event_data)
-    elif event_type == "tendermint/event/Tx":
+    elif event_type == "xian/event/Tx":
         await _handle_tx_event(app, event_data)
 
 
@@ -1807,7 +1755,7 @@ async def _on_cleanup(app: web.Application) -> None:
 
 
 def create_app(
-    cometbft_rpc_url: str = "http://127.0.0.1:26657",
+    rpc_url: str = "http://127.0.0.1:26657",
     *,
     max_ws_clients: int = DEFAULT_MAX_WS_CLIENTS,
     max_ws_clients_per_client: int = DEFAULT_MAX_WS_CLIENTS_PER_CLIENT,
@@ -1822,7 +1770,7 @@ def create_app(
     max_rest_concurrency: int = DEFAULT_MAX_REST_CONCURRENCY,
     rate_limit_max_keys: int = DEFAULT_RATE_LIMIT_MAX_KEYS,
 ) -> web.Application:
-    normalized_rpc_url = normalize_rpc_url(cometbft_rpc_url)
+    normalized_rpc_url = normalize_rpc_url(rpc_url)
     app = web.Application(middlewares=[dashboard_security_middleware])
     app["rpc_url"] = normalized_rpc_url
     app["ws_url"] = _build_ws_url(normalized_rpc_url)
@@ -1885,7 +1833,7 @@ def _dashboard_listen_url(host: str, port: int) -> str:
 async def start_dashboard(
     host: str = "127.0.0.1",
     port: int = 8080,
-    cometbft_rpc_url: str = "http://127.0.0.1:26657",
+    rpc_url: str = "http://127.0.0.1:26657",
     *,
     max_ws_clients: int = DEFAULT_MAX_WS_CLIENTS,
     max_ws_clients_per_client: int = DEFAULT_MAX_WS_CLIENTS_PER_CLIENT,
@@ -1901,7 +1849,7 @@ async def start_dashboard(
     rate_limit_max_keys: int = DEFAULT_RATE_LIMIT_MAX_KEYS,
 ) -> web.AppRunner:
     app = create_app(
-        cometbft_rpc_url,
+        rpc_url,
         max_ws_clients=max_ws_clients,
         max_ws_clients_per_client=max_ws_clients_per_client,
         max_state_subscriptions_per_client=max_state_subscriptions_per_client,

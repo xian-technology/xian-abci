@@ -1,8 +1,8 @@
 """A node killed anywhere between FinalizeBlock and the end of Commit and
 restarted replays to the same blocks as a node that never stopped: the same
-app hashes, receipts (LastResultsHash) and validator updates.
+app hashes, receipts and validator updates.
 
-CometBFT's handshake replays the block the application did not commit
+Malachite's handshake replays the block the application did not commit
 (Info reports the last committed height) and calls InitChain again while no
 block is committed."""
 
@@ -22,7 +22,7 @@ from abci_node import (
 )
 from xian_accounts import Ed25519Account
 
-from tendermint.abci.types_pb2 import RequestProcessProposal, ResponseProcessProposal
+from abci.malachite.v1.types_pb2 import ResponseProcessProposal
 
 pytest.importorskip("xian_vm_core")
 pytestmark = pytest.mark.usefixtures("quiet_node_logs")
@@ -127,7 +127,7 @@ def test_warm_admission_cache_preserves_exact_ordered_finalize_responses(tmp_pat
             await node.init_chain()
             responses = []
             for height, txs in enumerate(blocks, start=1):
-                proposal = await node.app.process_proposal(RequestProcessProposal(txs=txs))
+                proposal = await node.process_proposal(height, txs)
                 assert proposal.status == ResponseProcessProposal.ACCEPT
                 response = await node.finalize_block(height, txs)
                 responses.append(response.SerializeToString(deterministic=True))
@@ -157,7 +157,7 @@ def test_native_receipts_match_across_projection_modes_with_warm_admission(tmp_p
                 node.app.bds = AsyncMock()
             responses = []
             for height, txs in enumerate(_blocks(), start=1):
-                proposal = await node.app.process_proposal(RequestProcessProposal(txs=txs))
+                proposal = await node.process_proposal(height, txs)
                 assert proposal.status == ResponseProcessProposal.ACCEPT
                 response = await node.finalize_block(height, txs)
                 responses.append(response.SerializeToString(deterministic=True))
@@ -203,7 +203,7 @@ def test_a_node_killed_after_the_durable_commit_resumes_at_the_next_block(
     tmp_path, reference, fault_point
 ):
     """Killed after the LMDB commit (before the JSON mirror or the policy
-    refresh): Info reports the committed block and CometBFT replays nothing."""
+    refresh): Info reports the committed block and Malachite replays nothing."""
     assert asyncio.run(_killed_after_commit(tmp_path, fault_point)) == reference
 
 

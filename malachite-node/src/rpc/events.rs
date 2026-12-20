@@ -236,7 +236,7 @@ async fn send_event(
         id.clone(),
         Ok(json!({
             "query": query,
-            "data": {"type": format!("tendermint/event/{kind}"), "value": value},
+            "data": {"type": format!("xian/event/{kind}"), "value": value},
             "events": events,
         })),
     )

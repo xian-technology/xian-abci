@@ -1,15 +1,13 @@
-"""A real Xian node driven through its ABCI protocol handler: a genesis built
+"""A real Xian node driven through its Malachite request handlers: a genesis built
 by the genesis builder, signed transactions and the request sequence
-CometBFT sends (InitChain, Info, FinalizeBlock, Commit). A node can be
+Malachite sends (InitChain, Info, FinalizeBlock, Commit). A node can be
 stopped and started again on the same home, as after a crash."""
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import logging
 import shutil
-from io import BytesIO
 from pathlib import Path
 
 import pytest
@@ -17,45 +15,26 @@ from google.protobuf.timestamp_pb2 import Timestamp
 from loguru import logger
 from xian_accounts import Ed25519Account
 
-from abci.server import ProtocolHandler
-from abci.utils import read_messages
-from tendermint.abci.types_pb2 import (
-    Request,
-    RequestCommit,
-    RequestFinalizeBlock,
-    RequestInfo,
-    RequestInitChain,
-    Response,
-)
+from abci.malachite.v1 import application_pb2 as native
+from abci.malachite.v1.types_pb2 import RequestFinalizeBlock, RequestInfo, RequestProcessProposal
 from xian.constants import Constants
 from xian.genesis_builder import build_local_network_genesis, write_genesis_block
+from xian.malachite_application import committed_checkpoint
 from xian.utils.encoding import canonical_json_text, encode_transaction_bytes
 
-FIXTURE = Path(__file__).resolve().parents[1] / "abci_methods/fixtures/.cometbft-fixture"
+FIXTURE = Path(__file__).resolve().parents[1] / "fixtures/node"
 CHAIN_ID = "xian-abci-node-test-1"
 GENESIS_TIME = "2026-11-15T00:00:00Z"
 FOUNDER = Ed25519Account("11" * 32)
 VALIDATOR_SEED = bytes([7]) * 32
 
 
-def validator_key(seed: bytes = VALIDATOR_SEED) -> tuple[str, dict]:
-    """The validator's public key and its CometBFT private validator key."""
-    public_key = bytes.fromhex(Ed25519Account(seed.hex()).public_key)
-    return public_key.hex(), {
-        "address": hashlib.sha256(public_key).digest()[:20].hex().upper(),
-        "pub_key": {
-            "type": "tendermint/PubKeyEd25519",
-            "value": base64.b64encode(public_key).decode(),
-        },
-        "priv_key": {
-            "type": "tendermint/PrivKeyEd25519",
-            "value": base64.b64encode(seed + public_key).decode(),
-        },
-    }
+def validator_key(seed: bytes = VALIDATOR_SEED) -> str:
+    return Ed25519Account(seed.hex()).public_key
 
 
 def local_genesis() -> dict:
-    public_key, priv_validator_key = validator_key()
+    public_key = validator_key()
     return build_local_network_genesis(
         chain_id=CHAIN_ID,
         founder_private_key="11" * 32,
@@ -64,7 +43,7 @@ def local_genesis() -> dict:
                 "account_public_key": public_key,
                 "name": "validator-1",
                 "power": 10,
-                "priv_validator_key": priv_validator_key,
+                "validator_public_key_hex": public_key,
             }
         ],
         genesis_time=GENESIS_TIME,
@@ -72,15 +51,14 @@ def local_genesis() -> dict:
 
 
 def node_constants(root: Path, genesis: dict) -> type[Constants]:
-    home = root / ".cometbft"
+    home = root / ".xian"
     shutil.copytree(FIXTURE, home)
     write_genesis_block(home / "config/genesis.json", genesis)
 
     class NodeConstants(Constants):
-        COMETBFT_HOME = home
-        COMETBFT_CONFIG = home / "config/config.toml"
+        NODE_HOME = home
         XIAN_CONFIG = home / "config/xian.toml"
-        COMETBFT_GENESIS = home / "config/genesis.json"
+        GENESIS = home / "config/genesis.json"
         STORAGE_HOME = home / "xian"
 
     return NodeConstants
@@ -116,58 +94,61 @@ class AbciNode:
     def __init__(self, constants: type[Constants]):
         self.constants = constants
         self.app = None
-        self._handler = None
 
     async def start(self) -> "AbciNode":
         from xian.xian_abci import Xian
 
         self.app = await Xian.create(constants=self.constants)
-        self._handler = ProtocolHandler(self.app)
         return self
 
     async def stop(self) -> None:
         await self.app.close()
         self.app = None
-        self._handler = None
-
-    async def _call(self, kind: str, request: Request) -> Response:
-        raw = await self._handler.process(kind, request)
-        return next(read_messages(BytesIO(raw), Response))
 
     def init_request(self):
-        timestamp = Timestamp()
-        timestamp.FromJsonString(self.app.genesis["genesis_time"])
-        return RequestInitChain(
-            chain_id=CHAIN_ID,
-            time=timestamp,
-            consensus_params=self.app.genesis_evidence_policy.consensus_params(
-                nanos=self.app.genesis_evidence_policy.growth_start_nanos, height=0
-            ),
-        )
+        from node_requests import init_request
+
+        return init_request(self.app.genesis)
 
     async def init_chain(self) -> bytes:
-        request = Request(init_chain=self.init_request())
-        return (await self._call("init_chain", request)).init_chain.app_hash
+        return (await self.app.init_chain(self.init_request())).app_hash
 
     async def info(self):
-        return (await self._call("info", Request(info=RequestInfo()))).info
+        return await self.app.info(RequestInfo())
+
+    @staticmethod
+    def _block_fields(height: int, txs: list[bytes]):
+        return {
+            "txs": txs,
+            "height": height,
+            "time": Timestamp(seconds=1_794_700_800 + height),
+            "hash": hashlib.sha256(f"block-{height}".encode()).digest(),
+        }
+
+    async def process_proposal(self, height: int, txs: list[bytes]):
+        return await self.app.process_proposal(
+            RequestProcessProposal(**self._block_fields(height, txs))
+        )
 
     async def finalize_block(self, height: int, txs: list[bytes]):
-        request = RequestFinalizeBlock(
-            txs=txs,
-            height=height,
-            time=Timestamp(seconds=1_794_700_800 + height),
-            hash=hashlib.sha256(f"block-{height}".encode()).digest(),
+        request = RequestFinalizeBlock(**self._block_fields(height, txs))
+        parent = committed_checkpoint(self.app.client.raw_driver)
+        result = await self.app.finalize_decided_block(
+            native.FinalizeBlock(parent=parent, block=request)
         )
-        return (await self._call("finalize_block", Request(finalize_block=request))).finalize_block
+        self._commit = native.CommitBlock(
+            checkpoint=native.Checkpoint(height=height, app_hash=result.app_hash),
+            block_id=request.hash,
+        )
+        return result
 
     async def commit(self):
-        return (await self._call("commit", Request(commit=RequestCommit()))).commit
+        return await self.app.commit_decided_block(self._commit)
 
 
 def block_digest(response) -> tuple:
-    """What CometBFT keeps of a FinalizeBlock response: the app hash, the
-    deterministic receipt fields (LastResultsHash) and the validator updates."""
+    """What Malachite keeps of a FinalizeBlock response: the app hash, the
+    deterministic receipt fields and the validator updates."""
     return (
         response.app_hash,
         [(result.code, result.data, result.gas_used) for result in response.tx_results],

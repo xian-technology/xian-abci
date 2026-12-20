@@ -1,6 +1,6 @@
 """Committed evidence retention and its withdrawal-policy bounds.
 
-CometBFT expires proof only after BOTH its block and time age exceed the
+Malachite expires proof only after BOTH its block and time age exceed the
 limits. A sparse pair of rooted security checkpoints protects fresh faults with stale
 header time, without assuming a block rate or rewriting state every block. Duration growth must preserve the old
 expiry cutoff so that previously pruned evidence never becomes valid again.
@@ -13,7 +13,7 @@ from google.protobuf.duration_pb2 import Duration
 from google.protobuf.timestamp_pb2 import Timestamp
 from xian_runtime_types.encoding import decode_wire_numbers
 
-from tendermint.types.params_pb2 import ConsensusParams, EvidenceParams
+from abci.malachite.v1.types_pb2 import ConsensusParams, EvidenceParams
 
 EVIDENCE_POLICY_KEY = "__evidence_policy"
 UNBONDING_PERIOD_KEY = "validators.config:unbonding_period_days"
@@ -55,8 +55,8 @@ class EvidencePolicy:
     """A rooted duration schedule and two sparse security checkpoints.
 
     The finalized consensus timestamp supplies evaluation time. Keeping the
-    schedule immutable between policy changes avoids Comet proof-block loops;
-    neither the schedule nor its security-critical anchor leaves the app root.
+    schedule immutable between policy changes avoids repeated parameter updates.
+    Neither the schedule nor its security-critical anchor leaves the app root.
     """
 
     max_age_num_blocks: int
@@ -156,7 +156,7 @@ class EvidencePolicy:
             "max_bytes": self.max_bytes,
         }
 
-    def comet_json(self, *, nanos: int, height: int) -> dict[str, str]:
+    def consensus_json(self, *, nanos: int, height: int) -> dict[str, str]:
         return {
             key: str(value)
             for key, value in self.effective_limits(nanos=nanos, height=height).items()
@@ -239,9 +239,9 @@ def validate_genesis_evidence_policy(genesis: Mapping) -> EvidencePolicy:
     height = evidence_checkpoint_height(state)
     policy.effective_limits(nanos=point, height=height)
     if "consensus_params" in genesis:
-        if point != comet_time_nanos(genesis["genesis_time"]):
+        if point != genesis_time_nanos(genesis["genesis_time"]):
             raise ValueError("genesis evidence policy checkpoint disagrees with genesis_time")
-        if genesis["consensus_params"].get("evidence") != policy.comet_json(
+        if genesis["consensus_params"].get("evidence") != policy.consensus_json(
             nanos=point, height=height
         ):
             raise ValueError(
@@ -284,8 +284,8 @@ def stage_evidence_policy(
     return advanced.consensus_params(nanos=nanos, height=height)
 
 
-def comet_time_nanos(value: str) -> int:
-    """Parse the exact RFC3339 timestamp Comet uses, including all nine digits."""
+def genesis_time_nanos(value: str) -> int:
+    """Parse the exact RFC3339 genesis timestamp, including all nine digits."""
     timestamp = Timestamp()
     timestamp.FromJsonString(value)
     return timestamp.ToNanoseconds()
@@ -374,14 +374,14 @@ def committed_evidence_policy_response(driver) -> dict:
         "height": str(height),
         "app_hash": app_hash,
         "last_block_nanos": str(nanos),
-        "evidence": policy.comet_json(nanos=nanos, height=height),
+        "evidence": policy.consensus_json(nanos=nanos, height=height),
     }
 
 
 def validate_finalized_time(driver, nanos: int) -> None:
     """Refuse a malformed/backwards ABCI clock before execution starts.
 
-    Stock Comet already validates header time. The durable marker is only a
+    The consensus host already validates header time. The durable marker is only a
     local consistency guard here, never an input to retention or update omission.
     """
     from xian.constants import Constants

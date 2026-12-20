@@ -4,7 +4,7 @@ from dataclasses import replace
 
 from xian.constants import Constants
 from xian.services.bds.config import BdsConfig
-from xian.utils.cometbft import load_xian_config
+from xian.utils.config import load_xian_config
 
 
 def resolve_bds_config(constants: Constants) -> BdsConfig:

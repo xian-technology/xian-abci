@@ -1,20 +1,14 @@
 import logging
 import unittest
-from io import BytesIO
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from receipt_fixture import receipt_response
 from xian_runtime_types.decimal import ContractingDecimal
 
-from abci.server import ProtocolHandler
-from abci.utils import read_messages
-from tendermint.abci.types_pb2 import (
-    Request,
-    RequestCommit,
+from abci.malachite.v1.types_pb2 import (
     RequestFinalizeBlock,
     RequestQuery,
-    Response,
 )
 from xian.xian_abci import Xian
 
@@ -26,10 +20,6 @@ def per_tx(process_tx):
     return lambda txs, raw_txs, **kwargs: [receipt_response(process_tx(tx)) for tx in txs]
 
 
-async def deserialize(raw: bytes) -> Response:
-    return next(read_messages(BytesIO(raw), Response))
-
-
 @pytest.mark.usefixtures("node_fixture")
 class TestFinalizeBlock(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -37,11 +27,6 @@ class TestFinalizeBlock(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.app.client.close)
         self.addAsyncCleanup(self.app.close)
         self.app.current_block_meta = {"height": 0, "nanos": 0}
-        self.handler = ProtocolHandler(self.app)
-
-    async def process_request(self, req):
-        raw = await self.handler.process("finalize_block", req)
-        return await deserialize(raw)
 
     async def test_finalize_block_emits_standard_contract_events(self):
         tx_result = {
@@ -65,7 +50,9 @@ class TestFinalizeBlock(unittest.IsolatedAsyncioTestCase):
         with (
             patch(
                 "xian.methods.finalize_block.decode_and_validate_transaction_static_bytes",
-                return_value={"payload": {"chi_supplied": 100}},
+                return_value={
+                    "payload": {"chi_supplied": 100, "contract": "currency", "function": "transfer"}
+                },
             ),
             patch("xian.methods.finalize_block.BlockNonceTracker.validate_and_advance"),
             patch.object(
@@ -75,11 +62,9 @@ class TestFinalizeBlock(unittest.IsolatedAsyncioTestCase):
             ),
             patch.object(self.app.nonce_storage, "set_nonce_by_tx"),
         ):
-            response = await self.process_request(
-                Request(finalize_block=RequestFinalizeBlock(txs=[b"dummy"]))
-            )
+            response = await self.app._finalize_block(RequestFinalizeBlock(txs=[b"dummy"]))
 
-        tx_events = response.finalize_block.tx_results[0].events
+        tx_events = response.tx_results[0].events
         self.assertEqual([event.type for event in tx_events], ["StateChange", "Transfer"])
 
         transfer_event = tx_events[1]
@@ -110,7 +95,9 @@ class TestFinalizeBlock(unittest.IsolatedAsyncioTestCase):
         with (
             patch(
                 "xian.methods.finalize_block.decode_and_validate_transaction_static_bytes",
-                return_value={"payload": {"chi_supplied": 100}},
+                return_value={
+                    "payload": {"chi_supplied": 100, "contract": "currency", "function": "transfer"}
+                },
             ),
             patch("xian.methods.finalize_block.BlockNonceTracker.validate_and_advance"),
             patch.object(
@@ -120,11 +107,9 @@ class TestFinalizeBlock(unittest.IsolatedAsyncioTestCase):
             ),
             patch.object(self.app.nonce_storage, "set_nonce_by_tx"),
         ):
-            response = await self.process_request(
-                Request(finalize_block=RequestFinalizeBlock(txs=[b"dummy"]))
-            )
+            response = await self.app._finalize_block(RequestFinalizeBlock(txs=[b"dummy"]))
 
-        transfer_event = response.finalize_block.tx_results[0].events[0]
+        transfer_event = response.tx_results[0].events[0]
         attrs = {attr.key: attr.value for attr in transfer_event.attributes}
         self.assertEqual(attrs["amount"], "5000")
 
@@ -166,7 +151,7 @@ class TestFinalizeBlock(unittest.IsolatedAsyncioTestCase):
             ),
             patch.object(self.app.nonce_storage, "set_nonce_by_tx"),
         ):
-            await self.process_request(Request(finalize_block=RequestFinalizeBlock(txs=[b"dummy"])))
+            await self.app._finalize_block(RequestFinalizeBlock(txs=[b"dummy"]))
 
         self.assertFalse(self.app._state_transition_lock.locked())
         self.assertEqual(self.app.client.raw_driver.pending_items(), [])
@@ -177,10 +162,8 @@ class TestFinalizeBlock(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIsNone(self.app.client.raw_driver.get("currency.balances:alice"))
 
-        raw = await self.handler.process("commit", Request(commit=RequestCommit()))
-        response = await deserialize(raw)
+        await self.app.commit()
 
-        self.assertEqual(response.commit.retain_height, 0)
         self.assertIsNone(self.app._pending_commit_driver_state)
         self.assertEqual(
             self.app.client.raw_driver.get("currency.balances:alice"),
@@ -221,7 +204,7 @@ class TestFinalizeBlock(unittest.IsolatedAsyncioTestCase):
                     patch.object(self.app.nonce_storage, "set_nonce_by_tx") as set_nonce,
                 ):
                     with self.assertRaisesRegex(RuntimeError, "no receipt"):
-                        await self.app.finalize_block(RequestFinalizeBlock(txs=[b"dummy"]))
+                        await self.app._finalize_block(RequestFinalizeBlock(txs=[b"dummy"]))
                 set_nonce.assert_not_called()
                 self.assertIsNone(self.app._pending_commit_driver_state)
                 self.app.client.raw_driver.flush_cache()
@@ -271,11 +254,9 @@ class TestFinalizeBlock(unittest.IsolatedAsyncioTestCase):
                 ),
                 patch.object(self.app.nonce_storage, "set_nonce_by_tx"),
             ):
-                response = await self.process_request(
-                    Request(finalize_block=RequestFinalizeBlock(txs=[b"dummy"]))
-                )
-            await self.handler.process("commit", Request(commit=RequestCommit()))
-            return response.finalize_block.app_hash
+                response = await self.app._finalize_block(RequestFinalizeBlock(txs=[b"dummy"]))
+            await self.app.commit()
+            return response.app_hash
 
         first_hash = await finalize_with(base_result)
         second_hash = await finalize_with(changed_result)
@@ -322,29 +303,19 @@ class TestFinalizeBlock(unittest.IsolatedAsyncioTestCase):
             ),
             patch.object(self.app.nonce_storage, "set_nonce_by_tx"),
         ):
-            await self.process_request(
-                Request(finalize_block=RequestFinalizeBlock(txs=[b"dummy"], height=7))
-            )
+            await self.app._finalize_block(RequestFinalizeBlock(txs=[b"dummy"], height=7))
 
-        pre_commit_response = await deserialize(
-            await self.handler.process(
-                "query",
-                Request(query=RequestQuery(path="/get/currency.balances:alice")),
-            )
+        pre_commit_response = await self.app.query(
+            RequestQuery(path="/get/currency.balances:alice")
         )
-        self.assertEqual(pre_commit_response.query.value, b"")
-        self.assertEqual(pre_commit_response.query.height, 0)
+        self.assertEqual(pre_commit_response.value, b"")
+        self.assertEqual(pre_commit_response.height, 0)
 
-        await self.handler.process("commit", Request(commit=RequestCommit()))
-        query_response = await deserialize(
-            await self.handler.process(
-                "query",
-                Request(query=RequestQuery(path="/get/currency.balances:alice")),
-            )
-        )
+        await self.app.commit()
+        query_response = await self.app.query(RequestQuery(path="/get/currency.balances:alice"))
 
-        self.assertEqual(query_response.query.value, b"99")
-        self.assertEqual(query_response.query.height, 7)
+        self.assertEqual(query_response.value, b"99")
+        self.assertEqual(query_response.height, 7)
 
     async def test_finalize_block_returns_receipt_without_contacting_bds(self):
         tx_result = {
@@ -387,13 +358,11 @@ class TestFinalizeBlock(unittest.IsolatedAsyncioTestCase):
             ),
             patch.object(self.app.nonce_storage, "set_nonce_by_tx"),
         ):
-            response = await self.process_request(
-                Request(finalize_block=RequestFinalizeBlock(txs=[b"dummy"]))
-            )
+            response = await self.app._finalize_block(RequestFinalizeBlock(txs=[b"dummy"]))
 
-        self.assertEqual(len(response.finalize_block.tx_results), 1)
-        self.assertEqual(response.finalize_block.tx_results[0].code, self.constants.OkCode)
-        # gas fields enter CometBFT's LastResultsHash; chi is reported in data.
-        self.assertEqual(response.finalize_block.tx_results[0].gas_used, 0)
-        self.assertEqual(response.finalize_block.tx_results[0].gas_wanted, 0)
+        self.assertEqual(len(response.tx_results), 1)
+        self.assertEqual(response.tx_results[0].code, self.constants.OkCode)
+        # gas fields enter the execution result hash; chi is reported in data.
+        self.assertEqual(response.tx_results[0].gas_used, 0)
+        self.assertEqual(response.tx_results[0].gas_wanted, 0)
         self.app.bds.enqueue_block.assert_not_called()

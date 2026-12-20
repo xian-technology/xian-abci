@@ -9,7 +9,7 @@ from nacl.signing import SigningKey
 from xian_runtime_types.collections import ContractingFrozenSet, ContractingSet
 from xian_runtime_types.time import Timedelta
 
-from tendermint.abci.types_pb2 import (
+from abci.malachite.v1.types_pb2 import (
     RequestFinalizeBlock,
     RequestPrepareProposal,
     RequestProcessProposal,
@@ -29,14 +29,13 @@ SENDER = SIGNING_KEY.verify_key.encode().hex()
 @asynccontextmanager
 async def isolated_app(tmp_path, source):
     pytest.importorskip("xian_vm_core")
-    home = tmp_path / "cometbft"
-    shutil.copytree(Path(__file__).parent / "fixtures/.cometbft-fixture", home)
+    home = tmp_path / "node"
+    shutil.copytree(Path(__file__).resolve().parents[1] / "fixtures/node", home)
 
     class TestConstants(Constants):
-        COMETBFT_HOME = home
-        COMETBFT_CONFIG = home / "config/config.toml"
+        NODE_HOME = home
         XIAN_CONFIG = home / "config/xian.toml"
-        COMETBFT_GENESIS = home / "config/genesis.json"
+        GENESIS = home / "config/genesis.json"
         STORAGE_HOME = home / "xian"
 
     app = await Xian.create(constants=TestConstants)
@@ -89,7 +88,7 @@ def test_finalize_rejects_invalid_state_and_commits_following_transaction(tmp_pa
                 signed_tx(app, function="invalid", nonce=0),
                 signed_tx(app, function="good", nonce=1),
             ]
-            result = await app.finalize_block(
+            result = await app._finalize_block(
                 RequestFinalizeBlock(height=1, hash=b"1" * 32, txs=txs)
             )
             assert [tx.code for tx in result.tx_results] == [1, 0]
@@ -118,7 +117,7 @@ def test_finalize_persists_wrapper_sets_and_reads_typed_members_next_block(tmp_p
 
     async def run():
         async with isolated_app(tmp_path, source) as app:
-            first = await app.finalize_block(
+            first = await app._finalize_block(
                 RequestFinalizeBlock(
                     height=1,
                     hash=b"1" * 32,
@@ -132,7 +131,7 @@ def test_finalize_persists_wrapper_sets_and_reads_typed_members_next_block(tmp_p
             assert type(stored) is (ContractingSet if kind == "set" else ContractingFrozenSet)
             assert (1, 2) in stored and ContractingFrozenSet([3]) in stored
             assert StateRootCache.from_driver(app.client.raw_driver).root_hash == first.app_hash
-            second = await app.finalize_block(
+            second = await app._finalize_block(
                 RequestFinalizeBlock(
                     height=2,
                     hash=b"2" * 32,
@@ -168,7 +167,7 @@ def test_finalize_persists_timedelta_and_bytearray_and_reads_them_next_block(
 
     async def run():
         async with isolated_app(tmp_path, source) as app:
-            first = await app.finalize_block(
+            first = await app._finalize_block(
                 RequestFinalizeBlock(
                     height=1,
                     hash=b"1" * 32,
@@ -183,7 +182,7 @@ def test_finalize_persists_timedelta_and_bytearray_and_reads_them_next_block(
             stored = app.client.raw_driver.get("con_boundary.value")
             assert type(stored) is type(expected) and stored == expected
             assert StateRootCache.from_driver(app.client.raw_driver).root_hash == first.app_hash
-            second = await app.finalize_block(
+            second = await app._finalize_block(
                 RequestFinalizeBlock(
                     height=2,
                     hash=b"2" * 32,
@@ -211,9 +210,9 @@ def test_zero_chi_is_rejected_by_all_transaction_entrypoints(tmp_path, policy):
                 RequestPrepareProposal(max_tx_bytes=1_000_000, txs=[zero, valid])
             )
             assert list(prepared.txs) == [valid]
-            proposal = await app.process_proposal(RequestProcessProposal(txs=[zero]))
+            proposal = await app._process_proposal(RequestProcessProposal(txs=[zero]))
             assert proposal.status == ResponseProcessProposal.REJECT
-            result = await app.finalize_block(
+            result = await app._finalize_block(
                 RequestFinalizeBlock(height=1, hash=b"1" * 32, txs=[zero, valid])
             )
             assert [tx.code for tx in result.tx_results] == [1, 0]
@@ -250,7 +249,7 @@ def test_finalize_fails_a_write_lmdb_cannot_store_and_commits_the_block(tmp_path
                 signed_tx(app, function=function, nonce=0),
                 signed_tx(app, function="good", nonce=1),
             ]
-            result = await app.finalize_block(
+            result = await app._finalize_block(
                 RequestFinalizeBlock(height=1, hash=b"1" * 32, txs=txs)
             )
             assert [tx.code for tx in result.tx_results] == [1, 0]
@@ -268,7 +267,7 @@ def test_finalize_fails_a_write_lmdb_cannot_store_and_commits_the_block(tmp_path
 def test_finalize_commits_the_largest_storable_key(tmp_path):
     async def run():
         async with isolated_app(tmp_path, STORAGE_KEY_SOURCE) as app:
-            result = await app.finalize_block(
+            result = await app._finalize_block(
                 RequestFinalizeBlock(
                     height=1, hash=b"1" * 32, txs=[signed_tx(app, function="largest_key", nonce=0)]
                 )
@@ -291,7 +290,7 @@ def test_finalize_refuses_a_block_state_root_over_a_key_lmdb_cannot_store(tmp_pa
             # The block overlay itself does not check keys; stage one directly.
             app.client.raw_driver._pending.write("__local." + "x" * 504, b"1")
             with pytest.raises(ValueError, match="Max is 511"):
-                await app.finalize_block(
+                await app._finalize_block(
                     RequestFinalizeBlock(
                         height=1, hash=b"1" * 32, txs=[signed_tx(app, function="good", nonce=0)]
                     )

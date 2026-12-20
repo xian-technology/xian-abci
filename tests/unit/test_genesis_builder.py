@@ -6,28 +6,26 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
-from genesis_bundle_support import seed_chi_rate
-
 from contracting.local import ContractingClient
 from contracting.runtime_features import runtime_feature_state_key
 from contracting.storage.driver import Driver
+from genesis_bundle_support import seed_chi_rate
 from xian_accounts import Ed25519Account
 from xian_runtime_types.encoding import encode
 from xian_runtime_types.time import Datetime
 from xian_vm_core import TxRun, execute_tx
 
-from xian.evidence_policy import EVIDENCE_POLICY_KEY, EvidencePolicy, comet_time_nanos
+from xian.evidence_policy import EVIDENCE_POLICY_KEY, EvidencePolicy, genesis_time_nanos
 from xian.execution_engine import vm_call_context
 from xian.genesis_builder import (
     build_bundle_network_genesis,
-    build_cometbft_genesis,
     build_genesis_block,
     build_local_network_genesis,
+    build_network_genesis,
     build_single_validator_genesis,
-    build_validator_genesis_entry,
     build_validator_genesis_entry_from_public_key,
     derive_genesis_validators_from_bundle,
-    update_cometbft_genesis,
+    update_network_genesis,
     write_genesis_block,
 )
 from xian.state_root import StateRootCache
@@ -249,10 +247,10 @@ class GenesisBuilderTests(unittest.TestCase):
 
         self.assertEqual(genesis_state, native_state)
 
-    def test_write_and_update_cometbft_genesis(self):
+    def test_write_and_update_network_genesis(self):
         abci_genesis = {
             "hash": "abc",
-            "number": "7",
+            "number": "0",
             "nanos": 0,
             "genesis": [
                 {"key": EVIDENCE_POLICY_KEY, "value": EvidencePolicy.seed(0).to_state()},
@@ -269,8 +267,8 @@ class GenesisBuilderTests(unittest.TestCase):
                 abci_genesis,
             )
 
-            cometbft_genesis_path = Path(tmp_dir) / "genesis.json"
-            cometbft_genesis_path.write_text(
+            network_genesis_path = Path(tmp_dir) / "genesis.json"
+            network_genesis_path.write_text(
                 json.dumps(
                     {
                         "chain_id": "xian-local-1",
@@ -281,15 +279,15 @@ class GenesisBuilderTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            update_cometbft_genesis(
-                cometbft_genesis_path,
+            update_network_genesis(
+                network_genesis_path,
                 abci_genesis=abci_genesis,
             )
 
-            updated = json.loads(cometbft_genesis_path.read_text(encoding="utf-8"))
+            updated = json.loads(network_genesis_path.read_text(encoding="utf-8"))
 
         self.assertEqual(updated["abci_genesis"], abci_genesis)
-        self.assertEqual(updated["initial_height"], "7")
+        self.assertEqual(updated["initial_height"], "1")
         self.assertEqual(updated["app_hash"], "abc")
 
     def test_write_genesis_block_preserves_existing_wire_tags(self):
@@ -308,7 +306,7 @@ class GenesisBuilderTests(unittest.TestCase):
         }
         replacement = {
             "hash": "abc",
-            "number": "7",
+            "number": "0",
             "nanos": 0,
             "genesis": [
                 {"key": EVIDENCE_POLICY_KEY, "value": EvidencePolicy.seed(0).to_state()},
@@ -318,11 +316,11 @@ class GenesisBuilderTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             path = Path(tmp_dir) / "genesis.json"
             path.write_text(json.dumps(original), encoding="utf-8")
-            update_cometbft_genesis(path, abci_genesis=replacement)
+            update_network_genesis(path, abci_genesis=replacement)
             saved = json.loads(path.read_text())
         self.assertEqual(saved["app_state"], original["app_state"])
         self.assertEqual(saved["abci_genesis"], replacement)
-        self.assertEqual(saved["initial_height"], "7")
+        self.assertEqual(saved["initial_height"], "1")
         self.assertEqual(saved["app_hash"], "abc")
 
     def test_build_genesis_block_applies_constructor_overrides(self):
@@ -395,33 +393,27 @@ class GenesisBuilderTests(unittest.TestCase):
         self.assertEqual(state_by_key["validators.active_validators"], ["node-a"])
         self.assertEqual(state_by_key["validators.fee"], 123)
 
-    def test_build_cometbft_genesis_includes_validator_entry(self):
+    def test_build_network_genesis_includes_validator_entry(self):
         abci_genesis = {
             "hash": "abc",
-            "number": "3",
-            "nanos": comet_time_nanos("2026-03-13T12:00:00.000000Z"),
+            "number": "0",
+            "nanos": genesis_time_nanos("2026-03-13T12:00:00.000000Z"),
             "genesis": [
                 {
                     "key": EVIDENCE_POLICY_KEY,
                     "value": EvidencePolicy.seed(
-                        0, nanos=comet_time_nanos("2026-03-13T12:00:00.000000Z")
+                        0, nanos=genesis_time_nanos("2026-03-13T12:00:00.000000Z")
                     ).to_state(),
                 }
             ],
             "origin": {"sender": "vk", "signature": "sig"},
         }
-        validator = build_validator_genesis_entry(
-            priv_validator_key={
-                "address": "ABC",
-                "pub_key": {
-                    "type": "tendermint/PubKeyEd25519",
-                    "value": "pub",
-                },
-            },
+        validator = build_validator_genesis_entry_from_public_key(
+            public_key_hex="11" * 32,
             power=15,
             name="validator-1",
         )
-        genesis = build_cometbft_genesis(
+        genesis = build_network_genesis(
             chain_id="xian-local-1",
             abci_genesis=abci_genesis,
             validators=[validator],
@@ -429,7 +421,7 @@ class GenesisBuilderTests(unittest.TestCase):
         )
 
         self.assertEqual(genesis["chain_id"], "xian-local-1")
-        self.assertEqual(genesis["initial_height"], "3")
+        self.assertEqual(genesis["initial_height"], "1")
         self.assertEqual(genesis["app_hash"], "abc")
         self.assertEqual(genesis["validators"][0]["power"], "15")
         self.assertEqual(genesis["validators"][0]["name"], "validator-1")
@@ -616,17 +608,7 @@ class GenesisBuilderTests(unittest.TestCase):
             seed_chi_rate(contracts_dir)
             genesis = build_single_validator_genesis(
                 chain_id="xian-local-1",
-                priv_validator_key={
-                    "address": "ABC",
-                    "pub_key": {
-                        "type": "tendermint/PubKeyEd25519",
-                        "value": "pub",
-                    },
-                    "priv_key": {
-                        "type": "tendermint/PrivKeyEd25519",
-                        "value": "priv",
-                    },
-                },
+                validator_public_key_hex=wallet.public_key,
                 founder_private_key=founder_private_key,
                 network="local",
                 validator_name="validator-1",
@@ -725,17 +707,7 @@ class GenesisBuilderTests(unittest.TestCase):
                         "account_public_key": founder_wallet.public_key,
                         "name": "validator-1",
                         "power": 10,
-                        "priv_validator_key": {
-                            "address": "ABC",
-                            "pub_key": {
-                                "type": "tendermint/PubKeyEd25519",
-                                "value": "pub-1",
-                            },
-                            "priv_key": {
-                                "type": "tendermint/PrivKeyEd25519",
-                                "value": "priv-1",
-                            },
-                        },
+                        "validator_public_key_hex": founder_wallet.public_key,
                     },
                     {
                         "account_public_key": validator_two_wallet.public_key,
@@ -856,17 +828,7 @@ class GenesisBuilderTests(unittest.TestCase):
                         "account_public_key": founder_wallet.public_key,
                         "name": "validator-1",
                         "power": 10,
-                        "priv_validator_key": {
-                            "address": "ABC",
-                            "pub_key": {
-                                "type": "tendermint/PubKeyEd25519",
-                                "value": "pub-1",
-                            },
-                            "priv_key": {
-                                "type": "tendermint/PrivKeyEd25519",
-                                "value": "priv-1",
-                            },
-                        },
+                        "validator_public_key_hex": founder_wallet.public_key,
                     },
                 ],
                 network="local",
@@ -983,33 +945,13 @@ class GenesisBuilderTests(unittest.TestCase):
                         "name": "validator-1",
                         "power": 12,
                         "reward_key": "reward-key-1",
-                        "priv_validator_key": {
-                            "address": "ABC",
-                            "pub_key": {
-                                "type": "tendermint/PubKeyEd25519",
-                                "value": "pub-1",
-                            },
-                            "priv_key": {
-                                "type": "tendermint/PrivKeyEd25519",
-                                "value": "priv-1",
-                            },
-                        },
+                        "validator_public_key_hex": founder_wallet.public_key,
                     },
                     {
                         "account_public_key": validator_two_wallet.public_key,
                         "name": "validator-2",
                         "power": 18,
-                        "priv_validator_key": {
-                            "address": "DEF",
-                            "pub_key": {
-                                "type": "tendermint/PubKeyEd25519",
-                                "value": "pub-2",
-                            },
-                            "priv_key": {
-                                "type": "tendermint/PrivKeyEd25519",
-                                "value": "priv-2",
-                            },
-                        },
+                        "validator_public_key_hex": validator_two_wallet.public_key,
                     },
                 ],
                 network="testnet",
@@ -1058,3 +1000,19 @@ def test_genesis_refuses_a_chi_rate_the_node_cannot_price_fees_with(rate):
             contracts_dir=contracts_dir,
             constructor_overrides={"chi_cost": {"initial_rate": rate}},
         )
+
+
+def test_network_genesis_rejects_an_exported_checkpoint(tmp_path):
+    checkpoint = {
+        "number": "1",
+        "nanos": 0,
+        "genesis": [{"key": EVIDENCE_POLICY_KEY, "value": EvidencePolicy.seed(0).to_state()}],
+    }
+    with pytest.raises(ValueError, match="fresh genesis"):
+        build_network_genesis(chain_id="xian-local-1", abci_genesis=checkpoint)
+    path = tmp_path / "genesis.json"
+    original = '{"genesis_time":"1970-01-01T00:00:00Z"}'
+    path.write_text(original)
+    with pytest.raises(ValueError, match="fresh genesis"):
+        update_network_genesis(path, abci_genesis=checkpoint)
+    assert path.read_text() == original

@@ -6,14 +6,14 @@ from pathlib import Path
 
 from xian.constants import Constants
 from xian.services.bds.bds import BDS
-from xian.services.bds.reindex import CometBftRpcClient, resolve_rpc_url
+from xian.services.bds.reindex import MalachiteRpcClient, resolve_rpc_url
 from xian.services.bds.runtime import resolve_bds_config
 from xian.services.bds.snapshot import (
     default_snapshot_output_path,
     export_bds_snapshot,
     import_bds_snapshot,
 )
-from xian.utils.cometbft import load_genesis_data
+from xian.utils.config import load_genesis_data
 
 
 def build_parser() -> ArgumentParser:
@@ -85,8 +85,8 @@ async def _run_import(
     bds.follow_chain_start(genesis)
     trusted_block_source = None
     if expected_sha256 is None:
-        rpc_url = resolve_rpc_url(constants, configured_rpc_url=bds.config.rpc_url)
-        trusted_block_source = CometBftRpcClient(rpc_url)
+        rpc_url = resolve_rpc_url(configured_rpc_url=bds.config.rpc_url)
+        trusted_block_source = MalachiteRpcClient(rpc_url)
     try:
         await bds.open_storage()
         return await import_bds_snapshot(

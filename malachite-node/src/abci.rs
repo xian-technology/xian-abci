@@ -8,30 +8,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::time::{sleep, timeout};
 
-#[allow(dead_code)]
-pub mod tendermint {
-    pub mod abci {
-        include!(concat!(env!("OUT_DIR"), "/tendermint.abci.rs"));
-    }
-    pub mod types {
-        include!(concat!(env!("OUT_DIR"), "/tendermint.types.rs"));
-    }
-    pub mod crypto {
-        include!(concat!(env!("OUT_DIR"), "/tendermint.crypto.rs"));
-    }
+pub mod wire {
+    include!(concat!(env!("OUT_DIR"), "/xian.malachite.v1.rs"));
 }
-
-mod xian {
-    pub mod malachite {
-        pub mod v1 {
-            include!(concat!(env!("OUT_DIR"), "/xian.malachite.v1.rs"));
-        }
-    }
-}
-
-use native::{request, response};
-pub use tendermint::abci as wire;
-pub use xian::malachite::v1 as native;
+use wire::{request, response};
 
 const VERSION: u32 = 1;
 const MAX_FRAME: usize = 96 * 1024 * 1024;
@@ -99,7 +79,7 @@ impl Application {
         })??;
         let connection = timeout(
             OPEN_TIMEOUT,
-            Connection::open(stream, native::Role::Consensus),
+            Connection::open(stream, wire::Role::Consensus),
         )
         .await
         .context("timed out negotiating the application consensus connection")??;
@@ -112,7 +92,7 @@ impl Application {
     pub async fn admission(&self) -> Result<Admission> {
         let connection = timeout(OPEN_TIMEOUT, async {
             let stream = UnixStream::connect(&self.socket).await?;
-            Connection::open(stream, native::Role::Admission).await
+            Connection::open(stream, wire::Role::Admission).await
         })
         .await
         .context("timed out opening the application admission connection")??;
@@ -125,7 +105,7 @@ impl Application {
         }
     }
 
-    pub async fn chain_info(&mut self, chain_id: &str) -> Result<native::ApplicationInfo> {
+    pub async fn chain_info(&mut self, chain_id: &str) -> Result<wire::ApplicationInfo> {
         let status = self.info(wire::RequestInfo::default()).await?;
         ensure!(
             status.chain_id == chain_id,
@@ -140,10 +120,10 @@ impl Application {
 
     pub async fn commit_decision(
         &mut self,
-        checkpoint: native::Checkpoint,
+        checkpoint: wire::Checkpoint,
         block_id: [u8; 32],
     ) -> Result<()> {
-        let request = native::CommitBlock {
+        let request = wire::CommitBlock {
             checkpoint: Some(checkpoint.clone()),
             block_id: block_id.to_vec(),
         };
@@ -156,13 +136,13 @@ impl Application {
     }
 
     methods! {
-        info: Info(wire::RequestInfo) -> native::ApplicationInfo,
+        info: Info(wire::RequestInfo) -> wire::ApplicationInfo,
         init_chain: InitChain(wire::RequestInitChain) -> wire::ResponseInitChain,
         prepare_proposal: PrepareProposal(wire::RequestPrepareProposal) -> wire::ResponsePrepareProposal,
         process_proposal: ProcessProposal(wire::RequestProcessProposal) -> wire::ResponseProcessProposal,
-        finalize_block: FinalizeBlock(native::FinalizeBlock) -> wire::ResponseFinalizeBlock,
-        commit_block: CommitBlock(native::CommitBlock) -> native::Checkpoint,
-        recheck_batch: RecheckBatch(native::RecheckBatch) -> native::RecheckResult,
+        finalize_block: FinalizeBlock(wire::FinalizeBlock) -> wire::ResponseFinalizeBlock,
+        commit_block: CommitBlock(wire::CommitBlock) -> wire::Checkpoint,
+        recheck_batch: RecheckBatch(wire::RecheckBatch) -> wire::RecheckResult,
     }
 }
 
@@ -180,7 +160,7 @@ impl ReadApplication {
     async fn call(&self, value: request::Value) -> Result<response::Value> {
         timeout(READ_TIMEOUT, async {
             let stream = UnixStream::connect(&self.socket).await?;
-            let mut connection = Connection::open(stream, native::Role::Read).await?;
+            let mut connection = Connection::open(stream, wire::Role::Read).await?;
             connection.call(value).await
         })
         .await
@@ -206,12 +186,12 @@ impl ReadApplication {
 }
 
 impl Connection {
-    async fn open(stream: UnixStream, role: native::Role) -> Result<Self> {
+    async fn open(stream: UnixStream, role: wire::Role) -> Result<Self> {
         let mut connection = Self {
             stream,
             failed: false,
         };
-        let open = native::Open {
+        let open = wire::Open {
             version: VERSION,
             role: role as i32,
         };
@@ -225,7 +205,7 @@ impl Connection {
 
     async fn call(&mut self, value: request::Value) -> Result<response::Value> {
         ensure!(!self.failed, "application transport failed earlier");
-        let request = native::Request { value: Some(value) };
+        let request = wire::Request { value: Some(value) };
         ensure!(
             request.encoded_len() <= MAX_FRAME,
             "application request exceeds frame limit"
@@ -243,14 +223,14 @@ impl Connection {
         }
     }
 
-    async fn exchange(&mut self, request: native::Request) -> Result<native::Response> {
+    async fn exchange(&mut self, request: wire::Request) -> Result<wire::Response> {
         self.stream
             .write_all(&request.encode_length_delimited_to_vec())
             .await?;
         let size = self.read_length().await?;
         let mut payload = vec![0; size];
         self.stream.read_exact(&mut payload).await?;
-        Ok(native::Response::decode(payload.as_slice())?)
+        Ok(wire::Response::decode(payload.as_slice())?)
     }
 
     async fn read_length(&mut self) -> Result<usize> {
@@ -283,11 +263,11 @@ mod tests {
                 let mut request = vec![0; size];
                 server.read_exact(&mut request).await.unwrap();
                 assert!(matches!(
-                    native::Request::decode(request.as_slice()).unwrap().value,
+                    wire::Request::decode(request.as_slice()).unwrap().value,
                     Some(request::Value::Info(_))
                 ));
-                let response = native::Response {
-                    value: Some(response::Value::Info(native::ApplicationInfo {
+                let response = wire::Response {
+                    value: Some(response::Value::Info(wire::ApplicationInfo {
                         info: Some(wire::ResponseInfo {
                             data: "a".repeat(150),
                             last_block_height: height,

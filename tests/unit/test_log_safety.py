@@ -360,7 +360,7 @@ def test_invalid_validator_logs_classification_without_state_payload(tmp_path, c
         logger.remove()
     text = (tmp_path / "logs" / "xian-abci.log").read_text() + caplog.text
     assert "secret-invalid-validator" not in text
-    assert "reason_code=invalid_validator_key" in text
+    assert "reason_code=invalid_validator_member" in text
     assert "reason_code=empty_validator_selection" in text
     assert "block_height=42" in text
 
@@ -369,7 +369,7 @@ def test_abci_startup_error_uses_safe_context_even_without_patcher(tmp_path, mon
     import asyncio
     import io
 
-    from abci.server import ABCIServer
+    from abci.malachite_server import MalachiteApplicationServer
 
     async def fail_start(self):
         raise OSError(98, "secret-startup-credential")
@@ -377,13 +377,13 @@ def test_abci_startup_error_uses_safe_context_even_without_patcher(tmp_path, mon
     loop = asyncio.new_event_loop()
     monkeypatch.setattr(loop, "add_signal_handler", lambda *args: None)
     monkeypatch.setattr(asyncio, "new_event_loop", lambda: loop)
-    monkeypatch.setattr(ABCIServer, "_start", fail_start)
+    monkeypatch.setattr(MalachiteApplicationServer, "_start", fail_start)
     stream = io.StringIO()
     logger.remove()
     logger.configure(patcher=None)
     logger.add(stream, format="{message} {extra}", diagnose=False, backtrace=False)
     try:
-        assert ABCIServer(SimpleNamespace()).run() == 1
+        assert MalachiteApplicationServer(SimpleNamespace(), "/tmp/test.sock").run() == 1
     finally:
         logger.remove()
     text = stream.getvalue()

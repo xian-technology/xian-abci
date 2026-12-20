@@ -1,15 +1,16 @@
 """Versioned private application transport for the Malachite node."""
 
 import asyncio
+import inspect
+import signal
 from contextlib import suppress
 
 from google.protobuf.message import DecodeError
 from loguru import logger
 
 from abci.malachite.v1 import application_pb2 as wire
-from abci.server import ABCIServer, _stop
+from abci.malachite.v1.types_pb2 import CheckTxType
 from abci.utils import read_message, write_message
-from tendermint.abci.types_pb2 import CheckTxType
 
 VERSION = 1
 MAX_READERS = 64
@@ -37,12 +38,55 @@ async def _send(writer, response: wire.Response):
     await writer.drain()
 
 
-class MalachiteApplicationServer(ABCIServer):
+class MalachiteApplicationServer:
     def __init__(self, app, socket_path):
-        super().__init__(app, socket_path)
+        self.app = app
+        self.socket_path = socket_path
         self._has_consensus = False
         self._has_admission = False
         self._readers = 0
+
+    def run(self) -> int:
+        """Serve the private application socket until shutdown."""
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        exit_code = 0
+        try:
+            loop.add_signal_handler(signal.SIGINT, lambda: asyncio.create_task(_stop()))
+            loop.add_signal_handler(signal.SIGTERM, lambda: asyncio.create_task(_stop()))
+            logger.info(" ~ running app - press CTRL-C to stop ~")
+            loop.run_until_complete(self._start())
+        except asyncio.exceptions.CancelledError:
+            pass
+        except Exception as e:
+            exit_code = 1
+            errno = getattr(e, "errno", None)
+            logger.bind(
+                stage="abci_start",
+                error_type=type(e).__name__,
+                errno=errno if type(errno) is int else None,
+            ).error("ABCI server startup failed")
+            logger.warning(" ... shutting down")
+            loop.run_until_complete(_stop())
+        finally:
+            close_handler = getattr(self.app, "close", None)
+            if inspect.iscoroutinefunction(close_handler):
+                loop.run_until_complete(close_handler())
+            loop.stop()
+            asyncio.set_event_loop(None)
+            loop.close()
+        return exit_code
+
+    async def _start(self) -> None:
+        start_handler = getattr(self.app, "start_runtime", None)
+        if inspect.iscoroutinefunction(start_handler):
+            await start_handler()
+
+        self.server = await asyncio.start_unix_server(
+            self._handler,
+            path=self.socket_path,
+        )
+        await self.server.serve_forever()
 
     async def _handler(self, reader, writer):
         owns_consensus = False
@@ -54,8 +98,6 @@ class MalachiteApplicationServer(ABCIServer):
                 await self._serve_reader(reader, writer, hello)
             elif hello.role == wire.ROLE_ADMISSION:
                 await self._serve_admission(reader, writer, hello)
-            elif hello.role != wire.ROLE_CONSENSUS or self._has_consensus:
-                await _send(writer, wire.Response(error="consensus connection unavailable"))
             else:
                 self._has_consensus = owns_consensus = True
                 await _send(writer, wire.Response(open=hello))
@@ -78,9 +120,15 @@ class MalachiteApplicationServer(ABCIServer):
     async def _handshake(self, reader, writer):
         async with asyncio.timeout(HANDSHAKE_TIMEOUT):
             request = await read_message(reader, wire.Request, max_bytes=64)
-        if request.HasField("open") and request.open.version == VERSION:
+        if not request.HasField("open") or request.open.version != VERSION:
+            await _send(writer, wire.Response(error="expected a Malachite v1 open frame"))
+            return None
+        role = request.open.role
+        if role in (wire.ROLE_READ, wire.ROLE_ADMISSION):
             return request.open
-        await _send(writer, wire.Response(error="expected a Malachite v1 open frame"))
+        if role == wire.ROLE_CONSENSUS and not self._has_consensus:
+            return request.open
+        await _send(writer, wire.Response(error="consensus connection unavailable"))
         return None
 
     async def _serve_admission(self, reader, writer, hello):
@@ -119,7 +167,7 @@ class MalachiteApplicationServer(ABCIServer):
         method = methods.get(kind)
         if method is None:
             return wire.Response(error=f"operation is unavailable on the {role} connection")
-        handler = self._check_tx if method == "_check_tx" else getattr(self.protocol.app, method)
+        handler = self._check_tx if method == "_check_tx" else getattr(self.app, method)
         try:
             response = await handler(getattr(request, kind))
         except ValueError as error:
@@ -127,6 +175,13 @@ class MalachiteApplicationServer(ABCIServer):
         return wire.Response(**{kind: response})
 
     async def _check_tx(self, request):
-        return await self.protocol.app.check_tx(
-            request.tx, recheck=request.type == CheckTxType.RECHECK
-        )
+        return await self.app.check_tx(request.tx, recheck=request.type == CheckTxType.RECHECK)
+
+
+async def _stop() -> None:
+    """Stop the application on signal or loss of the consensus session."""
+    logger.warning(" ... received exit signal")
+    tasks = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)

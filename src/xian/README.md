@@ -19,9 +19,9 @@ subsystems around it.
 - `services/`: BDS and offline application snapshot tools
 - `cli/`: backend entrypoints owned by this repo
 - `dashboard/`: optional HTTP dashboard surface
-- `node_defaults.py`: shared application defaults and the CometBFT template
+- `node_defaults.py`: shared application defaults
   for runtime loading, setup options and the CLI; BDS defaults live in `services/bds/config.py`
-- `node_setup.py` and `node_admin.py`: node-home creation and configuration
+- `node_setup.py`: node-home creation and configuration
   helpers
 - `genesis_builder.py` and `state_export.py`: genesis, export, and restore
   helpers
@@ -35,7 +35,7 @@ flowchart LR
   Processor --> Policy["fixed execution policy"]
   Processor --> VM["Rust BlockExecutor"]
   Methods --> BDS["BDS services"]
-  Dashboard["dashboard"] --> RPC["CometBFT RPC"]
+  Dashboard["dashboard"] --> RPC["Malachite RPC"]
   CLI["cli entrypoints"] --> ABCI
   CLI --> Snapshots["offline snapshot tools"]
 ```

@@ -1,29 +1,15 @@
-# abci
+# Private application transport
 
-## Purpose
+The Rust Malachite node connects to the [Xian application](../xian/README.md)
+over a private Unix socket. The first frame negotiates the version and session
+role. The consensus session owns state transitions. A dedicated admission
+session carries transaction checks, and bounded read sessions each serve a
+single info or query request.
 
-This package connects the consensus process to the Xian application in
-`../xian/` over private Unix sockets.
+- [malachite_server.py](malachite_server.py) owns the server lifecycle,
+  session limits and role-specific dispatch.
+- [utils.py](utils.py) handles length-prefixed protobuf frames and logging.
+- `malachite/v1/` contains generated Python types for the
+  [shared application schema](../../protos/README.md).
 
-## Contents
-
-- `server.py` — asyncio Unix server that speaks the ABCI socket protocol with
-  CometBFT, frames protobuf messages, and dispatches requests to the
-  application.
-- `malachite_server.py` — versioned Malachite application protocol with one
-  consensus session and bounded one-request read sessions. A read session
-  carries `Info` or `Query` and can close independently of the consensus
-  session. The version and session role are negotiated in the first frame.
-- `utils.py` — shared helpers for the server layer.
-
-## Notes
-
-- This layer is protocol glue. Application behavior (transaction execution,
-  queries, consensus state) belongs in `../xian/`, not here.
-- The protobuf types come from the generated stubs under `../tendermint/`
-  and `malachite/v1/`. Regenerate them through the repo-root `build_proto.py`.
-
-## Next
-
-- See [`../xian/README.md`](../xian/README.md) for the application that this
-  server hosts.
+Application behavior belongs in `../xian/`.

@@ -1,4 +1,4 @@
-"""Generate checked-in Python protobuf stubs for the vendored CometBFT schemas."""
+"""Generate checked-in Python protobuf stubs for the Malachite application schemas."""
 
 from __future__ import annotations
 

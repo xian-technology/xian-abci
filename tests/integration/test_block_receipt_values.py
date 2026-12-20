@@ -17,8 +17,8 @@ from contracting.local import ContractingClient
 from google.protobuf.json_format import MessageToDict
 from xian_runtime_types.decimal import ContractingDecimal
 
-from tendermint.abci.types_pb2 import ExecTxResult
-from xian.dashboard.app import SubscriptionManager, _handle_cometbft_event
+from abci.malachite.v1.types_pb2 import ExecTxResult
+from xian.dashboard.app import SubscriptionManager, _handle_node_event
 from xian.fee_policy import TxFeePolicy
 from xian.processor import TxProcessor
 from xian.utils.encoding import encode_abci_json
@@ -197,12 +197,12 @@ def test_dashboard_watches_actual_native_receipt_writes(chain, function):
 
     with patch("xian.dashboard.app._queue_dashboard_ws_message") as queue:
         asyncio.run(
-            _handle_cometbft_event(
+            _handle_node_event(
                 {"subscriptions": subscription},
                 {
                     "result": {
                         "data": {
-                            "type": "tendermint/event/Tx",
+                            "type": "xian/event/Tx",
                             "value": {"TxResult": {"result": event}},
                         }
                     }

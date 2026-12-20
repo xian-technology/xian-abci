@@ -411,19 +411,19 @@ def balance_of(address): return balances[address]
         )
         header = {"chain_id": "test-chain", "height": "1", "time": "2026-01-01T00:00:01Z"}
         source.blocks[1] = {"block_id": {"hash": "BLOCK-1"}, "block": {"header": header}}
-        await self.bds._refresh_indexed_height(native=True)
+        await self.bds._refresh_indexed_height()
         source.earliest_height.assert_not_awaited()
         self.assertTrue((await self.bds.get_status())["index_ready"])
         await self.bds._reindexer.index_block(1)
         await self.bds.initialize_storage(genesis)
         source.blocks[1]["block_id"]["hash"] = "ANOTHER-RUN"
         with self.assertRaisesRegex(BdsHistoryError, "block 1"):
-            await self.bds._refresh_indexed_height(native=True)
+            await self.bds._refresh_indexed_height()
         self.assertFalse(self.bds.index_ready)
         self.assertFalse((await self.bds.get_status())["index_ready"])
 
         source.blocks[1]["block_id"]["hash"] = "BLOCK-1"
-        await self.bds._refresh_indexed_height(native=True)
+        await self.bds._refresh_indexed_height()
         self.assertTrue(self.bds.index_ready)
         await self.bds.initialize_storage(genesis)
         source.earliest_height.return_value = 2
@@ -431,10 +431,10 @@ def balance_of(address): return balances[address]
         successor = dict(header, height="2", last_block_id={"hash": "BLOCK-1"}, app_hash="00" * 32)
         source.blocks[2] = {"block_id": {"hash": "BLOCK-2"}, "block": {"header": successor}}
         with self.assertRaisesRegex(BdsHistoryError, "block 1"):
-            await self.bds._refresh_indexed_height(native=True)
+            await self.bds._refresh_indexed_height()
         self.assertFalse(self.bds.index_ready)
         successor["app_hash"] = bytes(range(32)).hex()
-        await self.bds._refresh_indexed_height(native=True)
+        await self.bds._refresh_indexed_height()
         self.assertTrue(self.bds.index_ready)
 
     async def test_failed_import_preserves_committed_database_and_spool(self):

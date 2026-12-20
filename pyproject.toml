@@ -7,8 +7,8 @@ name = "xian-tech-abci"
 dynamic = ["version"]
 description = "Xian application runtime for the native Malachite node"
 readme = "README.md"
-license = "MIT AND Apache-2.0 AND BSD-3-Clause"
-license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md", "protos/tendermint/LICENSE", "protos/gogoproto/gogo.proto"]
+license = "MIT AND Apache-2.0"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md", "LICENSE-APACHE"]
 authors = [{ name = "Xian Core Team" }]
 requires-python = ">=3.14,<3.15"
 dependencies = [
@@ -23,7 +23,7 @@ dependencies = [
     "xian-tech-runtime-types>=0.1.7,<0.2",
     "xian-tech-vm-core>=0.3.2,<0.4",
 ]
-keywords = ["blockchain", "cometbft", "abci", "xian", "python"]
+keywords = ["blockchain", "malachite", "abci", "xian", "python"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
@@ -36,9 +36,7 @@ Repository = "https://github.com/xian-technology/xian-abci"
 [project.scripts]
 xian-abci = "xian.xian_abci:main"
 xian-dashboard = "xian.dashboard.cli:main"
-xian-configure-node = "xian.cli.configure_node:main"
 xian-export-state = "xian.cli.export_state:main"
-xian-recovery-genesis = "xian.cli.recovery_genesis:main"
 xian-state-snapshot = "xian.cli.state_snapshot:main"
 xian-bds-reindex = "xian.cli.reindex_bds:main"
 xian-bds-snapshot = "xian.cli.bds_snapshot:main"
@@ -78,9 +76,7 @@ line-length = 100
 target-version = "py313"
 exclude = [
     "build_proto.py",
-    "src/abci/malachite/v1/application_pb2.py",
-    "src/tendermint",
-    "src/gogoproto",
+    "src/abci/malachite/v1/*_pb2.py",
     "src/xian/tools",
     "tests",
     "tests/tools/fixtures",

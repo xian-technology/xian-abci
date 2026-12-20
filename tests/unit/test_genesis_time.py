@@ -11,12 +11,12 @@ from xian_accounts import Ed25519Account
 from xian_runtime_types.encoding import encode
 from xian_runtime_types.time import Datetime
 
-from xian.evidence_policy import EVIDENCE_POLICY_KEY, EvidencePolicy, comet_time_nanos
+from xian.evidence_policy import EVIDENCE_POLICY_KEY, EvidencePolicy, genesis_time_nanos
 from xian.genesis_builder import (
     build_bundle_network_genesis,
-    build_cometbft_genesis,
     build_genesis_block,
     build_local_network_genesis,
+    build_network_genesis,
     build_single_validator_genesis,
 )
 
@@ -24,10 +24,6 @@ SEED = "11" * 32
 PUBLIC_KEY = Ed25519Account(SEED).public_key
 INSTANT = "2026-01-02T03:04:05.123456Z"
 EXPECTED_TIME = Datetime(2026, 1, 2, 3, 4, 5, 123456)
-VALIDATOR_KEY = {
-    "address": "A" * 40,
-    "pub_key": {"type": "tendermint/PubKeyEd25519", "value": "validator"},
-}
 
 
 @pytest.fixture
@@ -69,11 +65,11 @@ def build_network(kind, contracts_dir, **kwargs):
         return build_bundle_network_genesis(network="local", **common)
     if kind == "single":
         return build_single_validator_genesis(
-            founder_private_key=SEED, priv_validator_key=VALIDATOR_KEY, **common
+            founder_private_key=SEED, validator_public_key_hex=PUBLIC_KEY, **common
         )
     return build_local_network_genesis(
         founder_private_key=SEED,
-        validators=[{"account_public_key": PUBLIC_KEY, "priv_validator_key": VALIDATOR_KEY}],
+        validators=[{"account_public_key": PUBLIC_KEY, "validator_public_key_hex": PUBLIC_KEY}],
         **common,
     )
 
@@ -145,17 +141,17 @@ def test_genesis_rejects_timestamps_without_an_explicit_timezone(value, contract
     with pytest.raises(ValueError):
         build_network("bundle", contracts_dir, genesis_time=value)
     with pytest.raises(ValueError):
-        build_cometbft_genesis(chain_id="xian-local-1", abci_genesis={}, genesis_time=value)
+        build_network_genesis(chain_id="xian-local-1", abci_genesis={}, genesis_time=value)
 
 
-def test_standalone_comet_genesis_normalizes_timezone():
-    genesis = build_cometbft_genesis(
+def test_standalone_network_genesis_normalizes_timezone():
+    genesis = build_network_genesis(
         chain_id="xian-local-1",
         abci_genesis={
             "genesis": [
                 {
                     "key": EVIDENCE_POLICY_KEY,
-                    "value": EvidencePolicy.seed(0, nanos=comet_time_nanos(INSTANT)).to_state(),
+                    "value": EvidencePolicy.seed(0, nanos=genesis_time_nanos(INSTANT)).to_state(),
                 }
             ]
         },
@@ -166,21 +162,21 @@ def test_standalone_comet_genesis_normalizes_timezone():
 
 def test_two_stage_default_genesis_uses_the_instant_already_committed_by_the_builder(contracts_dir):
     """Public composition has one clock decision even with the real clock."""
-    from xian.evidence_policy import comet_time_nanos, genesis_evidence_policy
+    from xian.evidence_policy import genesis_evidence_policy, genesis_time_nanos
 
     block = build_genesis_block(
         founder_private_key=SEED, network="local", contracts_dir=contracts_dir
     )
     prepared = genesis_evidence_policy(block)
-    genesis = build_cometbft_genesis(chain_id="xian-local-1", abci_genesis=block)
-    assert comet_time_nanos(genesis["genesis_time"]) == prepared.growth_start_nanos
+    genesis = build_network_genesis(chain_id="xian-local-1", abci_genesis=block)
+    assert genesis_time_nanos(genesis["genesis_time"]) == prepared.growth_start_nanos
     assert genesis["abci_genesis"] is block
     from google.protobuf.timestamp_pb2 import Timestamp
 
     later = Timestamp()
     later.FromNanoseconds(prepared.growth_start_nanos + 1)
     with pytest.raises(ValueError, match="time anchor|checkpoint"):
-        build_cometbft_genesis(
+        build_network_genesis(
             chain_id="xian-local-1", abci_genesis=block, genesis_time=later.ToJsonString()
         )
 

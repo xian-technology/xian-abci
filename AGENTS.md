@@ -19,7 +19,7 @@
 - `src/xian/cli/`: backend and developer entrypoints that wrap importable
   helpers without living in script-only `tools/`.
 - `src/xian/node_setup.py`: reusable home and config helpers.
-- `src/xian/node_admin.py`: home configuration and historical CometBFT restore helpers.
+- `src/xian/node_store.py`: offline Malachite application store inspection.
 - `src/xian/genesis_builder.py`: importable genesis-building helpers.
 - `src/xian/state_export.py`: importable state-export helpers.
 - `src/xian/tools/`: state-patch and one-off upgrade data, not the main command

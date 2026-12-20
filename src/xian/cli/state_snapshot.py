@@ -6,11 +6,12 @@ from pathlib import Path
 
 from xian.constants import Constants
 from xian.services.state_snapshot import StateSnapshotManager
-from xian.utils.cometbft import load_genesis_data, load_xian_config
+from xian.utils.config import load_genesis_data, load_xian_config
 
 
 def build_parser() -> ArgumentParser:
     parser = ArgumentParser(description="List, export, or import application state snapshots")
+    parser.add_argument("--home", type=Path, help="Xian application home containing config/")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     export = subparsers.add_parser("export")
@@ -48,14 +49,15 @@ def build_parser() -> ArgumentParser:
     return parser
 
 
-def _build_manager(overrides: dict | None = None) -> StateSnapshotManager:
-    constants = Constants()
+def _build_manager(home: Path | None, overrides: dict) -> StateSnapshotManager:
+    constants = Constants(home)
+    config = load_xian_config(constants) if constants.XIAN_CONFIG.exists() else {}
     genesis = load_genesis_data(constants)
     return StateSnapshotManager.from_config(
         storage_home=constants.STORAGE_HOME,
         chain_id=genesis["chain_id"],
         reference_genesis=genesis,
-        config={**load_xian_config(constants), **(overrides or {})},
+        config={**config, **overrides},
     )
 
 
@@ -67,7 +69,7 @@ def main(argv: list[str] | None = None) -> int:
         for name in ("max_state_bytes", "max_archive_bytes")
         if (value := getattr(args, name)) is not None
     }
-    manager = _build_manager(overrides) if overrides else _build_manager()
+    manager = _build_manager(args.home, overrides)
 
     if args.command == "export":
         result = manager.export_snapshot(

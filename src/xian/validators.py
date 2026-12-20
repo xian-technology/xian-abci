@@ -1,7 +1,7 @@
 from loguru import logger
 from xian_runtime_types.decimal import ContractingDecimal
 
-from tendermint.abci.types_pb2 import ValidatorUpdate
+from abci.malachite.v1.types_pb2 import ValidatorUpdate
 from xian.formatting import vk_is_formatted
 from xian.validator_keys import (
     CONSENSUS_VALIDATORS_KEY,
@@ -20,7 +20,6 @@ class ValidatorHandler:
 
     def __init__(self, app):
         self.client = app.client
-        self.malachite = getattr(app, "malachite", False)
         genesis = getattr(app, "genesis", {})
         self.suite = ValidatorSuite.from_genesis(genesis)
         if "abci_genesis" in genesis:
@@ -42,24 +41,15 @@ class ValidatorHandler:
             return None
         if self.suite is ValidatorSuite.ML_DSA_65 and len(validators) > MAX_MEMBERS:
             return self._reject_selection("too_many_ml_dsa_validators")
-        if self.malachite and len(validators) > MAX_MALACHITE_VALIDATORS:
+        if len(validators) > MAX_MALACHITE_VALIDATORS:
             return self._reject_selection("too_many_malachite_validators")
         desired = {}
         for validator in validators:
             if not vk_is_formatted(validator):
-                if self.malachite or self.suite is ValidatorSuite.ML_DSA_65:
-                    return self._reject_selection("invalid_validator_member")
-                logger.bind(
-                    stage="validator_selection",
-                    reason_code="invalid_validator_key",
-                    value_type=type(validator).__name__,
-                ).warning("Ignoring invalid validator key in state")
-                continue
+                return self._reject_selection("invalid_validator_member")
             # Keys are canonical lowercase hex, so one key is one validator.
-            if (
-                self.malachite
-                and self.suite is ValidatorSuite.ED25519
-                and not is_malachite_ed25519_key(bytes.fromhex(validator))
+            if self.suite is ValidatorSuite.ED25519 and not is_malachite_ed25519_key(
+                bytes.fromhex(validator)
             ):
                 return self._reject_selection("invalid_ed25519_consensus_key")
             power = self.validator_power(read(f"validators.powers:{validator}"))
@@ -67,7 +57,7 @@ class ValidatorHandler:
                 return self._reject_selection("invalid_validator_power")
             desired[validator] = power
         if sum(desired.values()) > MAX_TOTAL_VOTING_POWER:
-            return self._reject_selection("total_voting_power_exceeds_cometbft_limit")
+            return self._reject_selection("total_voting_power_exceeds_limit")
         return desired
 
     @staticmethod

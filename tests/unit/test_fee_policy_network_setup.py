@@ -9,13 +9,7 @@ from xian_runtime_types.decimal import ContractingDecimal
 from xian.constants import Constants
 from xian.fee_policy import CHI_MINIMUMS_KEY, FEE_POLICY_KEY, ChiMinimums, TxFeePolicy
 from xian.genesis_builder import build_single_validator_genesis
-from xian.node_setup import (
-    NodeConfigOptions,
-    generate_validator_material,
-    materialize_cometbft_home,
-    render_node_configs,
-    write_toml,
-)
+from xian.node_setup import write_json, write_toml
 from xian.utils.block import store_genesis_block
 from xian.utils.tx import transaction_bytes
 from xian.xian_abci import Xian
@@ -23,17 +17,6 @@ from xian.xian_abci import Xian
 FOUNDER_PRIVATE_KEY = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 FOUNDER_PUBLIC_KEY = Ed25519Account(FOUNDER_PRIVATE_KEY).public_key
 RECIPIENT = "f" * 64
-
-
-def _fresh_runtime_constants(home: Path):
-    class RuntimeConstants(Constants):
-        COMETBFT_HOME = home
-        COMETBFT_CONFIG = home / "config" / "config.toml"
-        XIAN_CONFIG = home / "config" / "xian.toml"
-        COMETBFT_GENESIS = home / "config" / "genesis.json"
-        STORAGE_HOME = home / "xian"
-
-    return RuntimeConstants
 
 
 def _approval_tx(*, chain_id: str, chi_supplied: int = 100_000) -> dict:
@@ -78,12 +61,11 @@ class FeePolicyFreshNetworkSetupTests(unittest.IsolatedAsyncioTestCase):
 
         with tempfile.TemporaryDirectory() as tmp_dir:
             for index, case in enumerate(cases, start=1):
-                home = Path(tmp_dir) / case["mode"] / ".cometbft"
-                validator_material = generate_validator_material(f"{index:064x}")
+                home = Path(tmp_dir) / case["mode"] / "app"
                 # The fee policy is chain state chosen at genesis, not node config.
                 genesis = build_single_validator_genesis(
                     chain_id=case["chain_id"],
-                    priv_validator_key=validator_material["priv_validator_key"],
+                    validator_public_key_hex=FOUNDER_PUBLIC_KEY,
                     founder_private_key=FOUNDER_PRIVATE_KEY,
                     network="local",
                     validator_name=f"validator-{index}",
@@ -104,19 +86,8 @@ class FeePolicyFreshNetworkSetupTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     genesis_entries[CHI_MINIMUMS_KEY], {"min_tx_chi": 250, "bytes_per_chi": 16}
                 )
-                configs = render_node_configs(
-                    options=NodeConfigOptions(moniker=f"validator-{index}")
-                )
-                self.assertNotIn("tx_fee_mode", configs["xian"])
-                materialize_cometbft_home(
-                    home=home,
-                    config=configs["cometbft"],
-                    xian_config=configs["xian"],
-                    genesis=genesis,
-                    priv_validator_key=validator_material["priv_validator_key"],
-                )
-
-                app = await Xian.create(constants=_fresh_runtime_constants(home))
+                write_json(home / "config/genesis.json", genesis)
+                app = await Xian.create(constants=Constants(home))
                 try:
                     app.client.raw_driver.flush_full()
                     await store_genesis_block(
@@ -193,34 +164,27 @@ class FeePolicyFreshNetworkSetupTests(unittest.IsolatedAsyncioTestCase):
     async def test_fee_policy_follows_committed_state_and_rejects_node_config(self):
         contracts_dir = Path(__file__).resolve().parents[3] / "xian-configs" / "contracts"
         with tempfile.TemporaryDirectory() as tmp_dir:
-            home = Path(tmp_dir) / ".cometbft"
-            validator_material = generate_validator_material(f"{9:064x}")
+            home = Path(tmp_dir) / "app"
             genesis = build_single_validator_genesis(
                 chain_id="xian-fee-state-test-1",
-                priv_validator_key=validator_material["priv_validator_key"],
+                validator_public_key_hex=FOUNDER_PUBLIC_KEY,
                 founder_private_key=FOUNDER_PRIVATE_KEY,
                 network="local",
                 contracts_dir=contracts_dir,
             )
-            configs = render_node_configs(options=NodeConfigOptions(moniker="validator"))
-            materialize_cometbft_home(
-                home=home,
-                config=configs["cometbft"],
-                xian_config={**configs["xian"], "tx_fee_mode": "free_metered"},
-                genesis=genesis,
-                priv_validator_key=validator_material["priv_validator_key"],
-            )
+            write_json(home / "config/genesis.json", genesis)
+            write_toml(home / "config/xian.toml", {"tx_fee_mode": "free_metered"})
             with self.assertRaisesRegex(ValueError, "unknown xian.toml.*tx_fee_mode"):
-                await Xian.create(constants=_fresh_runtime_constants(home))
+                await Xian.create(constants=Constants(home))
             self.assertFalse((home / "xian" / "lmdb").exists())
 
             # The operator's simulation cap applies when it is below the chain's tx cap.
             write_toml(
                 home / "config" / "xian.toml",
-                {**configs["xian"], "simulation_max_chi": 50_000},
+                {"simulation_max_chi": 50_000},
                 overwrite=True,
             )
-            app = await Xian.create(constants=_fresh_runtime_constants(home))
+            app = await Xian.create(constants=Constants(home))
             try:
                 self.assertEqual(app.tx_fee_policy.mode, "paid_metered")
                 self.assertEqual(app.simulator.max_chi, 50_000)

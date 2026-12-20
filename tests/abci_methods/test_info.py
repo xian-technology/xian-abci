@@ -1,18 +1,12 @@
 import logging
 import unittest
-from io import BytesIO
 from unittest.mock import patch
 
 import pytest
 
 from abci import __version__
-from abci.server import ProtocolHandler
-from abci.utils import read_messages
-from tendermint.abci.types_pb2 import (
-    Request,
-    RequestCommit,
+from abci.malachite.v1.types_pb2 import (
     RequestInfo,
-    Response,
 )
 from xian.utils.block import (
     get_latest_block_height,
@@ -25,15 +19,6 @@ from xian.xian_abci import Xian
 logging.disable(logging.CRITICAL)
 
 
-async def deserialize(raw: bytes) -> Response:
-    try:
-        resp = next(read_messages(BytesIO(raw), Response))
-        return resp
-    except Exception as e:
-        logging.error("Deserialization error: %s", e)
-        raise
-
-
 @pytest.mark.usefixtures("node_fixture")
 class TestInfo(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -41,25 +26,19 @@ class TestInfo(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.app.client.close)
         self.addAsyncCleanup(self.app.close)
         self.app.current_block_meta = {"height": 0, "nanos": 0}
-        self.handler = ProtocolHandler(self.app)
+
         self.app.merkle_root_hash = b""
 
-
-    async def process_request(self, request_type, req):
-        raw = await self.handler.process(request_type, req)
-        resp = await deserialize(raw)
-        return resp
-
     async def test_info(self):
-        commit_request = Request(commit=RequestCommit())
-        await self.process_request("commit", commit_request)
-        request = Request(info=RequestInfo(version="cometbft-test-version"))
-        response = await self.process_request("info", request)
-        self.assertEqual(response.info.app_version, 1)
-        self.assertEqual(response.info.data, "")  # We don't use that
-        self.assertEqual(response.info.version, __version__)
-        self.assertEqual(response.info.last_block_height, 0)
-        self.assertEqual(response.info.last_block_app_hash, b"")
+
+        await self.app.commit()
+        request = RequestInfo(version="malachite-test-version")
+        response = await self.app.info(request)
+        self.assertEqual(response.app_version, 1)
+        self.assertEqual(response.data, "")  # We don't use that
+        self.assertEqual(response.version, __version__)
+        self.assertEqual(response.last_block_height, 0)
+        self.assertEqual(response.last_block_app_hash, b"")
 
     async def test_info_reconciles_crash_after_state_commit(self):
         storage_home = self.app.client.raw_driver.storage_home
@@ -78,11 +57,11 @@ class TestInfo(unittest.IsolatedAsyncioTestCase):
         self.app.client.raw_driver.commit()
 
         self.assertEqual(get_latest_block_height(storage_home), 9)
-        response = await self.process_request("info", Request(info=RequestInfo()))
+        response = await self.app.info(RequestInfo())
 
-        self.assertEqual(response.info.last_block_height, 10)
+        self.assertEqual(response.last_block_height, 10)
         self.assertEqual(
-            response.info.last_block_app_hash,
+            response.last_block_app_hash,
             bytes.fromhex("66" * 32),
         )
         self.assertEqual(get_latest_block_height(storage_home), 10)
@@ -110,11 +89,11 @@ class TestInfo(unittest.IsolatedAsyncioTestCase):
             ),
             patch("xian.utils.block.logger") as mirror_logger,
         ):
-            response = await self.process_request("info", Request(info=RequestInfo()))
+            response = await self.app.info(RequestInfo())
 
-        self.assertEqual(response.info.last_block_height, 12)
+        self.assertEqual(response.last_block_height, 12)
         self.assertEqual(
-            response.info.last_block_app_hash,
+            response.last_block_app_hash,
             bytes.fromhex("88" * 32),
         )
         self.assertEqual(get_latest_block_height(storage_home), 11)

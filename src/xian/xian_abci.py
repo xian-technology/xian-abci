@@ -50,15 +50,11 @@ from xian_accounts import hybrid
 
 from abci import __version__ as software_version
 from abci.malachite.v1 import application_pb2 as malachite_wire
-from abci.malachite_server import MalachiteApplicationServer
-from abci.utils import get_logger
-from tendermint.abci.types_pb2 import (
-    ResponseApplySnapshotChunk,
-    ResponseListSnapshots,
-    ResponseLoadSnapshotChunk,
-    ResponseOfferSnapshot,
+from abci.malachite.v1.types_pb2 import (
     ResponseProcessProposal,
 )
+from abci.malachite_server import MalachiteApplicationServer
+from abci.utils import get_logger
 from xian import malachite_application
 from xian.account_registry import validate_persisted_account_policy
 from xian.app_logging import (
@@ -86,11 +82,9 @@ from xian.fee_policy import (
     resolve_chain_fee_policy,
 )
 from xian.log_safety import error_fields
-from xian.mempool_policy import validate_comet_mempool_mode
 from xian.methods import (
     check_tx,
     commit,
-    echo,
     finalize_block,
     info,
     init_chain,
@@ -102,7 +96,7 @@ from xian.metrics import MetricsService
 from xian.node_config import validate_node_config
 from xian.node_defaults import (
     DEFAULT_MAX_TX_BYTES,
-    DEFAULT_RPC_LADDR,
+    DEFAULT_RPC_URL,
     RUNTIME_DEFAULTS,
 )
 from xian.nonce import NonceStorage
@@ -115,18 +109,14 @@ from xian.runtime_features import (
 )
 from xian.services.bds.bds import BDS
 from xian.simulator import QuerySimulationService
-from xian.snapshot_restore_status import validate_snapshot_restore_complete
 from xian.state_root import StateRootCache
-from xian.state_sync_policy import validate_comet_state_sync_disabled
 from xian.utils.block import (
     get_committed_latest_block,
     reconcile_latest_block,
 )
-from xian.utils.cometbft import (
+from xian.utils.config import (
     load_genesis_data,
-    load_tendermint_config,
     load_xian_config,
-    resolve_local_rpc_url,
 )
 from xian.utils.state_patches import StatePatchManager, resolve_state_patch_dir
 from xian.utils.tx import create_transaction_admission_cache
@@ -158,16 +148,11 @@ def load_module(module_path, original_module_path):
 
 
 class Xian:
-    def __init__(self, constants=Constants(), *, malachite: bool = False):
+    def __init__(self, constants=Constants()):
         self.constants = constants
-        self.malachite = malachite
-        validate_snapshot_restore_complete(constants.COMETBFT_HOME)
         try:
-            self.cometbft_config = {} if malachite else load_tendermint_config(constants)
             self.xian_config = (
-                {}
-                if malachite and not constants.XIAN_CONFIG.exists()
-                else load_xian_config(constants)
+                {} if not constants.XIAN_CONFIG.exists() else load_xian_config(constants)
             )
             self.genesis = load_genesis_data(constants)
         except Exception as e:
@@ -175,14 +160,10 @@ class Xian:
             raise SystemExit(1) from e
 
         xian_config = self.xian_config
-        if malachite:
-            # Multiple local applications can share a host. An exporter needs
-            # its own explicit listener when enabled on such a node.
-            xian_config.setdefault("metrics_enabled", False)
-            malachite_application.validate_genesis(self.genesis)
-        else:
-            validate_comet_state_sync_disabled(self.cometbft_config)
-            validate_comet_mempool_mode(self.cometbft_config)
+        # Multiple local applications can share a host. Each exporter needs
+        # an explicit listener on such a node.
+        xian_config.setdefault("metrics_enabled", False)
+        malachite_application.validate_genesis(self.genesis)
         self.bds_config = validate_node_config(xian_config)
         genesis_accounts = validate_genesis_execution_policy(self.genesis)
         self.strict_accounts = genesis_accounts is not None and genesis_accounts.version == 2
@@ -224,21 +205,20 @@ class Xian:
         )
         _require_runtime_feature_support(self.runtime_features)
         self.state_root_cache = StateRootCache.from_driver(self.client.raw_driver)
-        if malachite:
-            try:
-                malachite_application.validate_committed_state(
-                    latest, self.state_root_cache.root_hash, self.genesis
-                )
-            except ValueError:
-                self.client.close()
-                raise
+        try:
+            malachite_application.validate_committed_state(
+                latest, self.state_root_cache.root_hash, self.genesis
+            )
+        except ValueError:
+            self.client.close()
+            raise
         self.chain_id = self.genesis.get("chain_id", None)
         if self.chain_id is None:
             raise ValueError("No value set for 'chain_id' in genesis block")
         self.transaction_admission_cache = create_transaction_admission_cache(self.chain_id)
         self.profiler = PerfTracker.from_env(
-            cometbft_home=constants.COMETBFT_HOME,
-            node_name=self.cometbft_config.get("moniker", ""),
+            node_home=constants.NODE_HOME,
+            node_name=constants.NODE_HOME.name,
             chain_id=self.chain_id,
             execution_mode=self.execution_mode,
         )
@@ -275,10 +255,7 @@ class Xian:
         )
         self.current_block_meta: dict = None
         self.merkle_root_hash = None
-        # FinalizeBlock leaves consensus writes pending until Commit, but
-        # CometBFT flushes outstanding CheckTx requests before it calls Commit.
-        # Stage those writes outside the live driver so CheckTx can drain
-        # against committed state without deadlocking the commit boundary.
+        # Keep finalized writes invisible to concurrent admission until Commit.
         self._state_transition_lock = asyncio.Lock()
         self._admission_parent = None
         self._pending_commit_driver_state = None
@@ -293,19 +270,14 @@ class Xian:
         if self.bds_config.rpc_url is None:
             self.bds_config = replace(
                 self.bds_config,
-                rpc_url=resolve_local_rpc_url(
-                    str(self.cometbft_config.get("rpc", {}).get("laddr", DEFAULT_RPC_LADDR))
-                ),
+                rpc_url=DEFAULT_RPC_URL,
             )
 
-        self.pruning_enabled = xian_config.get("pruning_enabled", RUNTIME_DEFAULTS.pruning_enabled)
-        # If pruning is enabled, this is the number of blocks to keep history for
-        self.blocks_to_keep = xian_config.get("blocks_to_keep", RUNTIME_DEFAULTS.blocks_to_keep)
         self.app_version = 1
         self.metrics_service = MetricsService.from_runtime_settings(self, xian_config)
 
         if self.genesis.get("abci_genesis", None) is None:
-            raise ValueError("No value set for 'abci_genesis' in Tendermint genesis.json")
+            raise ValueError("No value set for 'abci_genesis' in genesis.json")
 
         self.current_block_rewards = {}
         # CheckTx refusals by error type since the last committed block.
@@ -322,7 +294,7 @@ class Xian:
                 stage="startup",
                 extra={
                     "chain_id": self.chain_id,
-                    "node_name": self.cometbft_config.get("moniker", ""),
+                    "node_name": constants.NODE_HOME.name,
                     "software_version": software_version,
                     **current_execution_policy(),
                     "execution_mode": self.execution_mode,
@@ -363,16 +335,7 @@ class Xian:
             raise
 
     def _configure_transaction_processing(self, xian_config):
-        try:
-            configured_max_tx_bytes = int(
-                self.cometbft_config.get("mempool", {}).get(
-                    "max_tx_bytes",
-                    DEFAULT_MAX_TX_BYTES,
-                )
-            )
-        except (TypeError, ValueError):
-            configured_max_tx_bytes = DEFAULT_MAX_TX_BYTES
-        self.max_tx_bytes = max(configured_max_tx_bytes, 1)
+        self.max_tx_bytes = DEFAULT_MAX_TX_BYTES
         hybrid.backend()  # Mandatory verifier on every consensus participant.
         self.account_proof_cache = OrderedDict()
         self.app_log_level = str(
@@ -394,8 +357,8 @@ class Xian:
         )
 
     @classmethod
-    async def create(cls, constants=Constants(), *, malachite: bool = False):
-        self = cls(constants=constants, malachite=malachite)
+    async def create(cls, constants=Constants()):
+        self = cls(constants=constants)
         if self.bds_enabled:
             self.bds = BDS(self.bds_config, profiler=self.profiler)
         return self
@@ -407,7 +370,6 @@ class Xian:
                 self.state_patch_manager,
                 self.block_committed,
                 self.committed_block_meta,
-                native=self.malachite,
             )
         await self.metrics_service.start()
 
@@ -449,7 +411,7 @@ class Xian:
     def committed_block_meta(self) -> dict:
         """Readonly calls use the durable state height/time, not an in-flight block.
 
-        The commit marker's hash is an application root, not the CometBFT
+        The commit marker's hash is an application root, not the consensus
         block hash. Omit it so readonly calls derive their stable query hash.
         """
         latest = get_committed_latest_block(self.client.raw_driver)
@@ -475,13 +437,6 @@ class Xian:
         self.current_block_meta = None
         self.merkle_root_hash = None
         self.current_block_rewards = {}
-
-    async def echo(self, req):
-        """
-        Echo a string to test an ABCI client/server implementation
-        """
-        async with self._state_transition_lock:
-            return await echo.echo(self, req)
 
     async def info(self, req):
         """
@@ -537,12 +492,10 @@ class Xian:
 
     async def finalize_block(self, req):
         """
-        Contains the fields of the newly decided block.
-        This method is equivalent to the call sequence BeginBlock, [DeliverTx], and EndBlock in the previous version of ABCI.
+        Validate the next block against the committed parent.
         """
         async with self._state_transition_lock:
-            if self.malachite:
-                self._validate_decided_block(req)
+            self._validate_decided_block(req)
             return await self._finalize_block(req)
 
     def _validate_decided_block(self, req):
@@ -577,16 +530,15 @@ class Xian:
 
     async def commit(self):
         """
-        Signal the Application to persist the application state. Application is expected to persist its state at the end of this call, before calling ResponseCommit.
+        Persist the finalized state and notify the indexer.
         """
         async with self._state_transition_lock:
             return await self._commit()
 
     async def _commit(self, *, consensus_block_id: str | None = None):
         with self.profiler.scope("commit"):
-            response = await commit.commit(self, consensus_block_id=consensus_block_id)
+            await commit.commit(self, consensus_block_id=consensus_block_id)
             self.block_committed.set()
-            return response
 
     async def commit_decided_block(self, request) -> malachite_wire.Checkpoint:
         async with self._state_transition_lock:
@@ -600,38 +552,22 @@ class Xian:
         Contains all information on the proposed block needed to fully execute it.
         """
         async with self._state_transition_lock:
-            if self.malachite and malachite_application.block_request_error(
-                self.client.raw_driver, req
-            ):
+            if malachite_application.block_request_error(self.client.raw_driver, req):
                 return ResponseProcessProposal(status=ResponseProcessProposal.REJECT)
-            with self.profiler.scope("process_proposal"):
-                res = await process_proposal.process_proposal(self, req)
-        return res
+            return await self._process_proposal(req)
+
+    async def _process_proposal(self, req):
+        with self.profiler.scope("process_proposal"):
+            return await process_proposal.process_proposal(self, req)
 
     async def prepare_proposal(self, req):
         """
-        RequestPrepareProposal contains a preliminary set of transactions txs that CometBFT retrieved from the mempool, called raw proposal. The Application can modify this set and return a modified set of transactions via ResponsePrepareProposal.txs .
+        Pack transactions from the node queue into a candidate block.
         """
         async with self._state_transition_lock:
             with self.profiler.scope("block_packing"):
                 res = await prepare_proposal.prepare_proposal(self, req)
         return res
-
-    async def list_snapshots(self, req):
-        del req
-        return ResponseListSnapshots()
-
-    async def offer_snapshot(self, req):
-        del req
-        return ResponseOfferSnapshot(result=ResponseOfferSnapshot.ABORT)
-
-    async def load_snapshot_chunk(self, req):
-        del req
-        return ResponseLoadSnapshotChunk()
-
-    async def apply_snapshot_chunk(self, req):
-        del req
-        return ResponseApplySnapshotChunk(result=ResponseApplySnapshotChunk.ABORT)
 
     async def query(self, req):
         """
@@ -674,7 +610,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.inspect_malachite_lmdb is not None:
         import json
 
-        from xian.full_node_store import inspect_malachite_lmdb
+        from xian.node_store import inspect_malachite_lmdb
 
         print(json.dumps(inspect_malachite_lmdb(args.inspect_malachite_lmdb)))
         return 0
@@ -686,7 +622,7 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, signal_handler)
     signal.signal(signal.SIGINT, signal_handler)
 
-    app = asyncio.run(Xian.create(constants=constants, malachite=True))
+    app = asyncio.run(Xian.create(constants=constants))
     return MalachiteApplicationServer(app=app, socket_path=args.socket).run()
 
 

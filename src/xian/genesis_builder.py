@@ -31,10 +31,10 @@ from xian.evidence_policy import (
     EVIDENCE_POLICY_KEY,
     UNBONDING_PERIOD_KEY,
     EvidencePolicy,
-    comet_time_nanos,
     evidence_checkpoint_height,
     evidence_checkpoint_nanos,
     genesis_evidence_policy,
+    genesis_time_nanos,
     required_evidence_duration,
     validate_genesis_evidence_policy,
 )
@@ -73,15 +73,12 @@ from xian.validator_keys import (
 TEMPLATE_ARG_PATTERN = re.compile(r"%%(.*?)%%")
 DEFAULT_CONSENSUS_PARAMS = {
     "block": {
-        "max_bytes": "22020096",
-        "max_gas": "-1",
-        "time_iota_ms": "1000",
+        "max_bytes": str(8 * 1024 * 1024),
     },
     "evidence": {key: str(value) for key, value in DEFAULT_EVIDENCE_PARAMS.items()},
     "validator": {
         "pub_key_types": ["ed25519"],
     },
-    "version": {},
 }
 DEFAULT_PRESET_GENESIS_PRIVATE_KEY = (
     "1111111111111111111111111111111111111111111111111111111111111111"
@@ -120,7 +117,7 @@ def normalize_genesis_time(value: str | None = None) -> str:
     utc = instant.astimezone(timezone.utc)
     normalized = utc.isoformat(timespec="microseconds").replace("+00:00", "Z")
     if value is not None:
-        nanos = comet_time_nanos(value) % 1_000_000_000
+        nanos = genesis_time_nanos(value) % 1_000_000_000
         if nanos % 1000:
             return utc.isoformat(timespec="seconds").removesuffix("+00:00") + f".{nanos:09d}Z"
     return normalized
@@ -334,7 +331,9 @@ def _stage_genesis_evidence_policy(driver: Driver, *, nanos: int | None, height:
     if nanos is None:
         submitted = driver.get("submission.__submitted__")
         nanos = (
-            comet_time_nanos(submitted._datetime.isoformat() + "Z") if submitted is not None else 0
+            genesis_time_nanos(submitted._datetime.isoformat() + "Z")
+            if submitted is not None
+            else 0
         )
     configured_days = driver.get(UNBONDING_PERIOD_KEY)
     days = 0 if configured_days is None else configured_days
@@ -438,7 +437,7 @@ def _build_genesis_block(
             # This signature is historical export metadata. Strict genesis trust
             # comes from independently authenticated genesis bytes.
             founder_private_key = None
-        nanos = comet_time_nanos(resolved_genesis_time)
+        nanos = genesis_time_nanos(resolved_genesis_time)
         return finalize_genesis_block(driver, founder_private_key=founder_private_key, nanos=nanos)
 
 
@@ -489,20 +488,6 @@ def build_genesis_block(
         )
 
 
-def build_validator_genesis_entry(
-    *,
-    priv_validator_key: dict[str, Any],
-    power: int | str = 10,
-    name: str = "",
-) -> dict[str, Any]:
-    return {
-        "address": priv_validator_key["address"],
-        "pub_key": priv_validator_key["pub_key"],
-        "power": str(power),
-        "name": name,
-    }
-
-
 def build_validator_genesis_entry_from_public_key(
     *,
     public_key_hex: str,
@@ -523,17 +508,11 @@ def build_validator_genesis_entry_from_public_key(
 def _local_validator_entry(validator: dict[str, Any]) -> dict[str, Any]:
     name = validator.get("name", "")
     power = validator.get("power", 10)
-    if "validator_public_key_hex" in validator:
-        if "priv_validator_key" in validator:
-            raise ValueError("provide just one validator key source")
-        return build_validator_genesis_entry_from_public_key(
-            public_key_hex=validator["validator_public_key_hex"],
-            key_type=validator.get("validator_key_type", "ed25519"),
-            power=power,
-            name=name,
-        )
-    return build_validator_genesis_entry(
-        priv_validator_key=validator["priv_validator_key"], power=power, name=name
+    return build_validator_genesis_entry_from_public_key(
+        public_key_hex=validator["validator_public_key_hex"],
+        key_type=validator.get("validator_key_type", "ed25519"),
+        power=power,
+        name=name,
     )
 
 
@@ -561,7 +540,7 @@ def derive_genesis_validators_from_bundle(
     return [
         build_validator_genesis_entry_from_public_key(
             public_key_hex=(member if suite is ValidatorSuite.ED25519 else configured_keys[member]),
-            key_type=suite.comet_name,
+            key_type=suite.key_type,
             power=(
                 validator_power
                 if validator_power is not None
@@ -572,13 +551,19 @@ def derive_genesis_validators_from_bundle(
     ]
 
 
-def build_cometbft_genesis(
+def _require_fresh_genesis(abci_genesis: dict[str, Any]) -> None:
+    if evidence_checkpoint_height(abci_genesis) != 0:
+        raise ValueError("Malachite requires a fresh genesis at application height zero")
+
+
+def build_network_genesis(
     *,
     chain_id: str,
     abci_genesis: dict[str, Any],
     validators: list[dict[str, Any]] | None = None,
     genesis_time: str | None = None,
 ) -> dict[str, Any]:
+    _require_fresh_genesis(abci_genesis)
     evidence_policy = genesis_evidence_policy(abci_genesis)
     if genesis_time is None:
         timestamp = Timestamp()
@@ -587,16 +572,16 @@ def build_cometbft_genesis(
     resolved_genesis_time = normalize_genesis_time(genesis_time)
     consensus_params = deepcopy(DEFAULT_CONSENSUS_PARAMS)
     state = {entry["key"]: entry["value"] for entry in abci_genesis["genesis"]}
-    consensus_params["validator"] = {"pub_key_types": [state_suite(state.get).comet_name]}
-    consensus_params["evidence"] = evidence_policy.comet_json(
-        nanos=comet_time_nanos(resolved_genesis_time),
-        height=evidence_checkpoint_height(abci_genesis),
+    consensus_params["validator"] = {"pub_key_types": [state_suite(state.get).key_type]}
+    consensus_params["evidence"] = evidence_policy.consensus_json(
+        nanos=genesis_time_nanos(resolved_genesis_time),
+        height=0,
     )
 
     genesis = {
         "genesis_time": resolved_genesis_time,
         "chain_id": chain_id,
-        "initial_height": str(evidence_checkpoint_height(abci_genesis)),
+        "initial_height": "1",
         "consensus_params": consensus_params,
         "validators": validators or [],
         "app_hash": str(abci_genesis.get("hash", "")),
@@ -610,7 +595,8 @@ def build_cometbft_genesis(
 def build_single_validator_genesis(
     *,
     chain_id: str,
-    priv_validator_key: dict[str, Any],
+    validator_public_key_hex: str,
+    validator_key_type: str = "ed25519",
     founder_private_key: str,
     network: str = "local",
     validator_name: str = "",
@@ -633,7 +619,8 @@ def build_single_validator_genesis(
                 "account_public_key": founder_wallet.public_key,
                 "name": validator_name,
                 "power": validator_power,
-                "priv_validator_key": priv_validator_key,
+                "validator_public_key_hex": validator_public_key_hex,
+                "validator_key_type": validator_key_type,
             }
         ],
         network=network,
@@ -734,7 +721,7 @@ def build_local_network_genesis(
         account_records=account_records,
         genesis_time=resolved_genesis_time,
     )
-    return build_cometbft_genesis(
+    return build_network_genesis(
         chain_id=chain_id,
         abci_genesis=abci_genesis,
         validators=validator_entries,
@@ -767,7 +754,7 @@ def build_bundle_network_genesis(
         genesis_time=resolved_genesis_time,
     )
     abci_genesis["origin"] = {"sender": "", "signature": ""}
-    return build_cometbft_genesis(
+    return build_network_genesis(
         chain_id=chain_id,
         abci_genesis=abci_genesis,
         validators=derive_genesis_validators_from_bundle(
@@ -784,21 +771,22 @@ def write_genesis_block(path: Path, genesis_block: dict[str, Any]) -> None:
         handle.write(encode_wire(genesis_block, vm_profile=VM_EXECUTION_MODE))
 
 
-def update_cometbft_genesis(genesis_path: Path, *, abci_genesis: dict[str, Any]) -> None:
+def update_network_genesis(genesis_path: Path, *, abci_genesis: dict[str, Any]) -> None:
     with open(genesis_path, "r", encoding="utf-8") as handle:
-        cometbft_genesis = loads_wire_json(handle.read())
+        network_genesis = loads_wire_json(handle.read())
 
-    cometbft_genesis["abci_genesis"] = abci_genesis
-    cometbft_genesis["initial_height"] = str(evidence_checkpoint_height(abci_genesis))
-    cometbft_genesis["app_hash"] = str(abci_genesis.get("hash", ""))
-    cometbft_genesis.setdefault("consensus_params", deepcopy(DEFAULT_CONSENSUS_PARAMS))[
+    _require_fresh_genesis(abci_genesis)
+    network_genesis["abci_genesis"] = abci_genesis
+    network_genesis["initial_height"] = "1"
+    network_genesis["app_hash"] = str(abci_genesis.get("hash", ""))
+    network_genesis.setdefault("consensus_params", deepcopy(DEFAULT_CONSENSUS_PARAMS))[
         "evidence"
-    ] = genesis_evidence_policy(abci_genesis).comet_json(
-        nanos=comet_time_nanos(cometbft_genesis["genesis_time"]),
-        height=evidence_checkpoint_height(abci_genesis),
+    ] = genesis_evidence_policy(abci_genesis).consensus_json(
+        nanos=genesis_time_nanos(network_genesis["genesis_time"]),
+        height=0,
     )
 
-    validate_genesis_evidence_policy(cometbft_genesis)
-    validate_genesis_validator_keys(cometbft_genesis)
+    validate_genesis_evidence_policy(network_genesis)
+    validate_genesis_validator_keys(network_genesis)
     with open(genesis_path, "w", encoding="utf-8") as handle:
-        handle.write(encode_wire(cometbft_genesis, vm_profile=VM_EXECUTION_MODE))
+        handle.write(encode_wire(network_genesis, vm_profile=VM_EXECUTION_MODE))

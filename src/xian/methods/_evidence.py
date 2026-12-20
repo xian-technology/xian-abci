@@ -11,17 +11,14 @@ import hashlib
 
 from loguru import logger
 
-from tendermint.abci.types_pb2 import MisbehaviorType
+from abci.malachite.v1.types_pb2 import MisbehaviorType
 from xian.app_logging import build_log_fields
 from xian.evidence_policy import EVIDENCE_POLICY_KEY, EvidencePolicy
 from xian.utils.block import get_committed_latest_block
 from xian.validator_keys import ADDRESS_PREFIX, consensus_address
 
 SYSTEM_EVIDENCE_SENDER = "__evidence_penalty_driver__"
-MISBEHAVIOR_TYPE_NAMES = {
-    1: "DUPLICATE_VOTE",
-    2: "LIGHT_CLIENT_ATTACK",
-}
+DUPLICATE_VOTE = MisbehaviorType.Name(MisbehaviorType.DUPLICATE_VOTE)
 
 
 def _member_address(suite, member, read) -> bytes | None:
@@ -29,18 +26,6 @@ def _member_address(suite, member, read) -> bytes | None:
         return consensus_address(suite.member_key(member, read))
     except ValueError:
         return None
-
-
-def active_validator_keys_by_address(self) -> dict[bytes, str]:
-    """Liveness resolves only the bounded active set, never lifetime history."""
-    read = self.client.raw_driver.get
-    suite = self.validator_handler.suite
-    keys = {}
-    for member in read("validators.active_validators") or []:
-        address = _member_address(suite, member, read)
-        if address is not None:
-            keys[address] = member
-    return keys
 
 
 def _resolve_misbehaving_validator_key(self, validator_address: bytes) -> str | None:
@@ -55,17 +40,13 @@ def _resolve_misbehaving_validator_key(self, validator_address: bytes) -> str | 
     )
 
 
-def _misbehavior_type_name(raw_type: int) -> str | None:
-    return MISBEHAVIOR_TYPE_NAMES.get(int(raw_type))
-
-
 def _misbehavior_evidence_id(misbehavior, validator_key: str) -> str:
     evidence_time = getattr(misbehavior, "time", None)
     seconds = getattr(evidence_time, "seconds", 0)
     nanos = getattr(evidence_time, "nanos", 0)
     validator_address = bytes(getattr(misbehavior.validator, "address", b""))
     raw_evidence_id = (
-        f"{_misbehavior_type_name(misbehavior.type)}:{validator_key}:"
+        f"{DUPLICATE_VOTE}:{validator_key}:"
         f"{validator_address.hex()}:{misbehavior.height}:"
         f"{seconds}:{nanos}:{misbehavior.total_voting_power}"
     )
@@ -102,23 +83,10 @@ def maybe_apply_evidence_penalties(self, req, *, height: int) -> bool:
     misbehavior_entries = list(getattr(req, "misbehavior", []) or [])
     if len(misbehavior_entries) == 0:
         return False
-    if getattr(self, "malachite", False):
-        misbehavior_entries = _unexpired_native_evidence(self, misbehavior_entries)
+    misbehavior_entries = _unexpired_native_evidence(self, misbehavior_entries)
 
     any_applied = False
     for misbehavior in misbehavior_entries:
-        infraction_type = _misbehavior_type_name(misbehavior.type)
-        if infraction_type is None:
-            logger.bind(
-                **build_log_fields(
-                    stage="finalize_evidence",
-                    block_height=height,
-                    block_hash=self.current_block_meta["hash"],
-                    extra={"misbehavior_type": int(misbehavior.type)},
-                )
-            ).warning("Ignoring unsupported validator misbehavior type")
-            continue
-
         validator_key = _resolve_misbehaving_validator_key(
             self,
             bytes(misbehavior.validator.address),
@@ -130,24 +98,20 @@ def maybe_apply_evidence_penalties(self, req, *, height: int) -> bool:
                     block_height=height,
                     block_hash=self.current_block_meta["hash"],
                     extra={
-                        "misbehavior_type": infraction_type,
+                        "misbehavior_type": DUPLICATE_VOTE,
                         "validator_address": bytes(misbehavior.validator.address).hex(),
                     },
                 )
             ).warning("Could not resolve validator key for misbehavior evidence")
             continue
 
-        if _apply_evidence_penalty(
-            self, misbehavior, validator_key, infraction_type, height=height
-        ):
+        if _apply_evidence_penalty(self, misbehavior, validator_key, height=height):
             any_applied = True
 
     return any_applied
 
 
-def _apply_evidence_penalty(
-    self, misbehavior, validator_key: str, infraction_type: str, *, height: int
-) -> bool:
+def _apply_evidence_penalty(self, misbehavior, validator_key: str, *, height: int) -> bool:
     """Run one evidence penalty system transaction; True if it wrote state."""
     evidence_id = _misbehavior_evidence_id(misbehavior, validator_key)
     evidence_tx = {
@@ -157,7 +121,7 @@ def _apply_evidence_penalty(
             "function": "apply_evidence_penalty",
             "kwargs": {
                 "member": validator_key,
-                "infraction_type": infraction_type,
+                "infraction_type": DUPLICATE_VOTE,
                 "evidence_id": evidence_id,
                 "evidence_height": misbehavior.height,
             },
@@ -180,7 +144,7 @@ def _apply_evidence_penalty(
                 **log_fields,
                 status=(tx_result or {}).get("status"),
                 extra={
-                    "misbehavior_type": infraction_type,
+                    "misbehavior_type": DUPLICATE_VOTE,
                     "validator_key": validator_key,
                 },
             )
@@ -194,7 +158,7 @@ def _apply_evidence_penalty(
         **build_log_fields(
             **log_fields,
             extra={
-                "misbehavior_type": infraction_type,
+                "misbehavior_type": DUPLICATE_VOTE,
                 "validator_key": validator_key,
                 "state_write_count": state_write_count,
             },

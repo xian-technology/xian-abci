@@ -27,7 +27,6 @@ def test_genesis_records_require_policy_and_strict_genesis_disables_zk():
 
 
 def test_local_genesis_refuses_unprotected_founder_before_deploying_contracts():
-    import base64
 
     from nacl.signing import SigningKey
     from xian_accounts import hybrid
@@ -43,12 +42,8 @@ def test_local_genesis_refuses_unprotected_founder_before_deploying_contracts():
             validators=[
                 {
                     "account_public_key": "44" * 32,
-                    "priv_validator_key": {
-                        "pub_key": {
-                            "type": "cometbft/PubKeyMlDsa65",
-                            "value": base64.b64encode(public).decode(),
-                        }
-                    },
+                    "validator_public_key_hex": public.hex(),
+                    "validator_key_type": "ml_dsa_65",
                 }
             ],
             account_policy={"version": 2, "transition_chi": 1000},

@@ -17,10 +17,10 @@ This folder contains the verification surface for `xian-abci`.
 
 - `tests/conftest.py` assigns a unique temporary `HOME` while pytest collects
   modules and restores the environment when pytest exits. Every test then gets
-  its own `HOME`, CometBFT home, and default contract storage under `tmp_path`.
+  its own `HOME`, node home, and default contract storage under `tmp_path`.
 - Use `node_home` for an empty node directory and `node_constants` for the
   matching node paths. Tests needing a committed node fixture request
-  `node_fixture`; it copies `fixtures/.cometbft-fixture` beside that test module
+  `node_fixture`; it copies `fixtures/node`
   into the private node directory. On a unittest class, mark the class with
   `@pytest.mark.usefixtures("node_fixture")` and use `self.constants`.
 - Resolve test resources from `__file__` or the test's `request.path`. Keep

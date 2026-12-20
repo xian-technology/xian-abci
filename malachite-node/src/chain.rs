@@ -2,7 +2,6 @@ mod evidence;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeSet;
 use std::time::Instant;
 
 use anyhow::{Context, Result, ensure};
@@ -13,7 +12,7 @@ use prost::Message;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::task::block_in_place;
 
-use crate::abci::{Application, native, wire};
+use crate::abci::{Application, wire};
 use crate::config::{Genesis, MAX_TX_BYTES, MAX_VALIDATORS, read_validator_updates, timestamp};
 use crate::consensus::{BlockId, BlockValue, XianCodec, XianContext, XianVerifier};
 use crate::store::{ChainState, Decision, Store, TransactionIndex};
@@ -74,7 +73,7 @@ async fn initialize(
     app: &mut Application,
     store: &Store,
     genesis: &Genesis,
-    status: &native::ApplicationInfo,
+    status: &wire::ApplicationInfo,
 ) -> Result<ChainState> {
     let info = status.info.as_ref().context("missing application info")?;
     ensure!(
@@ -109,7 +108,7 @@ async fn initialize(
 }
 
 fn same_app_point(
-    status: &native::ApplicationInfo,
+    status: &wire::ApplicationInfo,
     height: u64,
     time_nanos: u64,
     hash: &[u8],
@@ -133,7 +132,7 @@ fn same_app_point(
 
 async fn commit_application(app: &mut Application, decision: &Decision) -> Result<()> {
     app.commit_decision(
-        native::Checkpoint {
+        wire::Checkpoint {
             height: decision.height,
             app_hash: decision.app_hash.clone(),
         },
@@ -150,7 +149,6 @@ pub struct BlockCommit<'a> {
 }
 
 pub struct VerifiedBlock {
-    previous_votes: Option<wire::CommitInfo>,
     evidence: Vec<wire::Misbehavior>,
 }
 
@@ -204,19 +202,19 @@ impl<'a> BlockCommit<'a> {
             total <= self.genesis.block_bytes,
             "block exceeds transaction byte budget"
         );
+        self.verify_previous_commit(value).await?;
         Ok(VerifiedBlock {
-            previous_votes: self.previous_votes(value).await?,
             evidence: self.verify_evidence(&value.evidence).await?,
         })
     }
 
-    async fn previous_votes(&self, value: &BlockValue) -> Result<Option<wire::CommitInfo>> {
+    async fn verify_previous_commit(&self, value: &BlockValue) -> Result<()> {
         let Some(expected) = self.state.hash else {
             ensure!(
                 value.previous_commit.is_none(),
                 "genesis has no previous commit certificate"
             );
-            return Ok(None);
+            return Ok(());
         };
         let bytes = value
             .previous_commit
@@ -233,31 +231,7 @@ impl<'a> BlockCommit<'a> {
             .as_ref()
             .context("missing previous validator set")?;
         self.verifier.verify_certificate(&cert, past).await?;
-        let signers: BTreeSet<_> = cert
-            .commit_signatures
-            .iter()
-            .map(|signature| signature.address)
-            .collect();
-        let votes = past
-            .validators()
-            .iter()
-            .map(|entry| wire::VoteInfo {
-                validator: Some(wire::Validator {
-                    address: entry.address.0.to_vec(),
-                    power: entry.power as i64,
-                }),
-                block_id_flag: if signers.contains(&entry.address) {
-                    2
-                } else {
-                    // A certificate can omit a healthy validator's vote.
-                    0
-                },
-            })
-            .collect();
-        Ok(Some(wire::CommitInfo {
-            round: cert.round.as_i64().try_into()?,
-            votes,
-        }))
+        Ok(())
     }
 
     pub async fn process(
@@ -270,13 +244,11 @@ impl<'a> BlockCommit<'a> {
         let verdict = app
             .process_proposal(wire::RequestProcessProposal {
                 txs: value.txs.clone(),
-                proposed_last_commit: verified.previous_votes,
                 misbehavior: verified.evidence,
                 hash: id.0.to_vec(),
                 height: value.height.try_into()?,
                 time: Some(timestamp(value.time_nanos)),
                 proposer_address: value.proposer.0.to_vec(),
-                ..Default::default()
             })
             .await?;
         Ok(verdict.status == wire::response_process_proposal::ProposalStatus::Accept as i32)
@@ -286,22 +258,20 @@ impl<'a> BlockCommit<'a> {
         &self,
         value: &BlockValue,
         id: BlockId,
-    ) -> Result<native::FinalizeBlock> {
+    ) -> Result<wire::FinalizeBlock> {
         let verified = self.check(value).await?;
-        Ok(native::FinalizeBlock {
-            parent: Some(native::Checkpoint {
+        Ok(wire::FinalizeBlock {
+            parent: Some(wire::Checkpoint {
                 height: self.state.height,
                 app_hash: self.state.app_hash.clone(),
             }),
             block: Some(wire::RequestFinalizeBlock {
                 txs: value.txs.clone(),
-                decided_last_commit: verified.previous_votes,
                 misbehavior: verified.evidence,
                 hash: id.0.to_vec(),
                 height: value.height.try_into()?,
                 time: Some(timestamp(value.time_nanos)),
                 proposer_address: value.proposer.0.to_vec(),
-                ..Default::default()
             }),
         })
     }
@@ -310,7 +280,7 @@ impl<'a> BlockCommit<'a> {
         &self,
         app: &mut Application,
         value: &BlockValue,
-        request: native::FinalizeBlock,
+        request: wire::FinalizeBlock,
     ) -> Result<wire::ResponseFinalizeBlock> {
         let result = app.finalize_block(request).await?;
         ensure!(
@@ -382,7 +352,7 @@ impl<'a> BlockCommit<'a> {
     async fn recover_pending(
         &mut self,
         app: &mut Application,
-        status: &native::ApplicationInfo,
+        status: &wire::ApplicationInfo,
         decision: &Decision,
     ) -> Result<ChainState> {
         // The application may already have committed this block. Authenticate
@@ -454,7 +424,7 @@ impl<'a> BlockCommit<'a> {
         certificate: ExtendedCertificate,
         value_bytes: Bytes,
         value: &BlockValue,
-        request: native::FinalizeBlock,
+        request: wire::FinalizeBlock,
     ) -> Result<Decision> {
         let result = self.execute(app, value, request).await?;
         let upcoming_validators = self

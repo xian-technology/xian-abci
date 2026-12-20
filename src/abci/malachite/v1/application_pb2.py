@@ -22,34 +22,34 @@ _runtime_version.ValidateProtobufRuntimeVersion(
 _sym_db = _symbol_database.Default()
 
 
-from tendermint.abci import types_pb2 as tendermint_dot_abci_dot_types__pb2
+from abci.malachite.v1 import types_pb2 as abci_dot_malachite_dot_v1_dot_types__pb2
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n#abci/malachite/v1/application.proto\x12\x11xian.malachite.v1\x1a\x1btendermint/abci/types.proto\">\n\x04Open\x12\x0f\n\x07version\x18\x01 \x01(\r\x12%\n\x04role\x18\x02 \x01(\x0e\x32\x17.xian.malachite.v1.Role\".\n\nCheckpoint\x12\x0e\n\x06height\x18\x01 \x01(\x04\x12\x10\n\x08\x61pp_hash\x18\x02 \x01(\x0c\"\x80\x01\n\x0f\x41pplicationInfo\x12+\n\x04info\x18\x01 \x01(\x0b\x32\x1d.tendermint.abci.ResponseInfo\x12\x1a\n\x12\x63ommitted_block_id\x18\x02 \x01(\x0c\x12\x10\n\x08\x63hain_id\x18\x03 \x01(\t\x12\x12\n\ntime_nanos\x18\x04 \x01(\x04\"t\n\rFinalizeBlock\x12-\n\x06parent\x18\x01 \x01(\x0b\x32\x1d.xian.malachite.v1.Checkpoint\x12\x34\n\x05\x62lock\x18\x02 \x01(\x0b\x32%.tendermint.abci.RequestFinalizeBlock\"R\n\x0b\x43ommitBlock\x12\x31\n\ncheckpoint\x18\x01 \x01(\x0b\x32\x1d.xian.malachite.v1.Checkpoint\x12\x10\n\x08\x62lock_id\x18\x02 \x01(\x0c\"W\n\x0cRecheckBatch\x12\x31\n\ncheckpoint\x18\x01 \x01(\x0b\x32\x1d.xian.malachite.v1.Checkpoint\x12\x14\n\x0ctransactions\x18\x02 \x03(\x0c\"\x1e\n\rRecheckResult\x12\r\n\x05\x63odes\x18\x01 \x03(\r\"\xbf\x04\n\x07Request\x12\'\n\x04open\x18( \x01(\x0b\x32\x17.xian.malachite.v1.OpenH\x00\x12,\n\x04info\x18\x15 \x01(\x0b\x32\x1c.tendermint.abci.RequestInfoH\x00\x12\x37\n\ninit_chain\x18\x16 \x01(\x0b\x32!.tendermint.abci.RequestInitChainH\x00\x12\x33\n\x08\x63heck_tx\x18\x17 \x01(\x0b\x32\x1f.tendermint.abci.RequestCheckTxH\x00\x12\x43\n\x10prepare_proposal\x18\x18 \x01(\x0b\x32\'.tendermint.abci.RequestPrepareProposalH\x00\x12\x43\n\x10process_proposal\x18\x19 \x01(\x0b\x32\'.tendermint.abci.RequestProcessProposalH\x00\x12:\n\x0e\x66inalize_block\x18\x1a \x01(\x0b\x32 .xian.malachite.v1.FinalizeBlockH\x00\x12\x36\n\x0c\x63ommit_block\x18\x1b \x01(\x0b\x32\x1e.xian.malachite.v1.CommitBlockH\x00\x12.\n\x05query\x18\x1c \x01(\x0b\x32\x1d.tendermint.abci.RequestQueryH\x00\x12\x38\n\rrecheck_batch\x18\x1d \x01(\x0b\x32\x1f.xian.malachite.v1.RecheckBatchH\x00\x42\x07\n\x05value\"\xe2\x04\n\x08Response\x12\'\n\x04open\x18( \x01(\x0b\x32\x17.xian.malachite.v1.OpenH\x00\x12\x32\n\x04info\x18\x15 \x01(\x0b\x32\".xian.malachite.v1.ApplicationInfoH\x00\x12\x38\n\ninit_chain\x18\x16 \x01(\x0b\x32\".tendermint.abci.ResponseInitChainH\x00\x12\x34\n\x08\x63heck_tx\x18\x17 \x01(\x0b\x32 .tendermint.abci.ResponseCheckTxH\x00\x12\x44\n\x10prepare_proposal\x18\x18 \x01(\x0b\x32(.tendermint.abci.ResponsePrepareProposalH\x00\x12\x44\n\x10process_proposal\x18\x19 \x01(\x0b\x32(.tendermint.abci.ResponseProcessProposalH\x00\x12@\n\x0e\x66inalize_block\x18\x1a \x01(\x0b\x32&.tendermint.abci.ResponseFinalizeBlockH\x00\x12\x35\n\x0c\x63ommit_block\x18\x1b \x01(\x0b\x32\x1d.xian.malachite.v1.CheckpointH\x00\x12/\n\x05query\x18\x1c \x01(\x0b\x32\x1e.tendermint.abci.ResponseQueryH\x00\x12\x39\n\rrecheck_batch\x18\x1d \x01(\x0b\x32 .xian.malachite.v1.RecheckResultH\x00\x12\x0f\n\x05\x65rror\x18\x1e \x01(\tH\x00\x42\x07\n\x05value*S\n\x04Role\x12\x14\n\x10ROLE_UNSPECIFIED\x10\x00\x12\x12\n\x0eROLE_CONSENSUS\x10\x01\x12\r\n\tROLE_READ\x10\x02\x12\x12\n\x0eROLE_ADMISSION\x10\x03\x62\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n#abci/malachite/v1/application.proto\x12\x11xian.malachite.v1\x1a\x1d\x61\x62\x63i/malachite/v1/types.proto\">\n\x04Open\x12\x0f\n\x07version\x18\x01 \x01(\r\x12%\n\x04role\x18\x02 \x01(\x0e\x32\x17.xian.malachite.v1.Role\".\n\nCheckpoint\x12\x0e\n\x06height\x18\x01 \x01(\x04\x12\x10\n\x08\x61pp_hash\x18\x02 \x01(\x0c\"\x82\x01\n\x0f\x41pplicationInfo\x12-\n\x04info\x18\x01 \x01(\x0b\x32\x1f.xian.malachite.v1.ResponseInfo\x12\x1a\n\x12\x63ommitted_block_id\x18\x02 \x01(\x0c\x12\x10\n\x08\x63hain_id\x18\x03 \x01(\t\x12\x12\n\ntime_nanos\x18\x04 \x01(\x04\"v\n\rFinalizeBlock\x12-\n\x06parent\x18\x01 \x01(\x0b\x32\x1d.xian.malachite.v1.Checkpoint\x12\x36\n\x05\x62lock\x18\x02 \x01(\x0b\x32\'.xian.malachite.v1.RequestFinalizeBlock\"R\n\x0b\x43ommitBlock\x12\x31\n\ncheckpoint\x18\x01 \x01(\x0b\x32\x1d.xian.malachite.v1.Checkpoint\x12\x10\n\x08\x62lock_id\x18\x02 \x01(\x0c\"W\n\x0cRecheckBatch\x12\x31\n\ncheckpoint\x18\x01 \x01(\x0b\x32\x1d.xian.malachite.v1.Checkpoint\x12\x14\n\x0ctransactions\x18\x02 \x03(\x0c\"\x1e\n\rRecheckResult\x12\r\n\x05\x63odes\x18\x01 \x03(\r\"\xcb\x04\n\x07Request\x12\'\n\x04open\x18( \x01(\x0b\x32\x17.xian.malachite.v1.OpenH\x00\x12.\n\x04info\x18\x15 \x01(\x0b\x32\x1e.xian.malachite.v1.RequestInfoH\x00\x12\x39\n\ninit_chain\x18\x16 \x01(\x0b\x32#.xian.malachite.v1.RequestInitChainH\x00\x12\x35\n\x08\x63heck_tx\x18\x17 \x01(\x0b\x32!.xian.malachite.v1.RequestCheckTxH\x00\x12\x45\n\x10prepare_proposal\x18\x18 \x01(\x0b\x32).xian.malachite.v1.RequestPrepareProposalH\x00\x12\x45\n\x10process_proposal\x18\x19 \x01(\x0b\x32).xian.malachite.v1.RequestProcessProposalH\x00\x12:\n\x0e\x66inalize_block\x18\x1a \x01(\x0b\x32 .xian.malachite.v1.FinalizeBlockH\x00\x12\x36\n\x0c\x63ommit_block\x18\x1b \x01(\x0b\x32\x1e.xian.malachite.v1.CommitBlockH\x00\x12\x30\n\x05query\x18\x1c \x01(\x0b\x32\x1f.xian.malachite.v1.RequestQueryH\x00\x12\x38\n\rrecheck_batch\x18\x1d \x01(\x0b\x32\x1f.xian.malachite.v1.RecheckBatchH\x00\x42\x07\n\x05value\"\xee\x04\n\x08Response\x12\'\n\x04open\x18( \x01(\x0b\x32\x17.xian.malachite.v1.OpenH\x00\x12\x32\n\x04info\x18\x15 \x01(\x0b\x32\".xian.malachite.v1.ApplicationInfoH\x00\x12:\n\ninit_chain\x18\x16 \x01(\x0b\x32$.xian.malachite.v1.ResponseInitChainH\x00\x12\x36\n\x08\x63heck_tx\x18\x17 \x01(\x0b\x32\".xian.malachite.v1.ResponseCheckTxH\x00\x12\x46\n\x10prepare_proposal\x18\x18 \x01(\x0b\x32*.xian.malachite.v1.ResponsePrepareProposalH\x00\x12\x46\n\x10process_proposal\x18\x19 \x01(\x0b\x32*.xian.malachite.v1.ResponseProcessProposalH\x00\x12\x42\n\x0e\x66inalize_block\x18\x1a \x01(\x0b\x32(.xian.malachite.v1.ResponseFinalizeBlockH\x00\x12\x35\n\x0c\x63ommit_block\x18\x1b \x01(\x0b\x32\x1d.xian.malachite.v1.CheckpointH\x00\x12\x31\n\x05query\x18\x1c \x01(\x0b\x32 .xian.malachite.v1.ResponseQueryH\x00\x12\x39\n\rrecheck_batch\x18\x1d \x01(\x0b\x32 .xian.malachite.v1.RecheckResultH\x00\x12\x0f\n\x05\x65rror\x18\x1e \x01(\tH\x00\x42\x07\n\x05value*S\n\x04Role\x12\x14\n\x10ROLE_UNSPECIFIED\x10\x00\x12\x12\n\x0eROLE_CONSENSUS\x10\x01\x12\r\n\tROLE_READ\x10\x02\x12\x12\n\x0eROLE_ADMISSION\x10\x03\x62\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
 _builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, 'abci.malachite.v1.application_pb2', _globals)
 if not _descriptor._USE_C_DESCRIPTORS:
   DESCRIPTOR._loaded_options = None
-  _globals['_ROLE']._serialized_start=1844
-  _globals['_ROLE']._serialized_end=1927
-  _globals['_OPEN']._serialized_start=87
-  _globals['_OPEN']._serialized_end=149
-  _globals['_CHECKPOINT']._serialized_start=151
-  _globals['_CHECKPOINT']._serialized_end=197
-  _globals['_APPLICATIONINFO']._serialized_start=200
-  _globals['_APPLICATIONINFO']._serialized_end=328
-  _globals['_FINALIZEBLOCK']._serialized_start=330
-  _globals['_FINALIZEBLOCK']._serialized_end=446
-  _globals['_COMMITBLOCK']._serialized_start=448
-  _globals['_COMMITBLOCK']._serialized_end=530
-  _globals['_RECHECKBATCH']._serialized_start=532
-  _globals['_RECHECKBATCH']._serialized_end=619
-  _globals['_RECHECKRESULT']._serialized_start=621
-  _globals['_RECHECKRESULT']._serialized_end=651
-  _globals['_REQUEST']._serialized_start=654
-  _globals['_REQUEST']._serialized_end=1229
-  _globals['_RESPONSE']._serialized_start=1232
-  _globals['_RESPONSE']._serialized_end=1842
+  _globals['_ROLE']._serialized_start=1874
+  _globals['_ROLE']._serialized_end=1957
+  _globals['_OPEN']._serialized_start=89
+  _globals['_OPEN']._serialized_end=151
+  _globals['_CHECKPOINT']._serialized_start=153
+  _globals['_CHECKPOINT']._serialized_end=199
+  _globals['_APPLICATIONINFO']._serialized_start=202
+  _globals['_APPLICATIONINFO']._serialized_end=332
+  _globals['_FINALIZEBLOCK']._serialized_start=334
+  _globals['_FINALIZEBLOCK']._serialized_end=452
+  _globals['_COMMITBLOCK']._serialized_start=454
+  _globals['_COMMITBLOCK']._serialized_end=536
+  _globals['_RECHECKBATCH']._serialized_start=538
+  _globals['_RECHECKBATCH']._serialized_end=625
+  _globals['_RECHECKRESULT']._serialized_start=627
+  _globals['_RECHECKRESULT']._serialized_end=657
+  _globals['_REQUEST']._serialized_start=660
+  _globals['_REQUEST']._serialized_end=1247
+  _globals['_RESPONSE']._serialized_start=1250
+  _globals['_RESPONSE']._serialized_end=1872
 # @@protoc_insertion_point(module_scope)

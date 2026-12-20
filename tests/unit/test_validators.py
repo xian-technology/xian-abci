@@ -45,7 +45,6 @@ def test_malachite_validator_transition_retains_previous_set_for_invalid_key():
         {"validators.active_validators": [replacement, identity]},
         {"validators.__consensus__": {current: 10}},
     )
-    app.malachite = True
     handler = ValidatorHandler(app)
     assert handler.build_validator_updates(1) == []
     assert app.client.raw_driver.get("validators.__consensus__") == {current: 10}
@@ -59,8 +58,8 @@ def test_malachite_validator_transition_retains_previous_set_for_invalid_key():
 
 class ValidatorHandlerTests(unittest.TestCase):
     def test_build_validator_updates_adds_new_validator_with_configured_power(self):
-        validator = "11" * 32
-        stale_validator = "22" * 32
+        validator = VALIDATOR
+        stale_validator = REPLACEMENT
         handler = ValidatorHandler(
             _FakeApp(
                 current_values={
@@ -81,7 +80,7 @@ class ValidatorHandlerTests(unittest.TestCase):
         self.assertEqual(updates[1].power, 0)
 
     def test_build_validator_updates_changes_existing_power(self):
-        validator = "11" * 32
+        validator = VALIDATOR
         handler = ValidatorHandler(
             _FakeApp(
                 current_values={
@@ -101,7 +100,7 @@ class ValidatorHandlerTests(unittest.TestCase):
         self.assertEqual(updates[0].power, 42)
 
     def test_build_validator_updates_falls_back_to_default_power(self):
-        validator = "11" * 32
+        validator = VALIDATOR
         handler = ValidatorHandler(
             _FakeApp(
                 current_values={
@@ -117,8 +116,8 @@ class ValidatorHandlerTests(unittest.TestCase):
         self.assertEqual(updates[0].power, 10)
 
     def test_build_validator_updates_removes_validator_missing_from_current_state(self):
-        validator = "11" * 32
-        survivor = "22" * 32
+        validator = VALIDATOR
+        survivor = REPLACEMENT
         handler = ValidatorHandler(
             _FakeApp(
                 current_values={"validators.active_validators": [survivor]},
@@ -136,8 +135,8 @@ class ValidatorHandlerTests(unittest.TestCase):
 
 
 CONSENSUS_KEY = "validators.__consensus__"
-VALIDATOR = "ab" * 32
-REPLACEMENT = "cd" * 32
+VALIDATOR = SigningKey(bytes([1]) * 32).verify_key.encode().hex()
+REPLACEMENT = SigningKey(bytes([2]) * 32).verify_key.encode().hex()
 
 
 def update_values(updates):
@@ -145,12 +144,13 @@ def update_values(updates):
 
 
 @pytest.mark.parametrize("invalid", ["con_registrar", "11" * 31, "g" * 64, " " * 64, 7, None, []])
-def test_malformed_identities_do_not_abort_valid_validator_updates(invalid):
+def test_malformed_identity_retains_committed_set(invalid):
     app = _FakeApp(
         {"validators.active_validators": [VALIDATOR, invalid, REPLACEMENT]},
         {"validators.active_validators": [VALIDATOR]},
     )
-    assert update_values(ValidatorHandler(app).build_validator_updates(1)) == [(REPLACEMENT, 10)]
+    assert ValidatorHandler(app).build_validator_updates(1) == []
+    assert app.client.raw_driver.get(CONSENSUS_KEY) == {VALIDATOR: 10}
 
 
 def test_uppercase_identity_is_not_a_validator_and_keeps_the_effective_set():
@@ -170,7 +170,7 @@ def test_uppercase_identity_is_not_a_validator_and_keeps_the_effective_set():
 @pytest.mark.parametrize(
     "aliases", [[VALIDATOR, VALIDATOR.upper()], [VALIDATOR.upper(), VALIDATOR]]
 )
-def test_uppercase_alias_is_ignored_beside_its_canonical_key(aliases):
+def test_uppercase_alias_invalidates_selection(aliases):
     app = _FakeApp(
         {
             "validators.active_validators": aliases,
@@ -179,10 +179,8 @@ def test_uppercase_alias_is_ignored_beside_its_canonical_key(aliases):
         },
         {"validators.active_validators": [REPLACEMENT]},
     )
-    assert update_values(ValidatorHandler(app).build_validator_updates(1)) == [
-        (VALIDATOR, 10),
-        (REPLACEMENT, 0),
-    ]
+    assert ValidatorHandler(app).build_validator_updates(1) == []
+    assert app.client.raw_driver.get(CONSENSUS_KEY) == {REPLACEMENT: 10}
 
 
 @pytest.mark.parametrize("desired", [[], ["con_registrar", 7], "not a validator list", 7])
@@ -196,7 +194,7 @@ def test_empty_or_invalid_set_retains_consensus_baseline_across_commit_and_recov
     assert driver.get(CONSENSUS_KEY) == {VALIDATOR: 10}
     driver.commit()
     # A new handler must not use the now-invalid committed contract list as
-    # CometBFT's effective set or forget to remove the retained incumbent.
+    # Malachite's effective set or forget to remove the retained incumbent.
     driver.set("validators.active_validators", [REPLACEMENT])
     assert update_values(ValidatorHandler(app).build_validator_updates(2)) == [
         (REPLACEMENT, 10),
@@ -226,7 +224,7 @@ def test_power_boundary_preserves_default_and_minimum_positive_power(power, expe
     ]
 
 
-# CometBFT: MaxTotalVotingPower = MaxInt64 / 8.
+# Malachite: MaxTotalVotingPower = MaxInt64 / 8.
 MAX_TOTAL_VOTING_POWER = (2**63 - 1) // 8
 
 
@@ -243,8 +241,8 @@ MAX_TOTAL_VOTING_POWER = (2**63 - 1) // 8
     ],
     ids=["2^70", "int64-overflow", "over-total", "sum-over-total", "text", "bool", "fraction"],
 )
-def test_selection_cometbft_cannot_apply_keeps_the_effective_set(powers):
-    # FinalizeBlock must never crash or hand CometBFT an unusable set.
+def test_selection_malachite_cannot_apply_keeps_the_effective_set(powers):
+    # FinalizeBlock must never crash or hand Malachite an unusable set.
     app = _FakeApp(
         {
             "validators.active_validators": list(powers),
@@ -284,7 +282,7 @@ def pq_state(members):
     return state
 
 
-def test_pq_genesis_and_set_rotation_emit_comet_keys_only():
+def test_pq_genesis_and_set_rotation_emit_consensus_keys_only():
     old, new = "01" * 1952, "02" * 1952
     current = pq_state({REPLACEMENT: new})
     committed = pq_state({VALIDATOR: old})
@@ -313,9 +311,9 @@ def test_missing_pq_binding_cannot_fall_back_to_member_key():
 
 def test_pq_evidence_maps_to_member_including_after_exit():
     from hashlib import sha256
+
     from xian.methods._evidence import (
         _resolve_misbehaving_validator_key,
-        active_validator_keys_by_address,
     )
 
     key = bytes.fromhex("93" * 1952)
@@ -323,7 +321,6 @@ def test_pq_evidence_maps_to_member_including_after_exit():
     app = _FakeApp(pq_state({VALIDATOR: key.hex()}))
     app.genesis = {"consensus_params": {"validator": {"pub_key_types": ["ml_dsa_65"]}}}
     app.validator_handler = ValidatorHandler(app)
-    assert active_validator_keys_by_address(app) == {address: VALIDATOR}
     app.client.raw_driver.set("validators.active_validators", [])
     assert _resolve_misbehaving_validator_key(app, address) == VALIDATOR
     assert (

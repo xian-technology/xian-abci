@@ -1,16 +1,10 @@
 import unittest
-from io import BytesIO
 
 import pytest
 from google.protobuf.timestamp_pb2 import Timestamp
 
-from abci.server import ProtocolHandler
-from abci.utils import read_messages
-from tendermint.abci.types_pb2 import (
-    Request,
-    RequestCommit,
+from abci.malachite.v1.types_pb2 import (
     RequestFinalizeBlock,
-    Response,
 )
 from xian.config_paths import resolve_contracts_dir
 from xian.xian_abci import Xian
@@ -21,17 +15,13 @@ NODE_3 = "33" * 32
 NODE_4 = "44" * 32
 
 
-async def deserialize(raw: bytes) -> Response:
-    return next(read_messages(BytesIO(raw), Response))
-
-
 @pytest.mark.usefixtures("node_fixture")
 class ValidatorEpochRebalanceTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.app = await Xian.create(constants=self.constants)
         self.addCleanup(self.app.client.close)
         self.addAsyncCleanup(self.app.close)
-        self.handler = ProtocolHandler(self.app)
+
         self.driver = self.app.client.raw_driver
         contracts_dir = resolve_contracts_dir()
 
@@ -69,25 +59,19 @@ class ValidatorEpochRebalanceTests(unittest.IsolatedAsyncioTestCase):
         )
         self.membership = self.app.client.get_contract_proxy("validators")
 
-    def create_finalize_block_request(self, height: int) -> Request:
+    def create_finalize_block_request(self, height: int) -> RequestFinalizeBlock:
         timestamp = Timestamp()
         timestamp.seconds = height
-        return Request(
-            finalize_block=RequestFinalizeBlock(
-                height=height,
-                time=timestamp,
-                txs=[],
-                hash=f"block-{height}".encode("utf-8"),
-            )
+        return RequestFinalizeBlock(
+            height=height,
+            time=timestamp,
+            txs=[],
+            hash=f"block-{height}".encode("utf-8"),
         )
 
     async def finalize_block(self, height: int):
-        raw = await self.handler.process(
-            "finalize_block",
-            self.create_finalize_block_request(height),
-        )
-        response = await deserialize(raw)
-        await self.handler.process("commit", Request(commit=RequestCommit()))
+        response = await self.app._finalize_block(self.create_finalize_block_request(height))
+        await self.app.commit()
         return response
 
     async def test_finalize_block_runs_epoch_rebalance_without_user_transaction(
@@ -135,6 +119,6 @@ class ValidatorEpochRebalanceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.membership.powers[challenger], 21)
         self.assertEqual(self.driver.get("validators.last_rebalance_epoch"), 1)
         self.assertNotEqual(
-            before.finalize_block.app_hash,
-            after.finalize_block.app_hash,
+            before.app_hash,
+            after.app_hash,
         )

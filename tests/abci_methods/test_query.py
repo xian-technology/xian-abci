@@ -5,7 +5,6 @@ import os
 import threading
 import unittest
 from datetime import UTC, datetime
-from io import BytesIO
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -13,9 +12,7 @@ from contracting.storage.driver import SOURCE_KEY, XIAN_VM_V1_IR_KEY
 from xian_runtime_types.decimal import ContractingDecimal
 from xian_runtime_types.time import Datetime
 
-from abci.server import ProtocolHandler
-from abci.utils import read_messages
-from tendermint.abci.types_pb2 import Request, RequestQuery, Response
+from abci.malachite.v1.types_pb2 import RequestQuery
 from xian.simulator import PreparedSimulation
 from xian.utils.block import set_latest_block, stage_latest_block
 from xian.xian_abci import Xian
@@ -419,10 +416,6 @@ class _FakeBDS:
         }
 
 
-async def deserialize(raw: bytes) -> Response:
-    return next(read_messages(BytesIO(raw), Response))
-
-
 @pytest.mark.usefixtures("node_fixture")
 class TestQuery(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -455,35 +448,28 @@ class TestQuery(unittest.IsolatedAsyncioTestCase):
             ContractingDecimal("123.45"),
         )
         self.app.client.raw_driver.set("chi_cost.S:value", 20)
-        self.handler = ProtocolHandler(self.app)
 
     async def asyncTearDown(self):
         self._perf_env.stop()
 
-    async def process_request(self, req):
-        raw = await self.handler.process("query", req)
-        return await deserialize(raw)
-
     async def test_get_query(self):
-        response = await self.process_request(
-            Request(query=RequestQuery(path=f"/get/currency.balances:{ACCOUNT}"))
-        )
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        self.assertEqual(response.query.info, "decimal")
+        response = await self.app.query(RequestQuery(path=f"/get/currency.balances:{ACCOUNT}"))
+        self.assertEqual(response.code, self.constants.OkCode)
+        self.assertEqual(response.info, "decimal")
         self.assertEqual(
-            response.query.key,
+            response.key,
             f"currency.balances:{ACCOUNT}".encode("utf-8"),
         )
-        self.assertEqual(response.query.value, b"123.45")
+        self.assertEqual(response.value, b"123.45")
 
     async def test_get_uses_the_entire_state_key_including_slashes(self):
         key = f"currency.balances:{ACCOUNT}/savings//2026/"
         self.app.client.raw_driver.set(key, 17)
         self.app.client.raw_driver.commit()
-        response = await self.process_request(Request(query=RequestQuery(path=f"/get/{key}")))
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        self.assertEqual(response.query.value, b"17")
-        self.assertEqual(response.query.key, key.encode())
+        response = await self.app.query(RequestQuery(path=f"/get/{key}"))
+        self.assertEqual(response.code, self.constants.OkCode)
+        self.assertEqual(response.value, b"17")
+        self.assertEqual(response.key, key.encode())
 
     async def test_query_height_uses_durable_marker_not_mirror_or_pending_block(self):
         driver = self.app.client.raw_driver
@@ -500,17 +486,15 @@ class TestQuery(unittest.IsolatedAsyncioTestCase):
 
         for requested_height in (0, 12):
             with self.subTest(height=requested_height):
-                response = await self.process_request(
-                    Request(
-                        query=RequestQuery(
-                            path=f"/get/currency.balances:{ACCOUNT}",
-                            height=requested_height,
-                        )
+                response = await self.app.query(
+                    RequestQuery(
+                        path=f"/get/currency.balances:{ACCOUNT}",
+                        height=requested_height,
                     )
                 )
-                self.assertEqual(response.query.code, self.constants.OkCode)
-                self.assertEqual(response.query.height, 12)
-                self.assertEqual(response.query.value, b"123.45")
+                self.assertEqual(response.code, self.constants.OkCode)
+                self.assertEqual(response.height, 12)
+                self.assertEqual(response.value, b"123.45")
 
     async def test_query_rejects_unavailable_heights_and_proofs_before_dispatch(self):
         driver = self.app.client.raw_driver
@@ -524,20 +508,18 @@ class TestQuery(unittest.IsolatedAsyncioTestCase):
         ]:
             with self.subTest(height=requested_height, prove=prove):
                 with patch("xian.methods.query._execute_query", new_callable=AsyncMock) as dispatch:
-                    response = await self.process_request(
-                        Request(
-                            query=RequestQuery(
-                                path=f"/get/currency.balances:{ACCOUNT}",
-                                height=requested_height,
-                                prove=prove,
-                            )
+                    response = await self.app.query(
+                        RequestQuery(
+                            path=f"/get/currency.balances:{ACCOUNT}",
+                            height=requested_height,
+                            prove=prove,
                         )
                     )
                 dispatch.assert_not_awaited()
-                self.assertEqual(response.query.code, self.constants.ErrorCode)
-                self.assertEqual(response.query.height, 12)
-                self.assertEqual(response.query.value, b"")
-                self.assertIn(message, response.query.log)
+                self.assertEqual(response.code, self.constants.ErrorCode)
+                self.assertEqual(response.height, 12)
+                self.assertEqual(response.value, b"")
+                self.assertIn(message, response.log)
 
     async def test_query_errors_include_committed_height(self):
         driver = self.app.client.raw_driver
@@ -545,14 +527,14 @@ class TestQuery(unittest.IsolatedAsyncioTestCase):
         driver.commit()
         for path in ("/unknown_route", "/get"):
             with self.subTest(path=path):
-                response = await self.process_request(Request(query=RequestQuery(path=path)))
-                self.assertEqual(response.query.code, self.constants.ErrorCode)
-                self.assertEqual(response.query.height, 12)
+                response = await self.app.query(RequestQuery(path=path))
+                self.assertEqual(response.code, self.constants.ErrorCode)
+                self.assertEqual(response.height, 12)
 
     async def test_query_initial_height_is_zero(self):
-        response = await self.process_request(Request(query=RequestQuery(path="/health")))
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        self.assertEqual(response.query.height, 0)
+        response = await self.app.query(RequestQuery(path="/health"))
+        self.assertEqual(response.code, self.constants.OkCode)
+        self.assertEqual(response.height, 0)
 
     async def test_get_query_preserves_boolean_type(self):
         self.app.client.raw_driver.set(
@@ -560,16 +542,14 @@ class TestQuery(unittest.IsolatedAsyncioTestCase):
             True,
         )
 
-        response = await self.process_request(
-            Request(query=RequestQuery(path=f"/get/currency.signers:{ACCOUNT}"))
-        )
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        self.assertEqual(response.query.info, "bool")
+        response = await self.app.query(RequestQuery(path=f"/get/currency.signers:{ACCOUNT}"))
+        self.assertEqual(response.code, self.constants.OkCode)
+        self.assertEqual(response.info, "bool")
         self.assertEqual(
-            response.query.key,
+            response.key,
             f"currency.signers:{ACCOUNT}".encode("utf-8"),
         )
-        self.assertEqual(response.query.value, b"True")
+        self.assertEqual(response.value, b"True")
 
     async def test_keys_query_paginates_and_caps_results(self):
         prefix = "paging.hash"
@@ -580,18 +560,14 @@ class TestQuery(unittest.IsolatedAsyncioTestCase):
             )
         self.app.client.raw_driver.commit()
 
-        first_page = await self.process_request(
-            Request(query=RequestQuery(path=f"/keys/{prefix}/limit=2"))
-        )
-        second_page = await self.process_request(
-            Request(query=RequestQuery(path=f"/keys/{prefix}/limit=2/after=bob"))
-        )
+        first_page = await self.app.query(RequestQuery(path=f"/keys/{prefix}/limit=2"))
+        second_page = await self.app.query(RequestQuery(path=f"/keys/{prefix}/limit=2/after=bob"))
 
-        first_payload = json.loads(first_page.query.value)
-        second_payload = json.loads(second_page.query.value)
+        first_payload = json.loads(first_page.value)
+        second_payload = json.loads(second_page.value)
 
-        self.assertEqual(first_page.query.code, self.constants.OkCode)
-        self.assertEqual(first_page.query.info, "dict")
+        self.assertEqual(first_page.code, self.constants.OkCode)
+        self.assertEqual(first_page.info, "dict")
         self.assertEqual(first_payload["prefix"], prefix)
         self.assertEqual(first_payload["items"], ["alice", "bob"])
         self.assertEqual(first_payload["next_after"], "bob")
@@ -617,9 +593,9 @@ class TestQuery(unittest.IsolatedAsyncioTestCase):
         items = []
         for limit in (1, 1, 2, 1):
             path = f"/keys/{prefix}/limit={limit}{after}"
-            response = await self.process_request(Request(query=RequestQuery(path=path)))
-            self.assertEqual(response.query.code, self.constants.OkCode)
-            payload = json.loads(response.query.value)
+            response = await self.app.query(RequestQuery(path=path))
+            self.assertEqual(response.code, self.constants.OkCode)
+            payload = json.loads(response.value)
             items.extend(payload["items"])
             after = f"/after={payload['next_after']}"
 
@@ -636,18 +612,16 @@ class TestQuery(unittest.IsolatedAsyncioTestCase):
         path = f"/keys/{prefix}/limit=1"
         items = []
         for _ in suffixes:
-            result = await self.process_request(Request(query=RequestQuery(path=path)))
-            self.assertEqual(result.query.code, self.constants.OkCode)
-            page = json.loads(result.query.value)
+            result = await self.app.query(RequestQuery(path=path))
+            self.assertEqual(result.code, self.constants.OkCode)
+            page = json.loads(result.value)
             items.extend(page["items"])
             path = f"/keys/{prefix}/limit=1/after_hex={page['next_after_hex']}"
         self.assertEqual(items, suffixes)
         self.assertIsNone(page["next_after_hex"])
 
-        legacy = await self.process_request(
-            Request(query=RequestQuery(path=f"/keys/{prefix}/limit=1/after=a%2Fb"))
-        )
-        self.assertEqual(json.loads(legacy.query.value)["items"], ["a/b"])
+        legacy = await self.app.query(RequestQuery(path=f"/keys/{prefix}/limit=1/after=a%2Fb"))
+        self.assertEqual(json.loads(legacy.value)["items"], ["a/b"])
 
         for invalid in (
             "after_hex=",
@@ -656,10 +630,8 @@ class TestQuery(unittest.IsolatedAsyncioTestCase):
             "after_hex=646f6e65",
             f"after=a%2Fb/after_hex={f'{prefix}:a/b'.encode().hex()}",
         ):
-            rejected = await self.process_request(
-                Request(query=RequestQuery(path=f"/keys/{prefix}/{invalid}"))
-            )
-            self.assertEqual(rejected.query.code, self.constants.ErrorCode)
+            rejected = await self.app.query(RequestQuery(path=f"/keys/{prefix}/{invalid}"))
+            self.assertEqual(rejected.code, self.constants.ErrorCode)
 
     async def test_unbond_queries_use_one_bounded_page_and_report_legacy_overflow(self):
         from xian_vm_core import execute_tx
@@ -669,58 +641,46 @@ class TestQuery(unittest.IsolatedAsyncioTestCase):
         for unbond_id in range(1, 102):
             driver.set(f"validators.pending_unbonds:{unbond_id}", {"owner": "alice", "amount": 1})
         with patch("xian.methods.query.execute_tx", wraps=execute_tx) as run:
-            legacy = await self.process_request(
-                Request(query=RequestQuery(path="/validators_pending_unbonds/alice"))
-            )
-            self.assertEqual(legacy.query.code, self.constants.ErrorCode)
-            self.assertIn("validators_pending_unbonds_page", legacy.query.log)
+            legacy = await self.app.query(RequestQuery(path="/validators_pending_unbonds/alice"))
+            self.assertEqual(legacy.code, self.constants.ErrorCode)
+            self.assertIn("validators_pending_unbonds_page", legacy.log)
             self.assertEqual(run.call_count, 1)
 
-            first = await self.process_request(
-                Request(query=RequestQuery(path="/validators_pending_unbonds_page/alice/limit=100"))
+            first = await self.app.query(
+                RequestQuery(path="/validators_pending_unbonds_page/alice/limit=100")
             )
-            page = json.loads(first.query.value)
-            self.assertEqual(first.query.code, self.constants.OkCode)
+            page = json.loads(first.value)
+            self.assertEqual(first.code, self.constants.OkCode)
             self.assertEqual(len(page["unbonds"]), 100)
             self.assertEqual(page["next_cursor"], 101)
             self.assertEqual(run.call_count, 2)
 
-            second = await self.process_request(
-                Request(
-                    query=RequestQuery(path="/validators_pending_unbonds_page/alice/cursor=101")
-                )
+            second = await self.app.query(
+                RequestQuery(path="/validators_pending_unbonds_page/alice/cursor=101")
             )
-            page = json.loads(second.query.value)
+            page = json.loads(second.value)
             self.assertEqual([item["unbond_id"] for item in page["unbonds"]], [101])
             self.assertIsNone(page["next_cursor"])
             self.assertEqual(run.call_count, 3)
 
-            smallest = await self.process_request(
-                Request(
-                    query=RequestQuery(
-                        path="/validators_pending_unbonds_page/alice/cursor=1/limit=0"
-                    )
-                )
+            smallest = await self.app.query(
+                RequestQuery(path="/validators_pending_unbonds_page/alice/cursor=1/limit=0")
             )
             self.assertEqual(
-                [item["unbond_id"] for item in json.loads(smallest.query.value)["unbonds"]], [1]
+                [item["unbond_id"] for item in json.loads(smallest.value)["unbonds"]], [1]
             )
             self.assertEqual(run.call_count, 4)
 
     async def test_unbond_page_rejects_invalid_cursor_instead_of_silent_empty_result(self):
         for cursor in (0, -1, "bogus", 999):
             with self.subTest(cursor=cursor):
-                response = await self.process_request(
-                    Request(
-                        query=RequestQuery(
-                            path=f"/validators_pending_unbonds_page/alice/cursor={cursor}"
-                        )
-                    )
+                response = await self.app.query(
+                    RequestQuery(path=f"/validators_pending_unbonds_page/alice/cursor={cursor}")
                 )
-                self.assertEqual(response.query.code, self.constants.ErrorCode)
-                self.assertIn("cursor", response.query.log)
+                self.assertEqual(response.code, self.constants.ErrorCode)
+                self.assertIn("cursor", response.log)
                 if cursor != 999:
-                    self.assertIn("positive integer", response.query.log)
+                    self.assertIn("positive integer", response.log)
 
     async def test_simulate_tx_query(self):
         payload = {
@@ -731,14 +691,12 @@ class TestQuery(unittest.IsolatedAsyncioTestCase):
         }
         encoded_payload = json.dumps(payload).encode("utf-8").hex()
 
-        response = await self.process_request(
-            Request(query=RequestQuery(path=f"/simulate_tx/{encoded_payload}"))
-        )
-        result = json.loads(response.query.value)
+        response = await self.app.query(RequestQuery(path=f"/simulate_tx/{encoded_payload}"))
+        result = json.loads(response.value)
 
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        self.assertEqual(response.query.info, "dict")
-        self.assertEqual(response.query.key, encoded_payload.encode("utf-8"))
+        self.assertEqual(response.code, self.constants.OkCode)
+        self.assertEqual(response.info, "dict")
+        self.assertEqual(response.key, encoded_payload.encode("utf-8"))
         self.assertEqual(result["status"], self.constants.OkCode)
         self.assertEqual(result["payload"], payload)
         self.assertEqual(result["result"], {"__fixed__": "123.45"})
@@ -767,12 +725,10 @@ class TestQuery(unittest.IsolatedAsyncioTestCase):
         payload = {"sender": "alice", "contract": "con_height", "function": "gated", "kwargs": {}}
         encoded = json.dumps(payload).encode().hex()
 
-        response = await self.process_request(
-            Request(query=RequestQuery(path=f"/simulate_tx/{encoded}"))
-        )
-        result = json.loads(response.query.value)
+        response = await self.app.query(RequestQuery(path=f"/simulate_tx/{encoded}"))
+        result = json.loads(response.value)
 
-        self.assertEqual(response.query.height, 100)
+        self.assertEqual(response.height, 100)
         self.assertEqual(result["status"], 0, result)
         self.assertEqual(result["result"], {"height": 100, "year": 2024})
 
@@ -798,9 +754,7 @@ class TestQuery(unittest.IsolatedAsyncioTestCase):
         encoded_payload = json.dumps(payload).encode("utf-8").hex()
         with patch.object(PreparedSimulation, "run_in_rust", slow_run):
             query_task = asyncio.create_task(
-                self.process_request(
-                    Request(query=RequestQuery(path=f"/simulate_tx/{encoded_payload}"))
-                )
+                self.app.query(RequestQuery(path=f"/simulate_tx/{encoded_payload}"))
             )
             await asyncio.wait_for(asyncio.to_thread(worker_started.wait, 5), timeout=5)
             try:
@@ -810,8 +764,8 @@ class TestQuery(unittest.IsolatedAsyncioTestCase):
                 release_worker.set()
             response = await query_task
 
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        self.assertEqual(json.loads(response.query.value), {"status": 0, "result": "done"})
+        self.assertEqual(response.code, self.constants.OkCode)
+        self.assertEqual(json.loads(response.value), {"status": 0, "result": "done"})
         self.assertEqual(captured[0].block_meta, self.app.committed_block_meta())
 
     async def test_simulation_keeps_committed_epoch_and_values_when_next_block_commits(self):
@@ -835,9 +789,7 @@ class TestQuery(unittest.IsolatedAsyncioTestCase):
         payload = {"sender": "alice", "contract": "con_epoch", "function": "read", "kwargs": {}}
         encoded = json.dumps(payload).encode().hex()
         with patch.object(PreparedSimulation, "run_in_rust", delayed):
-            task = asyncio.create_task(
-                self.process_request(Request(query=RequestQuery(path=f"/simulate_tx/{encoded}")))
-            )
+            task = asyncio.create_task(self.app.query(RequestQuery(path=f"/simulate_tx/{encoded}")))
             await asyncio.wait_for(asyncio.to_thread(started.wait, 5), timeout=5)
             try:
                 async with self.app._state_transition_lock:
@@ -850,8 +802,8 @@ class TestQuery(unittest.IsolatedAsyncioTestCase):
                 release.set()
             response = await task
 
-        result = json.loads(response.query.value)
-        self.assertEqual(response.query.height, 99)
+        result = json.loads(response.value)
+        self.assertEqual(response.height, 99)
         self.assertEqual(result["status"], 0, result)
         self.assertEqual(result["result"], {"epoch": 0, "value": 99, "year": 2024})
         self.assertEqual(self.app.committed_block_meta()["height"], 100)
@@ -868,28 +820,26 @@ class TestQuery(unittest.IsolatedAsyncioTestCase):
         }
         encoded_payload = json.dumps(payload).encode("utf-8").hex()
 
-        response = await self.process_request(
-            Request(query=RequestQuery(path=f"/simulate_tx/{encoded_payload}"))
-        )
-        result = json.loads(response.query.value)
+        response = await self.app.query(RequestQuery(path=f"/simulate_tx/{encoded_payload}"))
+        result = json.loads(response.value)
 
-        self.assertEqual(response.query.code, self.constants.OkCode)
+        self.assertEqual(response.code, self.constants.OkCode)
         self.assertEqual(result["status"], self.constants.ErrorCode)
         self.assertIn("disabled", result["result"])
 
     async def test_health_query(self):
-        response = await self.process_request(Request(query=RequestQuery(path="/health")))
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        self.assertEqual(response.query.info, "str")
-        self.assertEqual(response.query.key, b"")
-        self.assertEqual(response.query.value, b"OK")
+        response = await self.app.query(RequestQuery(path="/health"))
+        self.assertEqual(response.code, self.constants.OkCode)
+        self.assertEqual(response.info, "str")
+        self.assertEqual(response.key, b"")
+        self.assertEqual(response.value, b"OK")
 
     async def test_perf_status_query(self):
-        response = await self.process_request(Request(query=RequestQuery(path="/perf_status")))
-        payload = json.loads(response.query.value)
+        response = await self.app.query(RequestQuery(path="/perf_status"))
+        payload = json.loads(response.value)
 
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        self.assertEqual(response.query.info, "json")
+        self.assertEqual(response.code, self.constants.OkCode)
+        self.assertEqual(response.info, "json")
         self.assertEqual(payload["enabled"], False)
         self.assertEqual(payload["recent_blocks"], [])
         self.assertFalse([key for key in payload if key.startswith("parallel_")])
@@ -930,54 +880,46 @@ class TestQuery(unittest.IsolatedAsyncioTestCase):
             },
         )
 
-        policy_response = await self.process_request(
-            Request(query=RequestQuery(path="/validators_policy"))
+        policy_response = await self.app.query(RequestQuery(path="/validators_policy"))
+        active_response = await self.app.query(RequestQuery(path="/validators_active"))
+        validator_response = await self.app.query(RequestQuery(path="/validators_validator/alice"))
+        unbonds_response = await self.app.query(
+            RequestQuery(path="/validators_pending_unbonds/alice")
         )
-        active_response = await self.process_request(
-            Request(query=RequestQuery(path="/validators_active"))
+        votes_response = await self.app.query(
+            RequestQuery(path="/validators_open_votes/limit=25/offset=0")
         )
-        validator_response = await self.process_request(
-            Request(query=RequestQuery(path="/validators_validator/alice"))
-        )
-        unbonds_response = await self.process_request(
-            Request(query=RequestQuery(path="/validators_pending_unbonds/alice"))
-        )
-        votes_response = await self.process_request(
-            Request(query=RequestQuery(path="/validators_open_votes/limit=25/offset=0"))
-        )
-        vote_response = await self.process_request(
-            Request(query=RequestQuery(path="/validators_vote/1"))
-        )
-        vote_records_response = await self.process_request(
-            Request(query=RequestQuery(path="/validators_vote_records/1"))
+        vote_response = await self.app.query(RequestQuery(path="/validators_vote/1"))
+        vote_records_response = await self.app.query(
+            RequestQuery(path="/validators_vote_records/1")
         )
 
-        self.assertEqual(policy_response.query.info, "dict")
+        self.assertEqual(policy_response.info, "dict")
         self.assertEqual(
-            json.loads(policy_response.query.value)["selection_mode"],
+            json.loads(policy_response.value)["selection_mode"],
             "manual",
         )
-        self.assertEqual(active_response.query.info, "list")
+        self.assertEqual(active_response.info, "list")
         self.assertEqual(
-            json.loads(active_response.query.value)[0]["account"],
+            json.loads(active_response.value)[0]["account"],
             "alice",
         )
-        self.assertEqual(validator_response.query.info, "dict")
+        self.assertEqual(validator_response.info, "dict")
         self.assertEqual(
-            json.loads(validator_response.query.value)["total_bond"],
+            json.loads(validator_response.value)["total_bond"],
             150,
         )
-        self.assertEqual(unbonds_response.query.info, "list")
+        self.assertEqual(unbonds_response.info, "list")
         self.assertEqual(
-            json.loads(unbonds_response.query.value)[0]["unbond_id"],
+            json.loads(unbonds_response.value)[0]["unbond_id"],
             4,
         )
-        self.assertEqual(votes_response.query.info, "list")
-        self.assertEqual(vote_response.query.info, "dict")
-        self.assertEqual(json.loads(vote_response.query.value)["proposal_id"], 1)
-        self.assertEqual(vote_records_response.query.info, "list")
+        self.assertEqual(votes_response.info, "list")
+        self.assertEqual(vote_response.info, "dict")
+        self.assertEqual(json.loads(vote_response.value)["proposal_id"], 1)
+        self.assertEqual(vote_records_response.info, "list")
         self.assertEqual(
-            json.loads(vote_records_response.query.value),
+            json.loads(vote_records_response.value),
             [
                 {
                     "proposal_id": 1,
@@ -994,7 +936,7 @@ class TestQuery(unittest.IsolatedAsyncioTestCase):
             ],
         )
         self.assertEqual(
-            json.loads(votes_response.query.value),
+            json.loads(votes_response.value),
             [
                 {
                     "proposal_id": 1,
@@ -1007,32 +949,26 @@ class TestQuery(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_get_next_nonce_query(self):
-        response = await self.process_request(
-            Request(query=RequestQuery(path=f"/get_next_nonce/{ACCOUNT}"))
-        )
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        self.assertEqual(response.query.info, "int")
-        self.assertEqual(response.query.key, ACCOUNT.encode("utf-8"))
-        self.assertEqual(response.query.value, b"0")
+        response = await self.app.query(RequestQuery(path=f"/get_next_nonce/{ACCOUNT}"))
+        self.assertEqual(response.code, self.constants.OkCode)
+        self.assertEqual(response.info, "int")
+        self.assertEqual(response.key, ACCOUNT.encode("utf-8"))
+        self.assertEqual(response.value, b"0")
 
     async def test_get_next_nonce_query_uses_committed_nonce(self):
         self.app.nonce_storage.set_nonce(ACCOUNT, 9)
         self.app.client.raw_driver.commit()
 
-        response = await self.process_request(
-            Request(query=RequestQuery(path=f"/get_next_nonce/{ACCOUNT}"))
-        )
+        response = await self.app.query(RequestQuery(path=f"/get_next_nonce/{ACCOUNT}"))
 
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        self.assertEqual(response.query.value, b"10")
+        self.assertEqual(response.code, self.constants.OkCode)
+        self.assertEqual(response.value, b"10")
 
     async def test_contract_source_query(self):
-        response = await self.process_request(
-            Request(query=RequestQuery(path="/contract_source/currency"))
-        )
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        self.assertEqual(response.query.info, "str")
-        source = response.query.value.decode("utf-8")
+        response = await self.app.query(RequestQuery(path="/contract_source/currency"))
+        self.assertEqual(response.code, self.constants.OkCode)
+        self.assertEqual(response.info, "str")
+        source = response.value.decode("utf-8")
         self.assertIn("@export", source)
         self.assertNotIn("@__export", source)
 
@@ -1040,13 +976,11 @@ class TestQuery(unittest.IsolatedAsyncioTestCase):
         driver = self.app.client.raw_driver
         driver.set("currency.__submitted__", Datetime(2026, 1, 2, 3, 4, 5))
         driver.commit()
-        response = await self.process_request(
-            Request(query=RequestQuery(path="/contract_info/currency"))
-        )
+        response = await self.app.query(RequestQuery(path="/contract_info/currency"))
 
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        self.assertEqual(response.query.info, "dict")
-        payload = json.loads(response.query.value)
+        self.assertEqual(response.code, self.constants.OkCode)
+        self.assertEqual(response.info, "dict")
+        payload = json.loads(response.value)
         self.assertEqual(payload["name"], "currency")
         self.assertEqual(payload["developer"], "sys")
         self.assertTrue(payload["has_source"])
@@ -1057,30 +991,24 @@ class TestQuery(unittest.IsolatedAsyncioTestCase):
         driver.set("currency.__submitted__", Datetime(2026, 1, 2))
         driver.set("validators.__submitted__", Datetime(2026, 1, 1))
         driver.commit()
-        response = await self.process_request(Request(query=RequestQuery(path="/contracts")))
-        items = json.loads(response.query.value)["items"]
+        response = await self.app.query(RequestQuery(path="/contracts"))
+        items = json.loads(response.value)["items"]
         names = [item["name"] for item in items]
         self.assertLess(names.index("currency"), names.index("validators"))
 
     async def test_contract_code_query_is_removed(self):
-        response = await self.process_request(
-            Request(query=RequestQuery(path="/contract_code/currency"))
-        )
-        self.assertEqual(response.query.code, self.constants.ErrorCode)
+        response = await self.app.query(RequestQuery(path="/contract_code/currency"))
+        self.assertEqual(response.code, self.constants.ErrorCode)
 
     async def test_contract_query_alias_is_removed(self):
-        response = await self.process_request(
-            Request(query=RequestQuery(path="/contract/currency"))
-        )
-        self.assertEqual(response.query.code, self.constants.ErrorCode)
+        response = await self.app.query(RequestQuery(path="/contract/currency"))
+        self.assertEqual(response.code, self.constants.ErrorCode)
 
     async def test_contract_ir_query(self):
-        response = await self.process_request(
-            Request(query=RequestQuery(path="/contract_ir/currency"))
-        )
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        self.assertEqual(response.query.info, "str")
-        vm_ir = json.loads(response.query.value.decode("utf-8"))
+        response = await self.app.query(RequestQuery(path="/contract_ir/currency"))
+        self.assertEqual(response.code, self.constants.OkCode)
+        self.assertEqual(response.info, "str")
+        vm_ir = json.loads(response.value.decode("utf-8"))
         self.assertEqual(vm_ir["vm_profile"], "xian_vm_v2")
 
     async def test_contract_methods_query(self):
@@ -1090,13 +1018,11 @@ class TestQuery(unittest.IsolatedAsyncioTestCase):
             value="@export\ndef fake_method(value: str):\n    return value\n",
         )
 
-        response = await self.process_request(
-            Request(query=RequestQuery(path="/contract_methods/currency"))
-        )
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        self.assertEqual(response.query.info, "dict")
+        response = await self.app.query(RequestQuery(path="/contract_methods/currency"))
+        self.assertEqual(response.code, self.constants.OkCode)
+        self.assertEqual(response.info, "dict")
         self.assertEqual(
-            json.loads(response.query.value),
+            json.loads(response.value),
             {
                 "methods": [
                     {
@@ -1118,13 +1044,11 @@ class TestQuery(unittest.IsolatedAsyncioTestCase):
             value="fake_variable = Variable()\n",
         )
 
-        response = await self.process_request(
-            Request(query=RequestQuery(path="/contract_vars/currency"))
-        )
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        self.assertEqual(response.query.info, "dict")
+        response = await self.app.query(RequestQuery(path="/contract_vars/currency"))
+        self.assertEqual(response.code, self.constants.OkCode)
+        self.assertEqual(response.info, "dict")
         self.assertEqual(
-            json.loads(response.query.value),
+            json.loads(response.value),
             {
                 "variables": [],
                 "hashes": ["balances"],
@@ -1148,17 +1072,13 @@ def fallback(value: list[int]):
 """.strip(),
         )
 
-        methods_response = await self.process_request(
-            Request(query=RequestQuery(path="/contract_methods/currency"))
-        )
-        vars_response = await self.process_request(
-            Request(query=RequestQuery(path="/contract_vars/currency"))
-        )
+        methods_response = await self.app.query(RequestQuery(path="/contract_methods/currency"))
+        vars_response = await self.app.query(RequestQuery(path="/contract_vars/currency"))
 
-        self.assertEqual(methods_response.query.code, self.constants.OkCode)
-        self.assertEqual(methods_response.query.info, "dict")
+        self.assertEqual(methods_response.code, self.constants.OkCode)
+        self.assertEqual(methods_response.info, "dict")
         self.assertEqual(
-            json.loads(methods_response.query.value),
+            json.loads(methods_response.value),
             {
                 "methods": [
                     {
@@ -1168,10 +1088,10 @@ def fallback(value: list[int]):
                 ]
             },
         )
-        self.assertEqual(vars_response.query.code, self.constants.OkCode)
-        self.assertEqual(vars_response.query.info, "dict")
+        self.assertEqual(vars_response.code, self.constants.OkCode)
+        self.assertEqual(vars_response.info, "dict")
         self.assertEqual(
-            json.loads(vars_response.query.value),
+            json.loads(vars_response.value),
             {
                 "variables": ["owner"],
                 "hashes": ["balances"],
@@ -1213,11 +1133,11 @@ def fallback(value: list[int]):
             "hashes": ["routes"],
         }
 
-        ir_methods_response = await self.process_request(
-            Request(query=RequestQuery(path="/contract_methods/con_metadata_matrix"))
+        ir_methods_response = await self.app.query(
+            RequestQuery(path="/contract_methods/con_metadata_matrix")
         )
-        ir_vars_response = await self.process_request(
-            Request(query=RequestQuery(path="/contract_vars/con_metadata_matrix"))
+        ir_vars_response = await self.app.query(
+            RequestQuery(path="/contract_vars/con_metadata_matrix")
         )
 
         self.app.client.raw_driver.delete(
@@ -1226,11 +1146,11 @@ def fallback(value: list[int]):
                 XIAN_VM_V1_IR_KEY,
             )
         )
-        source_methods_response = await self.process_request(
-            Request(query=RequestQuery(path="/contract_methods/con_metadata_matrix"))
+        source_methods_response = await self.app.query(
+            RequestQuery(path="/contract_methods/con_metadata_matrix")
         )
-        source_vars_response = await self.process_request(
-            Request(query=RequestQuery(path="/contract_vars/con_metadata_matrix"))
+        source_vars_response = await self.app.query(
+            RequestQuery(path="/contract_vars/con_metadata_matrix")
         )
 
         for response in (
@@ -1239,35 +1159,35 @@ def fallback(value: list[int]):
             source_methods_response,
             source_vars_response,
         ):
-            self.assertEqual(response.query.code, self.constants.OkCode)
-            self.assertEqual(response.query.info, "dict")
+            self.assertEqual(response.code, self.constants.OkCode)
+            self.assertEqual(response.info, "dict")
 
         self.assertEqual(
-            json.loads(ir_methods_response.query.value),
+            json.loads(ir_methods_response.value),
             expected_methods,
         )
         self.assertEqual(
-            json.loads(source_methods_response.query.value),
+            json.loads(source_methods_response.value),
             expected_methods,
         )
         self.assertEqual(
-            json.loads(ir_vars_response.query.value),
+            json.loads(ir_vars_response.value),
             expected_vars,
         )
         self.assertEqual(
-            json.loads(source_vars_response.query.value),
+            json.loads(source_vars_response.value),
             expected_vars,
         )
 
     async def test_state_patches_query_uses_bds(self):
         self.app.bds_enabled = True
         self.app.bds = _FakeBDS()
-        response = await self.process_request(Request(query=RequestQuery(path="/state_patches")))
+        response = await self.app.query(RequestQuery(path="/state_patches"))
 
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        self.assertEqual(response.query.info, "list")
+        self.assertEqual(response.code, self.constants.OkCode)
+        self.assertEqual(response.info, "list")
 
-        result = json.loads(response.query.value)
+        result = json.loads(response.value)
         self.assertIsInstance(result, list)
         self.assertEqual(result[0]["hash"], "PATCH-1")
         self.assertEqual(result[0]["block_height"], 12)
@@ -1281,17 +1201,13 @@ def fallback(value: list[int]):
         stage_latest_block(driver, block_hash=b"1" * 32, height=12, nanos=1)
         driver.commit()
         for suffix in ("", "/bad", "/" + "f" * 33, "/" + "G" * 32, "/" + "d" * 32 + "/extra"):
-            response = await self.process_request(
-                Request(query=RequestQuery(path="/bds_readiness" + suffix))
-            )
-            self.assertEqual(response.query.code, self.constants.ErrorCode)
+            response = await self.app.query(RequestQuery(path="/bds_readiness" + suffix))
+            self.assertEqual(response.code, self.constants.ErrorCode)
         self.app.bds.graphql_readiness.assert_not_awaited()
         probe = "d" * 32
-        response = await self.process_request(
-            Request(query=RequestQuery(path="/bds_readiness/" + probe))
-        )
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        self.assertEqual(json.loads(response.query.value), {"ready": False})
+        response = await self.app.query(RequestQuery(path="/bds_readiness/" + probe))
+        self.assertEqual(response.code, self.constants.OkCode)
+        self.assertEqual(json.loads(response.value), {"ready": False})
         self.app.bds.graphql_readiness.assert_awaited_once_with(
             probe=probe, current_block_height=12
         )
@@ -1304,10 +1220,10 @@ def fallback(value: list[int]):
         stage_latest_block(driver, block_hash=b"1" * 32, height=12, nanos=1)
         driver.commit()
 
-        response = await self.process_request(Request(query=RequestQuery(path="/bds_status")))
-        self.assertEqual(response.query.code, self.constants.OkCode)
+        response = await self.app.query(RequestQuery(path="/bds_status"))
+        self.assertEqual(response.code, self.constants.OkCode)
 
-        status = json.loads(response.query.value)
+        status = json.loads(response.value)
         self.assertTrue(status["worker_running"])
         self.assertEqual(status["spool_pending_count"], 2)
         self.assertEqual(status["height_lag"], 2)
@@ -1317,10 +1233,8 @@ def fallback(value: list[int]):
             "2026-01-01T00:00:10+00:00",
         )
 
-        response = await self.process_request(
-            Request(query=RequestQuery(path="/bds_spool/limit=10/offset=0"))
-        )
-        self.assertEqual(response.query.code, self.constants.OkCode)
+        response = await self.app.query(RequestQuery(path="/bds_spool/limit=10/offset=0"))
+        self.assertEqual(response.code, self.constants.OkCode)
 
     async def test_slow_indexer_query_does_not_block_consensus_check_tx(self):
         self.app.bds_enabled = True
@@ -1333,9 +1247,7 @@ def fallback(value: list[int]):
             return []
 
         self.app.bds.get_blocks = blocked
-        task = asyncio.create_task(
-            self.process_request(Request(query=RequestQuery(path="/blocks")))
-        )
+        task = asyncio.create_task(self.app.query(RequestQuery(path="/blocks")))
         await asyncio.wait_for(started.wait(), timeout=1)
         try:
             response = await asyncio.wait_for(
@@ -1355,10 +1267,10 @@ def fallback(value: list[int]):
         stage_latest_block(driver, block_hash=b"1" * 32, height=14, nanos=1)
         driver.commit()
         set_latest_block(block_hash=b"0" * 32, height=4, nanos=0, storage_home=driver.storage_home)
-        response = await self.process_request(Request(query=RequestQuery(path="/bds_status")))
+        response = await self.app.query(RequestQuery(path="/bds_status"))
 
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        status = json.loads(response.query.value)
+        self.assertEqual(response.code, self.constants.OkCode)
+        status = json.loads(response.value)
         self.assertEqual(status["current_block_height"], 14)
         self.assertEqual(status["height_lag"], 4)
 
@@ -1366,67 +1278,53 @@ def fallback(value: list[int]):
         self.app.bds_enabled = True
         self.app.bds = _FakeBDS()
 
-        response = await self.process_request(
-            Request(query=RequestQuery(path="/blocks/limit=5/offset=0"))
-        )
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        self.assertEqual(json.loads(response.query.value)[0]["height"], 12)
+        response = await self.app.query(RequestQuery(path="/blocks/limit=5/offset=0"))
+        self.assertEqual(response.code, self.constants.OkCode)
+        self.assertEqual(json.loads(response.value)[0]["height"], 12)
 
-        response = await self.process_request(Request(query=RequestQuery(path="/block/12")))
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        self.assertEqual(json.loads(response.query.value)["block_hash"], "BLOCK-12")
+        response = await self.app.query(RequestQuery(path="/block/12"))
+        self.assertEqual(response.code, self.constants.OkCode)
+        self.assertEqual(json.loads(response.value)["block_hash"], "BLOCK-12")
 
-        response = await self.process_request(
-            Request(query=RequestQuery(path="/block_by_hash/BLOCK-12"))
-        )
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        self.assertEqual(json.loads(response.query.value)["height"], 12)
+        response = await self.app.query(RequestQuery(path="/block_by_hash/BLOCK-12"))
+        self.assertEqual(response.code, self.constants.OkCode)
+        self.assertEqual(json.loads(response.value)["height"], 12)
 
-        response = await self.process_request(Request(query=RequestQuery(path="/tx/TX-1")))
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        self.assertEqual(json.loads(response.query.value)["tx_hash"], "TX-1")
+        response = await self.app.query(RequestQuery(path="/tx/TX-1"))
+        self.assertEqual(response.code, self.constants.OkCode)
+        self.assertEqual(json.loads(response.value)["tx_hash"], "TX-1")
 
-        response = await self.process_request(Request(query=RequestQuery(path="/txs_for_block/12")))
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        self.assertEqual(json.loads(response.query.value)[0]["tx_hash"], "TX-12")
+        response = await self.app.query(RequestQuery(path="/txs_for_block/12"))
+        self.assertEqual(response.code, self.constants.OkCode)
+        self.assertEqual(json.loads(response.value)[0]["tx_hash"], "TX-12")
 
-        response = await self.process_request(
-            Request(query=RequestQuery(path="/txs_by_sender/alice"))
-        )
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        self.assertEqual(json.loads(response.query.value)[0]["sender"], "alice")
+        response = await self.app.query(RequestQuery(path="/txs_by_sender/alice"))
+        self.assertEqual(response.code, self.constants.OkCode)
+        self.assertEqual(json.loads(response.value)[0]["sender"], "alice")
 
-        response = await self.process_request(
-            Request(query=RequestQuery(path="/addresses/limit=10/offset=0"))
-        )
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        payload = json.loads(response.query.value)
+        response = await self.app.query(RequestQuery(path="/addresses/limit=10/offset=0"))
+        self.assertEqual(response.code, self.constants.OkCode)
+        payload = json.loads(response.value)
         self.assertTrue(payload["available"])
         self.assertEqual(payload["items"][0]["address"], "alice")
 
-        response = await self.process_request(
-            Request(query=RequestQuery(path="/txs_by_contract/currency"))
-        )
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        self.assertEqual(json.loads(response.query.value)[0]["contract"], "currency")
+        response = await self.app.query(RequestQuery(path="/txs_by_contract/currency"))
+        self.assertEqual(response.code, self.constants.OkCode)
+        self.assertEqual(json.loads(response.value)[0]["contract"], "currency")
 
-        response = await self.process_request(
-            Request(
-                query=RequestQuery(path="/token_balances/alice/limit=10/offset=0/include_zero=true")
-            )
+        response = await self.app.query(
+            RequestQuery(path="/token_balances/alice/limit=10/offset=0/include_zero=true")
         )
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        payload = json.loads(response.query.value)
+        self.assertEqual(response.code, self.constants.OkCode)
+        payload = json.loads(response.value)
         self.assertTrue(payload["available"])
         self.assertEqual(payload["address"], "alice")
         self.assertEqual(payload["items"][0]["contract"], "currency")
         self.assertEqual(payload["items"][0]["balance"], "42")
 
-        response = await self.process_request(
-            Request(query=RequestQuery(path="/token_contracts/limit=10/offset=0"))
-        )
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        payload = json.loads(response.query.value)
+        response = await self.app.query(RequestQuery(path="/token_contracts/limit=10/offset=0"))
+        self.assertEqual(response.code, self.constants.OkCode)
+        payload = json.loads(response.value)
         self.assertTrue(payload["available"])
         self.assertEqual(payload["items"][0]["contract"], "currency")
         self.assertEqual(payload["items"][0]["symbol"], "XIAN")
@@ -1435,50 +1333,40 @@ def fallback(value: list[int]):
         self.app.bds_enabled = True
         self.app.bds = _FakeBDS()
         self.app.bds.index_ready = False
-        response = await self.process_request(
-            Request(query=RequestQuery(path="/token_balances/alice"))
-        )
-        self.assertEqual(response.query.code, self.constants.ErrorCode)
-        self.assertIn("BDS", response.query.log)
-        self.assertFalse(response.query.value)
-        status = await self.process_request(Request(query=RequestQuery(path="/bds_status")))
-        self.assertEqual(status.query.code, self.constants.OkCode)
+        response = await self.app.query(RequestQuery(path="/token_balances/alice"))
+        self.assertEqual(response.code, self.constants.ErrorCode)
+        self.assertIn("BDS", response.log)
+        self.assertFalse(response.value)
+        status = await self.app.query(RequestQuery(path="/bds_status"))
+        self.assertEqual(status.code, self.constants.OkCode)
 
     async def test_state_queries_use_bds(self):
         self.app.bds_enabled = True
         self.app.bds = _FakeBDS()
 
-        response = await self.process_request(
-            Request(query=RequestQuery(path="/state/currency/limit=10/offset=0"))
-        )
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        self.assertEqual(json.loads(response.query.value)[0]["value"], "42")
+        response = await self.app.query(RequestQuery(path="/state/currency/limit=10/offset=0"))
+        self.assertEqual(response.code, self.constants.OkCode)
+        self.assertEqual(json.loads(response.value)[0]["value"], "42")
 
-        response = await self.process_request(
-            Request(query=RequestQuery(path="/state_history/currency.balances:alice"))
-        )
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        self.assertEqual(json.loads(response.query.value)[0]["previous_change_id"], 6)
+        response = await self.app.query(RequestQuery(path="/state_history/currency.balances:alice"))
+        self.assertEqual(response.code, self.constants.OkCode)
+        self.assertEqual(json.loads(response.value)[0]["previous_change_id"], 6)
 
-        response = await self.process_request(
-            Request(query=RequestQuery(path="/state_previous/currency.balances:alice"))
+        response = await self.app.query(
+            RequestQuery(path="/state_previous/currency.balances:alice")
         )
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        payload = json.loads(response.query.value)
+        self.assertEqual(response.code, self.constants.OkCode)
+        payload = json.loads(response.value)
         self.assertEqual(payload["current_value"], "42")
         self.assertEqual(payload["previous_value"], "40")
 
-        response = await self.process_request(
-            Request(query=RequestQuery(path="/state_for_tx/TX-CURRENT"))
-        )
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        self.assertEqual(json.loads(response.query.value)[0]["tx_hash"], "TX-CURRENT")
+        response = await self.app.query(RequestQuery(path="/state_for_tx/TX-CURRENT"))
+        self.assertEqual(response.code, self.constants.OkCode)
+        self.assertEqual(json.loads(response.value)[0]["tx_hash"], "TX-CURRENT")
 
-        response = await self.process_request(
-            Request(query=RequestQuery(path="/state_for_block/12"))
-        )
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        self.assertEqual(json.loads(response.query.value)[0]["block_height"], 12)
+        response = await self.app.query(RequestQuery(path="/state_for_block/12"))
+        self.assertEqual(response.code, self.constants.OkCode)
+        self.assertEqual(json.loads(response.value)[0]["block_height"], 12)
 
     async def test_event_cursor_takes_precedence_over_offset(self):
         self.app.bds_enabled = True
@@ -1492,55 +1380,46 @@ def fallback(value: list[int]):
         ):
             with self.subTest(cursor=cursor):
                 path = f"/events/currency/Transfer/offset=5{cursor}"
-                response = await self.process_request(Request(query=RequestQuery(path=path)))
-                self.assertEqual(response.query.code, self.constants.OkCode)
-                self.assertEqual(json.loads(response.query.value)[0]["id"], expected_id)
+                response = await self.app.query(RequestQuery(path=path))
+                self.assertEqual(response.code, self.constants.OkCode)
+                self.assertEqual(json.loads(response.value)[0]["id"], expected_id)
 
     async def test_event_queries_use_bds(self):
         self.app.bds_enabled = True
         fake_bds = _FakeBDS()
         self.app.bds = fake_bds
 
-        response = await self.process_request(
-            Request(query=RequestQuery(path="/events_for_tx/TX-1"))
-        )
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        self.assertEqual(json.loads(response.query.value)[0]["event"], "Transfer")
+        response = await self.app.query(RequestQuery(path="/events_for_tx/TX-1"))
+        self.assertEqual(response.code, self.constants.OkCode)
+        self.assertEqual(json.loads(response.value)[0]["event"], "Transfer")
 
-        response = await self.process_request(
-            Request(query=RequestQuery(path="/events/currency/Transfer"))
-        )
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        self.assertEqual(json.loads(response.query.value)[0]["contract"], "currency")
+        response = await self.app.query(RequestQuery(path="/events/currency/Transfer"))
+        self.assertEqual(response.code, self.constants.OkCode)
+        self.assertEqual(json.loads(response.value)[0]["contract"], "currency")
 
-        response = await self.process_request(
-            Request(query=RequestQuery(path="/events/currency/Transfer/after_id=41/limit=10"))
+        response = await self.app.query(
+            RequestQuery(path="/events/currency/Transfer/after_id=41/limit=10")
         )
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        payload = json.loads(response.query.value)
+        self.assertEqual(response.code, self.constants.OkCode)
+        payload = json.loads(response.value)
         self.assertEqual(payload[0]["id"], 42)
         self.assertEqual(payload[0]["event"], "Transfer")
 
-        response = await self.process_request(
-            Request(query=RequestQuery(path="/recent_events/limit=25"))
-        )
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        payload = json.loads(response.query.value)
+        response = await self.app.query(RequestQuery(path="/recent_events/limit=25"))
+        self.assertEqual(response.code, self.constants.OkCode)
+        payload = json.loads(response.value)
         self.assertTrue(payload["available"])
         self.assertEqual(payload["items"][0]["tx_hash"], "TX-RECENT")
 
-        response = await self.process_request(
-            Request(
-                query=RequestQuery(
-                    path=(
-                        "/dex_candles/7/interval=5m/limit=25/offset=0"
-                        "/start=1767225600/end=1767312000"
-                    )
+        response = await self.app.query(
+            RequestQuery(
+                path=(
+                    "/dex_candles/7/interval=5m/limit=25/offset=0/start=1767225600/end=1767312000"
                 )
             )
         )
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        payload = json.loads(response.query.value)
+        self.assertEqual(response.code, self.constants.OkCode)
+        payload = json.loads(response.value)
         self.assertTrue(payload["available"])
         self.assertEqual(payload["source"], "xian_pairs_v1")
         self.assertEqual(payload["pair_id"], 7)
@@ -1564,8 +1443,8 @@ def fallback(value: list[int]):
     async def test_retired_shielded_queries_are_unavailable(self):
         for route in ("/shielded_output_tags", "/shielded_wallet_history"):
             with self.subTest(route=route):
-                response = await self.process_request(Request(query=RequestQuery(path=route)))
-                self.assertNotEqual(response.query.code, self.constants.OkCode)
+                response = await self.app.query(RequestQuery(path=route))
+                self.assertNotEqual(response.code, self.constants.OkCode)
 
     async def test_contract_archive_pages_skip_large_maps_and_reject_unbounded_legacy_sort(self):
         driver = self.app.client.raw_driver
@@ -1586,18 +1465,16 @@ def fallback(value: list[int]):
                 yield key, value
 
         with patch.object(driver, "iter_items", counted):
-            legacy = await self.process_request(
-                Request(query=RequestQuery(path="/contracts/limit=1"))
-            )
-            self.assertEqual(legacy.query.code, self.constants.ErrorCode)
-            self.assertIn("contracts_page", legacy.query.log)
+            legacy = await self.app.query(RequestQuery(path="/contracts/limit=1"))
+            self.assertEqual(legacy.code, self.constants.ErrorCode)
+            self.assertIn("contracts_page", legacy.log)
             after = None
             names = []
             for _ in range(10):
                 path = "/contracts_page/limit=25" + (f"/after={after}" if after else "")
-                response = await self.process_request(Request(query=RequestQuery(path=path)))
-                self.assertEqual(response.query.code, self.constants.OkCode)
-                page = json.loads(response.query.value)
+                response = await self.app.query(RequestQuery(path=path))
+                self.assertEqual(response.code, self.constants.OkCode)
+                page = json.loads(response.value)
                 self.assertLessEqual(len(page["items"]), 25)
                 names.extend(row["name"] for row in page["items"])
                 after = page["next_after"]
@@ -1619,20 +1496,18 @@ def fallback(value: list[int]):
                 {"status": "pending" if pending else "approved", "finalized": not pending},
             )
         driver.commit()
-        legacy = await self.process_request(
-            Request(query=RequestQuery(path="/validators_open_votes/limit=1"))
-        )
-        self.assertEqual(legacy.query.code, self.constants.ErrorCode)
-        self.assertIn("validators_open_votes_page", legacy.query.log)
+        legacy = await self.app.query(RequestQuery(path="/validators_open_votes/limit=1"))
+        self.assertEqual(legacy.code, self.constants.ErrorCode)
+        self.assertIn("validators_open_votes_page", legacy.log)
         cursor = None
         found = []
         for _ in range(5):
             path = "/validators_open_votes_page/limit=1" + (
                 f"/cursor={cursor}" if cursor is not None else ""
             )
-            response = await self.process_request(Request(query=RequestQuery(path=path)))
-            self.assertEqual(response.query.code, self.constants.OkCode)
-            page = json.loads(response.query.value)
+            response = await self.app.query(RequestQuery(path=path))
+            self.assertEqual(response.code, self.constants.OkCode)
+            page = json.loads(response.value)
             self.assertLessEqual(len(page["items"]), 1)
             found.extend(item["proposal_id"] for item in page["items"])
             following = page["next_cursor"]
@@ -1651,12 +1526,12 @@ def fallback(value: list[int]):
 
         for offset in ("5", "-1", "invalid"):
             with self.subTest(offset=offset):
-                response = await self.process_request(
-                    Request(query=RequestQuery(path=f"/dex_candles/7/offset={offset}"))
+                response = await self.app.query(
+                    RequestQuery(path=f"/dex_candles/7/offset={offset}")
                 )
-                self.assertEqual(response.query.code, self.constants.ErrorCode)
-                self.assertIn("next_before", response.query.log)
-                self.assertIn("end", response.query.log)
+                self.assertEqual(response.code, self.constants.ErrorCode)
+                self.assertIn("next_before", response.log)
+                self.assertIn("end", response.log)
         self.assertFalse(hasattr(self.app.bds, "dex_candle_call"))
 
     async def test_dex_candles_accept_omitted_or_zero_offsets(self):
@@ -1665,11 +1540,9 @@ def fallback(value: list[int]):
 
         for suffix in ("", "/offset=0", "/offset=+0"):
             with self.subTest(suffix=suffix):
-                response = await self.process_request(
-                    Request(query=RequestQuery(path=f"/dex_candles/7{suffix}"))
-                )
-                self.assertEqual(response.query.code, self.constants.OkCode)
-                self.assertEqual(json.loads(response.query.value)["offset"], 0)
+                response = await self.app.query(RequestQuery(path=f"/dex_candles/7{suffix}"))
+                self.assertEqual(response.code, self.constants.OkCode)
+                self.assertEqual(json.loads(response.value)["offset"], 0)
 
     async def test_contract_listing_query_is_available_without_bds(self):
         self.app.client.submit(
@@ -1680,11 +1553,11 @@ def fallback(value: list[int]):
 
         self.app.client.raw_driver.commit()
 
-        response = await self.process_request(
-            Request(query=RequestQuery(path="/contracts/limit=10/offset=0/sort=name/order=asc"))
+        response = await self.app.query(
+            RequestQuery(path="/contracts/limit=10/offset=0/sort=name/order=asc")
         )
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        payload = json.loads(response.query.value)
+        self.assertEqual(response.code, self.constants.OkCode)
+        payload = json.loads(response.value)
         contract_names = [item["name"] for item in payload["items"]]
         self.assertIn("currency", contract_names)
         self.assertIn("con_token_b", contract_names)
@@ -1695,24 +1568,18 @@ def fallback(value: list[int]):
         self.app.bds_enabled = True
         self.app.bds = _FakeBDS()
 
-        response = await self.process_request(
-            Request(query=RequestQuery(path="/state_patches_for_block/12"))
-        )
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        self.assertEqual(json.loads(response.query.value)[0]["hash"], "PATCH-12")
+        response = await self.app.query(RequestQuery(path="/state_patches_for_block/12"))
+        self.assertEqual(response.code, self.constants.OkCode)
+        self.assertEqual(json.loads(response.value)[0]["hash"], "PATCH-12")
 
-        response = await self.process_request(
-            Request(query=RequestQuery(path="/state_patch/PATCH-1"))
-        )
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        self.assertEqual(json.loads(response.query.value)["hash"], "PATCH-1")
+        response = await self.app.query(RequestQuery(path="/state_patch/PATCH-1"))
+        self.assertEqual(response.code, self.constants.OkCode)
+        self.assertEqual(json.loads(response.value)["hash"], "PATCH-1")
 
-        response = await self.process_request(
-            Request(query=RequestQuery(path="/state_changes_for_patch/PATCH-1"))
-        )
-        self.assertEqual(response.query.code, self.constants.OkCode)
+        response = await self.app.query(RequestQuery(path="/state_changes_for_patch/PATCH-1"))
+        self.assertEqual(response.code, self.constants.OkCode)
         self.assertEqual(
-            json.loads(response.query.value)[0]["key"],
+            json.loads(response.value)[0]["key"],
             "currency.balances:alice",
         )
 
@@ -1720,12 +1587,10 @@ def fallback(value: list[int]):
         self.app.bds_enabled = True
         self.app.bds = _FakeBDS()
 
-        response = await self.process_request(
-            Request(query=RequestQuery(path=f"/developer_rewards/{ACCOUNT}"))
-        )
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        self.assertEqual(response.query.info, "dict")
-        payload = json.loads(response.query.value)
+        response = await self.app.query(RequestQuery(path=f"/developer_rewards/{ACCOUNT}"))
+        self.assertEqual(response.code, self.constants.OkCode)
+        self.assertEqual(response.info, "dict")
+        payload = json.loads(response.value)
         self.assertEqual(payload["recipient_key"], ACCOUNT)
         self.assertEqual(payload["total_rewards"], "42.5")
         self.assertEqual(payload["tx_count"], 4)
@@ -1734,12 +1599,10 @@ def fallback(value: list[int]):
         self.app.bds_enabled = True
         self.app.bds = _FakeBDS()
 
-        response = await self.process_request(
-            Request(query=RequestQuery(path="/contract_summary/currency"))
-        )
-        self.assertEqual(response.query.code, self.constants.OkCode)
-        self.assertEqual(response.query.info, "dict")
-        payload = json.loads(response.query.value)
+        response = await self.app.query(RequestQuery(path="/contract_summary/currency"))
+        self.assertEqual(response.code, self.constants.OkCode)
+        self.assertEqual(response.info, "dict")
+        payload = json.loads(response.value)
         self.assertEqual(payload["name"], "currency")
         self.assertEqual(payload["creator"], "alice")
         self.assertEqual(payload["total_rewards"], "18.25")

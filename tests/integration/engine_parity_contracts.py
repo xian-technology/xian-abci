@@ -20,7 +20,7 @@ def genesis_contract_source(name: str) -> str:
     tests = Path(__file__).resolve().parents[1]
     if name in {"currency", "chi_cost"}:
         return (tests / "fixtures/engine_parity/inputs" / f"{name}.s.py").read_text()
-    fixture = tests / "abci_methods/fixtures/.cometbft-fixture/config/genesis.json"
+    fixture = tests / "fixtures/node/config/genesis.json"
     entries = json.loads(fixture.read_bytes())["abci_genesis"]["genesis"]
     return next(entry["value"] for entry in entries if entry["key"] == f"{name}.__source__")
 

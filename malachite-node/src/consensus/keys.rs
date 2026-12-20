@@ -29,7 +29,6 @@ pub enum SignatureSuite {
 
 struct SuiteProperties {
     name: &'static str,
-    key_type: &'static str,
     max_validators: usize,
     public_bytes: usize,
     signature_bytes: usize,
@@ -42,14 +41,12 @@ impl SignatureSuite {
         match self {
             Self::Ed25519 => SuiteProperties {
                 name: "ed25519",
-                key_type: "tendermint/PubKeyEd25519",
                 max_validators: 256,
                 public_bytes: 32,
                 signature_bytes: 64,
             },
             Self::MlDsa65 => SuiteProperties {
                 name: "ml_dsa_65",
-                key_type: "cometbft/PubKeyMlDsa65",
                 max_validators: 64,
                 public_bytes: ML_DSA_PUBLIC_BYTES,
                 signature_bytes: ML_DSA_SIGNATURE_BYTES,
@@ -59,10 +56,6 @@ impl SignatureSuite {
 
     pub const fn genesis_name(self) -> &'static str {
         self.properties().name
-    }
-
-    pub const fn genesis_key_type(self) -> &'static str {
-        self.properties().key_type
     }
 
     pub const fn max_validators(self) -> usize {

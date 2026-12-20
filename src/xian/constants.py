@@ -2,18 +2,16 @@ from pathlib import Path
 
 
 class Constants:
-    COMETBFT_HOME = Path.home() / Path(".cometbft/")
-    COMETBFT_CONFIG = COMETBFT_HOME / Path("config/config.toml")
-    XIAN_CONFIG = COMETBFT_HOME / Path("config/xian.toml")
-    COMETBFT_GENESIS = COMETBFT_HOME / Path("config/genesis.json")
-    STORAGE_HOME = COMETBFT_HOME / Path("xian/")
+    NODE_HOME = Path.home() / ".xian"
+    XIAN_CONFIG = NODE_HOME / Path("config/xian.toml")
+    GENESIS = NODE_HOME / Path("config/genesis.json")
+    STORAGE_HOME = NODE_HOME / Path("xian/")
 
     def __init__(self, home: Path | None = None):
         if home is not None:
-            self.COMETBFT_HOME = home
-            self.COMETBFT_CONFIG = home / "config/config.toml"
+            self.NODE_HOME = home
             self.XIAN_CONFIG = home / "config/xian.toml"
-            self.COMETBFT_GENESIS = home / "config/genesis.json"
+            self.GENESIS = home / "config/genesis.json"
             self.STORAGE_HOME = home / "xian"
 
     NONCE_FILENAME = "__n"

@@ -815,27 +815,6 @@ function markRefreshed(){
 
 function peerRpcUrl(peer){
   if(!peer || typeof peer !== "object") return null;
-  const currentNode = latestStatusSnapshot && latestStatusSnapshot.node_info ? latestStatusSnapshot.node_info : {};
-  const currentMoniker = currentNode.moniker || "";
-  const peerMoniker = (peer.node_info || {}).moniker || "";
-  const activeRpc = normalizeRpcUrl(selectedRpc || defaultRpcUrl);
-  const nodeMatch = /^node-(\d+)$/.exec(currentMoniker);
-  const peerMatch = /^node-(\d+)$/.exec(peerMoniker);
-  if(activeRpc && nodeMatch && peerMatch && !usesMalachite(currentNode)){
-    try{
-      const activeUrl = new URL(activeRpc);
-      if(["127.0.0.1","localhost","::1"].includes(stripHostBrackets(activeUrl.hostname))){
-        const basePort = Number(activeUrl.port || (activeUrl.protocol === "https:" ? 443 : 80));
-        const inferredPort = basePort + (Number(peerMatch[1]) - Number(nodeMatch[1])) * 100;
-        if(inferredPort > 0){
-          return `${activeUrl.protocol}//127.0.0.1:${inferredPort}`;
-        }
-      }
-    }catch(_){
-      /* fall through to advertised peer RPC */
-    }
-  }
-
   const nodeInfo = peer.node_info || {};
   const other = nodeInfo.other || {};
   const rpcAddress = other.rpc_address;
@@ -1090,14 +1069,10 @@ function breadcrumb(items){
   return html + '</div>';
 }
 
-function usesMalachite(nodeInfo){
-  return String(nodeInfo.version || "").startsWith("xian-malachite/");
-}
-
 function consensusVersion(nodeInfo){
   const version = String(nodeInfo.version || "");
   if(!version) return "\u2014";
-  return usesMalachite(nodeInfo) ? "Malachite " + version.slice("xian-malachite/".length) : "CometBFT " + version;
+  return version.replace(/^xian-malachite\//, "Malachite ");
 }
 
 function nodeInfoHtml(nodeInfo, syncInfo){
@@ -1239,8 +1214,7 @@ function renderValidatorPolicy(){
     '<div class="data-row"><span class="data-key">Entry Margin</span><span class="data-val">'+fmtBps(policy.min_bond_margin_bps)+'</span></div>'+
     '<div class="data-row"><span class="data-key">Manual Override</span><span class="data-val">'+escHtml(fmtBool(policy.manual_override_enabled))+'</span></div>'+
     '<div class="data-row"><span class="data-key">Slash Destination</span><span class="data-val">'+copyableValue(policy.slash_destination || "\u2014",{left:14,right:10})+'</span></div>'+
-    '<div class="data-row"><span class="data-key">Duplicate Vote</span><span class="data-val">'+fmtBps(policy.duplicate_vote_slash_bps)+' / '+escHtml(fmtBool(policy.duplicate_vote_jail))+' jail</span></div>'+
-    '<div class="data-row"><span class="data-key">Light Client Attack</span><span class="data-val">'+fmtBps(policy.light_client_attack_slash_bps)+' / '+escHtml(fmtBool(policy.light_client_attack_jail))+' jail</span></div>';
+    '<div class="data-row"><span class="data-key">Duplicate Vote</span><span class="data-val">'+fmtBps(policy.duplicate_vote_slash_bps)+' / '+escHtml(fmtBool(policy.duplicate_vote_jail))+' jail</span></div>';
 }
 
 function renderValidatorVotes(){

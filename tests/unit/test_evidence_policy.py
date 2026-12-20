@@ -5,7 +5,7 @@ import json
 import pytest
 from contracting.storage.driver import Driver
 
-from xian.genesis_builder import build_cometbft_genesis, finalize_genesis_block
+from xian.genesis_builder import build_network_genesis, finalize_genesis_block
 from xian.state_root import compute_exported_state_root
 from xian.utils.state_patches import StatePatchManager
 
@@ -23,7 +23,7 @@ def test_fresh_genesis_covers_seeded_unbonding_and_commits_the_policy(tmp_path):
     state = {entry["key"]: entry["value"] for entry in abci["genesis"]}
     assert state[POLICY_KEY]["base_max_age_duration"] == 15 * DAY_NS
     assert bytes.fromhex(abci["hash"]) == compute_exported_state_root(abci)
-    genesis = build_cometbft_genesis(
+    genesis = build_network_genesis(
         chain_id="retention-test", abci_genesis=abci, genesis_time="2026-11-16T00:00:00Z"
     )
     assert genesis["consensus_params"]["evidence"] == {
@@ -102,7 +102,7 @@ def test_unsupported_days_fail_at_genesis_not_first_block(tmp_path, days):
 
 
 @pytest.mark.parametrize("days", [0, 14, 106750])
-def test_supported_duration_bounds_fit_comets_signed_nanoseconds(days):
+def test_supported_duration_bounds_fit_signed_nanoseconds(days):
     from xian.evidence_policy import INT64_MAX, MAX_UNBONDING_PERIOD_DAYS, EvidencePolicy
 
     assert MAX_UNBONDING_PERIOD_DAYS == 106750
@@ -122,39 +122,6 @@ def test_export_refuses_a_noncanonical_highwater_even_with_a_matching_root(tmp_p
     exported["hash"] = compute_exported_state_root(exported).hex()
     with pytest.raises(ValueError, match="evidence"):
         prepare_state_import(exported)
-
-
-def test_recovery_reanchors_time_without_shrinking_the_effective_window(tmp_path):
-    from xian.evidence_policy import EvidencePolicy
-    from xian.recovery_genesis import build_recovery_genesis
-
-    validator = "11" * 32
-    policy = EvidencePolicy.seed(14, nanos=100 * DAY_NS)
-    with Driver(vm_profile="xian_vm_v2", storage_home=tmp_path / "state") as driver:
-        driver.set(UNBONDING_KEY, 7)
-        driver.set(POLICY_KEY, policy.to_state())
-        driver.set("validators.active_validators", [validator])
-        driver.set("validators.__consensus__", {validator: 10})
-        exported = finalize_genesis_block(driver, founder_private_key=None, number=100)
-    exported["nanos"] = 100 * DAY_NS
-    recovered = build_recovery_genesis(
-        exported,
-        [validator],
-        trusted_checkpoint={
-            "schema_version": 1,
-            "height": "100",
-            "app_hash": exported["hash"],
-            "last_block_nanos": str(exported["nanos"]),
-        },
-        chain_id="retention-test",
-        genesis_time="1970-07-20T00:00:00Z",
-    )
-    recovered_policy = next(
-        e["value"] for e in recovered["abci_genesis"]["genesis"] if e["key"] == POLICY_KEY
-    )
-    assert recovered_policy["base_max_age_duration"] == 15 * DAY_NS
-    assert recovered_policy["target_max_age_duration"] == 15 * DAY_NS
-    assert recovered_policy["growth_start_nanos"] == 200 * DAY_NS
 
 
 @pytest.mark.parametrize(
@@ -196,13 +163,13 @@ def test_evidence_highwater_is_actually_part_of_the_consensus_hash(tmp_path):
 
 
 def test_epoch_zero_and_post2262_timestamp_anchors_are_valid():
-    from xian.evidence_policy import EvidencePolicy, comet_time_nanos
+    from xian.evidence_policy import EvidencePolicy, genesis_time_nanos
 
     epoch = EvidencePolicy.seed(7, nanos=0)
     grown = epoch.advance(nanos=DAY_NS, observed_days=[14], height=1)
     assert grown.base_max_age_duration == 8 * DAY_NS
     assert grown.effective_duration(2 * DAY_NS) == 9 * DAY_NS
-    future = comet_time_nanos("2500-01-01T00:00:00.123456789Z")
+    future = genesis_time_nanos("2500-01-01T00:00:00.123456789Z")
     assert future > 2**63
     policy = EvidencePolicy.seed(106750, nanos=future)
     assert policy.advance(nanos=future + 1, observed_days=[], height=1) == policy
@@ -210,38 +177,14 @@ def test_epoch_zero_and_post2262_timestamp_anchors_are_valid():
         policy.advance(nanos=future - 1, observed_days=[], height=1)
 
 
-def test_nine_digit_genesis_timestamp_and_recovery_anchor_do_not_round_down(tmp_path):
-    from xian.evidence_policy import comet_time_nanos
+def test_nine_digit_genesis_timestamp_does_not_round_down():
+    from xian.evidence_policy import genesis_time_nanos
     from xian.genesis_builder import normalize_genesis_time
-    from xian.recovery_genesis import build_recovery_genesis
 
     exact = "2026-11-16T00:00:00.123456789Z"
     assert normalize_genesis_time(exact) == exact
-    nanos = comet_time_nanos(exact)
-    validator = "11" * 32
-    with Driver(vm_profile="xian_vm_v2", storage_home=tmp_path / "state") as driver:
-        driver.set(UNBONDING_KEY, 14)
-        driver.set("validators.active_validators", [validator])
-        driver.set("validators.__consensus__", {validator: 10})
-        exported = finalize_genesis_block(driver, founder_private_key=None, nanos=nanos, number=100)
-    exported["nanos"] = nanos
-    recovered = build_recovery_genesis(
-        exported,
-        [validator],
-        trusted_checkpoint={
-            "schema_version": 1,
-            "height": "100",
-            "app_hash": exported["hash"],
-            "last_block_nanos": str(exported["nanos"]),
-        },
-        chain_id="c",
-        genesis_time="2026-11-16T00:00:00.123456790Z",
-    )
-    record = next(
-        e["value"] for e in recovered["abci_genesis"]["genesis"] if e["key"] == POLICY_KEY
-    )
-    assert record["growth_start_nanos"] == nanos + 1
-    assert recovered["genesis_time"].endswith("123456790Z")
+    nanos = genesis_time_nanos(exact)
+    assert nanos % 1_000_000_000 == 123456789
 
 
 def test_full_parameter_domain_and_canonical_target_relationship():
@@ -283,7 +226,7 @@ def test_external_genesis_and_export_must_agree_with_the_protected_record(mutati
     genesis = {
         "genesis_time": "1970-01-01T00:00:00Z",
         "consensus_params": {
-            "evidence": policy.comet_json(
+            "evidence": policy.consensus_json(
                 nanos=(policy).growth_start_nanos, height=(policy).security_checkpoint_height
             )
         },
@@ -319,8 +262,7 @@ def test_default_anchor_is_literal_epoch_zero_and_zero_duration_is_invalid_input
 def test_init_time_is_explicit_even_at_epoch_zero_and_unrelated_groups_are_optional():
     from google.protobuf.timestamp_pb2 import Timestamp
 
-    from tendermint.abci.types_pb2 import RequestInitChain
-    from tendermint.types.params_pb2 import BlockParams, ConsensusParams
+    from abci.malachite.v1.types_pb2 import BlockParams, ConsensusParams, RequestInitChain
     from xian.evidence_policy import EvidencePolicy, validate_init_evidence_request
 
     policy = EvidencePolicy.seed(7, nanos=0)
@@ -343,7 +285,7 @@ def test_init_time_is_explicit_even_at_epoch_zero_and_unrelated_groups_are_optio
 
 def test_updating_an_existing_genesis_refuses_wrong_anchor_without_touching_the_file(tmp_path):
     from xian.evidence_policy import EvidencePolicy
-    from xian.genesis_builder import update_cometbft_genesis
+    from xian.genesis_builder import update_network_genesis
 
     path = tmp_path / "genesis.json"
     original = json.dumps({"genesis_time": "1970-01-01T00:00:00Z", "chain_id": "c"})
@@ -354,7 +296,7 @@ def test_updating_an_existing_genesis_refuses_wrong_anchor_without_touching_the_
         "genesis": [{"key": POLICY_KEY, "value": EvidencePolicy.seed(7, nanos=1).to_state()}],
     }
     with pytest.raises(ValueError, match="time anchor|checkpoint|block nanos"):
-        update_cometbft_genesis(path, abci_genesis=replacement)
+        update_network_genesis(path, abci_genesis=replacement)
     assert path.read_text() == original
 
 

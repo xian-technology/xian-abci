@@ -165,11 +165,9 @@ dist
 .ruff_cache/
 .tmp-home/
 
-/tendermint
 contracting
 lamden
 /xian_venv
-cometbft
 logs
 graphify-out/
 

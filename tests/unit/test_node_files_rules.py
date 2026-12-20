@@ -5,13 +5,11 @@ import stat
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+
+import pytest
 
 from xian.node_setup import (
-    NodeConfigOptions,
-    build_priv_validator_key,
-    materialize_cometbft_home,
-    render_cometbft_config,
-    render_xian_config,
     write_json,
     write_toml,
 )
@@ -42,24 +40,35 @@ class NodeFileWriterRules(unittest.TestCase):
 
             self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"v": 3})
 
-    def test_materialize_home_creates_a_home_whose_parents_are_missing(self):
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            home = Path(tmp_dir) / "nodes" / "validator-1" / ".cometbft"
-            options = NodeConfigOptions(moniker="validator-1")
 
-            result = materialize_cometbft_home(
-                home=home,
-                config=render_cometbft_config(options=options),
-                xian_config=render_xian_config(options=options),
-                genesis={"chain_id": "xian-local-1", "validators": [], "abci_genesis": {}},
-                priv_validator_key=build_priv_validator_key("01" * 32),
-            )
+def test_private_writer_creates_a_new_nested_parent_without_prior_setup(tmp_path):
+    path = tmp_path / "new" / "nested" / "secret.json"
 
-            for name in ("config_path", "genesis_path", "priv_validator_key_path"):
-                self.assertTrue(Path(result[name]).is_file(), name)
-            self.assertEqual(stat.S_IMODE((home / "config").stat().st_mode), 0o700)
-            self.assertEqual(stat.S_IMODE((home / "data").stat().st_mode), 0o700)
+    write_json(path, {"key": "private"}, private=True)
+
+    assert json.loads(path.read_text()) == {"key": "private"}
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert path.parent.stat().st_mode & 0o777 == 0o700
 
 
-if __name__ == "__main__":
-    unittest.main()
+def test_private_file_write_failure_preserves_the_previous_identity_bytes(tmp_path):
+    key = tmp_path / "identity.json"
+    write_json(key, {"priv_key": "original-key"}, private=True)
+    original = key.read_bytes()
+
+    with patch("xian.node_setup.os.fchmod", side_effect=OSError("injected filesystem failure")):
+        with pytest.raises(OSError, match="injected filesystem failure"):
+            write_json(key, {"priv_key": "replacement-key"}, overwrite=True, private=True)
+
+    assert key.read_bytes() == original
+
+
+def test_private_creation_does_not_replace_an_identity_created_while_staging(tmp_path):
+    key = tmp_path / "identity.json"
+    concurrent = b'{"priv_key":"concurrent-identity"}\n'
+
+    with patch("xian.node_setup.os.fsync", side_effect=lambda _fd: key.write_bytes(concurrent)):
+        with pytest.raises(FileExistsError):
+            write_json(key, {"priv_key": "new-identity"}, private=True)
+
+    assert key.read_bytes() == concurrent

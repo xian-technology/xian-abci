@@ -9,8 +9,7 @@ checked-in generated protobuf stubs that the runtime imports.
 
 - `xian/`: the main node package and almost all repo-owned logic
 - `abci/`: lower-level ABCI server and protocol wiring
-- `tendermint/` and `gogoproto/`: generated protobuf Python modules built from
-  `../protos/`
+- `abci/malachite/v1/`: generated protobuf modules from `../protos/`
 
 ## Notes
 

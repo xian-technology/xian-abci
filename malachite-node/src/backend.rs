@@ -11,7 +11,7 @@ use prost::Message;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, MutexGuard, Semaphore, broadcast, mpsc, watch};
 
-use crate::abci::{Admission, Application, ReadApplication, native, wire};
+use crate::abci::{Admission, Application, ReadApplication, wire};
 use crate::chain::{ExtendedCertificate, format_time};
 use crate::config::{Genesis, MAX_TX_BYTES, read_validator_updates};
 use crate::consensus::{
@@ -180,8 +180,8 @@ impl Backend {
             return Ok(());
         }
         let results = app
-            .recheck_batch(native::RecheckBatch {
-                checkpoint: Some(native::Checkpoint {
+            .recheck_batch(wire::RecheckBatch {
+                checkpoint: Some(wire::Checkpoint {
                     height: state.height,
                     app_hash: state.app_hash.clone(),
                 }),
@@ -259,13 +259,8 @@ impl Backend {
             .await?;
         let mut result = ExecutionResult {
             code: info.code,
-            data: info.data,
             log: info.log,
-            info: info.info,
-            gas_wanted: info.gas_wanted,
-            gas_used: info.gas_used,
-            events: info.events.into_iter().map(event).collect(),
-            codespace: info.codespace,
+            ..Default::default()
         };
         if result.code == 0 {
             let outcome = self
@@ -307,7 +302,7 @@ impl Backend {
     fn validator_view(validator: &Validator) -> Value {
         json!({
             "address": hex::encode_upper(validator.address.0),
-            "pub_key": { "type": validator.public_key.suite().genesis_key_type(), "value": STANDARD.encode(validator.public_key.as_bytes()) },
+            "pub_key": { "type": validator.public_key.suite().genesis_name(), "value": STANDARD.encode(validator.public_key.as_bytes()) },
             "voting_power": validator.power.to_string()
         })
     }
@@ -657,9 +652,7 @@ fn query_response(reply: wire::ResponseQuery) -> Value {
         "value": has_value.then(|| STANDARD.encode(&reply.value)),
         "height": reply.height.to_string(),
         "codespace": reply.codespace,
-        "proofOps": reply.proof_ops.map(|proof| json!({"ops": proof.ops.into_iter().map(|op| json!({
-            "type": op.r#type, "key": STANDARD.encode(op.key), "data": STANDARD.encode(op.data)
-        })).collect::<Vec<_>>()}))
+        "proofOps": null
     })
 }
 
@@ -767,7 +760,7 @@ fn decode_block(decision: Decision) -> Result<Block> {
             .into_iter()
             .map(|entry| {
                 json!({"pub_key":{
-                "type":entry.public_key.suite().genesis_key_type(),
+                "type":entry.public_key.suite().genesis_name(),
                 "value":STANDARD.encode(entry.public_key.as_bytes()),
             },"power":entry.power.to_string()})
             })

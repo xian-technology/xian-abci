@@ -344,12 +344,14 @@ async fn websocket_publishes_new_commits_to_existing_clients_in_subscription_ord
     commits.send_replace(11);
     for height in ["10", "11"] {
         let new_block = socket_reply(&mut socket).await;
+        assert_eq!(new_block["result"]["data"]["type"], "xian/event/NewBlock");
         assert_eq!(new_block["id"], 1);
         assert_eq!(
             new_block["result"]["data"]["value"]["block"]["header"]["height"],
             height
         );
         let transaction = socket_reply(&mut socket).await;
+        assert_eq!(transaction["result"]["data"]["type"], "xian/event/Tx");
         assert_eq!(transaction["id"], 2);
         assert_eq!(
             transaction["result"]["data"]["value"]["TxResult"]["result"]["data"],
@@ -667,7 +669,7 @@ async fn mempool_count_reports_pending_transactions_without_payloads() {
 
 #[tokio::test]
 async fn sync_submissions_overlap_execution_but_wait_through_publication() {
-    use crate::abci::{Application, native, wire};
+    use crate::abci::{Application, wire};
     use crate::backend::Backend;
     use crate::config::Genesis;
     use crate::consensus::{Address, PrivateKey, Validator, ValidatorSet};
@@ -687,16 +689,16 @@ async fn sync_submissions_overlap_execution_but_wait_through_publication() {
         let length = stream.read_u8().await.unwrap();
         let mut frame = vec![0; usize::from(length)];
         stream.read_exact(&mut frame).await.unwrap();
-        let Some(native::request::Value::Open(open)) =
-            native::Request::decode(frame.as_slice()).unwrap().value
+        let Some(wire::request::Value::Open(open)) =
+            wire::Request::decode(frame.as_slice()).unwrap().value
         else {
             panic!("missing consensus open")
         };
-        assert_eq!(open.role, native::Role::Consensus as i32);
+        assert_eq!(open.role, wire::Role::Consensus as i32);
         stream
             .write_all(
-                &native::Response {
-                    value: Some(native::response::Value::Open(open)),
+                &wire::Response {
+                    value: Some(wire::response::Value::Open(open)),
                 }
                 .encode_length_delimited_to_vec(),
             )
@@ -707,15 +709,15 @@ async fn sync_submissions_overlap_execution_but_wait_through_publication() {
             let length = stream.read_u8().await.unwrap();
             let mut payload = vec![0; usize::from(length)];
             stream.read_exact(&mut payload).await.unwrap();
-            let request = native::Request::decode(payload.as_slice()).unwrap().value;
-            let response = native::Response {
+            let request = wire::Request::decode(payload.as_slice()).unwrap().value;
+            let response = wire::Response {
                 value: Some(match request {
-                    Some(native::request::Value::Open(open)) if expected == 0 => {
-                        assert_eq!(open.role, native::Role::Admission as i32);
-                        native::response::Value::Open(open)
+                    Some(wire::request::Value::Open(open)) if expected == 0 => {
+                        assert_eq!(open.role, wire::Role::Admission as i32);
+                        wire::response::Value::Open(open)
                     }
-                    Some(native::request::Value::CheckTx(_)) if expected != 0 => {
-                        native::response::Value::CheckTx(wire::ResponseCheckTx::default())
+                    Some(wire::request::Value::CheckTx(_)) if expected != 0 => {
+                        wire::response::Value::CheckTx(wire::ResponseCheckTx::default())
                     }
                     _ => panic!("unexpected application frame: {request:?}"),
                 }),

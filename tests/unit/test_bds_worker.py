@@ -64,7 +64,7 @@ class BdsWorkerTests(unittest.IsolatedAsyncioTestCase):
             sampled.put_nowait(height)
             return {"height": height}
 
-        bds.start({"chain_id": "local"}, MagicMock(), committed, committed_block_meta, native=True)
+        bds.start({"chain_id": "local"}, MagicMock(), committed, committed_block_meta)
         try:
             bds._block_source.latest_height = AsyncMock(return_value=5)
             bds._reindexer.index_block = AsyncMock()
@@ -101,7 +101,7 @@ class BdsWorkerTests(unittest.IsolatedAsyncioTestCase):
             indexed.set()
 
         bds.start(
-            {"chain_id": "local"}, MagicMock(), asyncio.Event(), lambda: {"height": 5}, native=True
+            {"chain_id": "local"}, MagicMock(), asyncio.Event(), lambda: {"height": 5}
         )
         try:
             bds._block_source.latest_height = latest_height
@@ -283,6 +283,8 @@ class BdsWorkerTests(unittest.IsolatedAsyncioTestCase):
 
         bds.start({"chain_id": "local"}, MagicMock(), commit, lambda: head)
         try:
+            bds._block_source.latest_height = AsyncMock(return_value=12)
+            bds._verify_native_tip = AsyncMock()
             bds._reindexer.index_block = write
             await asyncio.wait_for(entered.wait(), 1)
             for height in [10, 11, 12]:

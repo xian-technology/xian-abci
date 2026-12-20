@@ -559,7 +559,6 @@ impl Host {
                 height: height.0.try_into()?,
                 time: Some(timestamp(time_nanos)),
                 proposer_address: self.address.0.to_vec(),
-                ..Default::default()
             })
             .await?;
         let previous_commit = if self.state.height > 0 {

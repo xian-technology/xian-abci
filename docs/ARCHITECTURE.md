@@ -30,8 +30,7 @@ Main areas:
   node-adjacent surfaces
 - `src/xian/utils/state_patches.py` and `src/xian/tools/state_patches/`:
   governed state-patch loading and execution
-- `src/xian/node_setup.py` and `src/xian/node_admin.py`: reusable home/config
-  bootstrap helpers and archive restore flows
+- `src/xian/node_setup.py`: reusable home and configuration helpers
 - `src/xian/cli/`: backend-oriented command entrypoints
 - `tests/`: unit, integration, governance, and system coverage
 
@@ -91,7 +90,6 @@ quorum certificate can omit votes from healthy validators, so the application
 disables automatic downtime penalties. Fresh chains select Ed25519 or ML-DSA-65
 validator keys in genesis. The node can propose verified duplicate votes and
 the application applies eligible penalties using the rooted evidence policy.
-Historical CometBFT stores require the consensus runtime pinned by their chain.
 
 ## Account authorization
 
@@ -125,7 +123,7 @@ keys in active Ed25519, active ML-DSA-65, recovery Ed25519, recovery ML-DSA-65
 order. A migration keeps the existing ID. In the strict profile an ordinary
 spend consists of the five bytes `58 49 41 4e 01`, the 3,401-byte hybrid
 signature frame and the canonical V2 payload in UTF-8. The node computes the
-CometBFT transaction ID over those original bytes. Version 1 spends and all
+transaction ID over those original bytes. Version 1 spends and all
 registry transitions retain the signed JSON envelope in lowercase ASCII hex.
 Each policy accepts exactly one wire representation for an ordinary spend.
 

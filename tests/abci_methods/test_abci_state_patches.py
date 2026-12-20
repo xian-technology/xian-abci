@@ -1,21 +1,15 @@
 import json
 import shutil
 import unittest
-from io import BytesIO
 from pathlib import Path
 
 import pytest
 from google.protobuf.timestamp_pb2 import Timestamp
 from xian_runtime_types.time import Datetime
 
-from abci.server import ProtocolHandler
-from abci.utils import read_messages
-from tendermint.abci.types_pb2 import (
-    Request,
-    RequestCommit,
+from abci.malachite.v1.types_pb2 import (
     RequestFinalizeBlock,
     RequestQuery,
-    Response,
 )
 from xian.fee_policy import CHI_MINIMUMS_KEY, FEE_POLICY_KEY, ChiMinimums, TxFeePolicy
 from xian.utils.state_patches import resolve_state_patch_dir
@@ -54,10 +48,6 @@ def governance_contract_source() -> str:
     return contract_path.read_text(encoding="utf-8")
 
 
-async def deserialize(raw: bytes) -> Response:
-    return next(read_messages(BytesIO(raw), Response))
-
-
 @pytest.mark.usefixtures("node_fixture")
 class GovernedStatePatchTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -69,7 +59,7 @@ class GovernedStatePatchTests(unittest.IsolatedAsyncioTestCase):
         self.app = await Xian.create(constants=self.constants)
         self.addCleanup(self.app.client.close)
         self.addAsyncCleanup(self.app.close)
-        self.handler = ProtocolHandler(self.app)
+
         self.app.state_patch_manager.load_patches(self.patch_dir)
 
         self.app.client.submit(
@@ -92,33 +82,23 @@ class GovernedStatePatchTests(unittest.IsolatedAsyncioTestCase):
 
         self.governance = self.app.client.get_contract_proxy("governance")
 
-    def create_finalize_block_request(self, height: int) -> Request:
+    def create_finalize_block_request(self, height: int) -> RequestFinalizeBlock:
         timestamp = Timestamp()
         timestamp.seconds = height
-        return Request(
-            finalize_block=RequestFinalizeBlock(
-                height=height,
-                time=timestamp,
-                txs=[],
-                hash=f"block-{height}".encode("utf-8"),
-            )
+        return RequestFinalizeBlock(
+            height=height,
+            time=timestamp,
+            txs=[],
+            hash=f"block-{height}".encode("utf-8"),
         )
 
     async def finalize_block(self, height: int):
-        raw = await self.handler.process(
-            "finalize_block",
-            self.create_finalize_block_request(height),
-        )
-        response = await deserialize(raw)
-        await self.handler.process("commit", Request(commit=RequestCommit()))
+        response = await self.app._finalize_block(self.create_finalize_block_request(height))
+        await self.app.commit()
         return response
 
     async def query(self, path: str):
-        raw = await self.handler.process(
-            "query",
-            Request(query=RequestQuery(path=path)),
-        )
-        return await deserialize(raw)
+        return await self.app.query(RequestQuery(path=path))
 
     def write_bundle(self, payload: dict) -> None:
         patch_id = payload["patch_id"]
@@ -180,7 +160,7 @@ class GovernedStatePatchTests(unittest.IsolatedAsyncioTestCase):
             self.governance.get_patch(patch_id="patch-alpha")["status"],
             "applied",
         )
-        self.assertTrue(response.finalize_block.app_hash)
+        self.assertTrue(response.app_hash)
 
     async def test_finalize_block_applies_governed_contract_source_patch(self):
         self.write_bundle(
@@ -240,9 +220,9 @@ class GovernedStatePatchTests(unittest.IsolatedAsyncioTestCase):
         await self.approve_patch(patch_id="reduce-block-cap", activation_height=12)
         await self.finalize_block(11)
         self.assertTrue(self.app.tx_fee_policy.fits_block(3_000_000))
-        await self.handler.process("finalize_block", self.create_finalize_block_request(12))
+        await self.app._finalize_block(self.create_finalize_block_request(12))
         self.assertEqual(self.app.tx_fee_policy, original)
-        await self.handler.process("commit", Request(commit=RequestCommit()))
+        await self.app.commit()
         active = self.app.tx_fee_policy
         self.assertEqual(active.to_state(), reduced)
         self.assertEqual(active.minimums, original.minimums)
@@ -311,10 +291,10 @@ class GovernedStatePatchTests(unittest.IsolatedAsyncioTestCase):
         await self.approve_patch(patch_id="patch-query", activation_height=12)
 
         bundles_response = await self.query("/state_patch_bundles")
-        bundles = json.loads(bundles_response.query.value)
+        bundles = json.loads(bundles_response.value)
         self.assertEqual(bundles[0]["patch_id"], "patch-query")
 
         scheduled_response = await self.query("/scheduled_state_patches/12")
-        scheduled = json.loads(scheduled_response.query.value)
+        scheduled = json.loads(scheduled_response.value)
         self.assertEqual(scheduled[0]["patch_id"], "patch-query")
         self.assertTrue(scheduled[0]["local_bundle_available"])

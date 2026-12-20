@@ -15,7 +15,7 @@ from xian.services.bds.bds import BDS
 from xian.services.bds.payloads import BdsBlockPayload
 from xian.services.bds.reindex import (
     BdsReindexer,
-    CometBftRpcClient,
+    MalachiteRpcClient,
     ReindexPlan,
     _verified_archive_height,
     datetime_to_nanos,
@@ -27,8 +27,8 @@ from xian.utils.encoding import canonical_json_text, encode_transaction_bytes
 from xian.utils.state_patches import StatePatchManager
 
 
-def test_default_bds_rpc_uses_loopback_when_native_home_has_no_comet_config(tmp_path):
-    assert resolve_rpc_url(Constants(tmp_path)) == "http://127.0.0.1:26657"
+def test_default_bds_rpc_uses_loopback():
+    assert resolve_rpc_url() == "http://127.0.0.1:26657"
 
 
 class _FakeBlockSource:
@@ -510,9 +510,9 @@ class ParseRfc3339NanoTests(unittest.TestCase):
         self.assertEqual(nanos, 1767225604123456000)
 
 
-class CometBftRpcClientTests(unittest.IsolatedAsyncioTestCase):
+class MalachiteRpcClientTests(unittest.IsolatedAsyncioTestCase):
     async def test_native_block_reader_gets_block_and_receipts_from_one_published_page(self):
-        client = CometBftRpcClient("http://127.0.0.1:26657")
+        client = MalachiteRpcClient("http://127.0.0.1:26657")
         block = {"block_id": {"hash": "aa"}, "block": {"header": {"height": "7"}}}
         receipts = {"height": "7", "txs_results": []}
         with mock.patch.object(
@@ -526,7 +526,7 @@ class CometBftRpcClientTests(unittest.IsolatedAsyncioTestCase):
                 await client.committed_block(8)
 
     async def test_endpoints_delegate_to_get(self):
-        client = CometBftRpcClient("tcp://0.0.0.0:26657")
+        client = MalachiteRpcClient("tcp://0.0.0.0:26657")
         self.assertEqual(client.rpc_url, "http://0.0.0.0:26657")
 
         calls = []
@@ -551,7 +551,7 @@ class CometBftRpcClientTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_close_shuts_down_session_once(self):
-        client = CometBftRpcClient("http://127.0.0.1:26657")
+        client = MalachiteRpcClient("http://127.0.0.1:26657")
         session = mock.AsyncMock()
         client._session = session
 
@@ -623,7 +623,7 @@ class RunBdsReindexTests(unittest.IsolatedAsyncioTestCase):
             mock.patch("xian.services.bds.reindex.StatePatchManager") as patch_manager,
             mock.patch("xian.services.bds.reindex.resolve_state_patch_dir"),
             mock.patch(
-                "xian.services.bds.reindex.CometBftRpcClient", side_effect=[archive, local]
+                "xian.services.bds.reindex.MalachiteRpcClient", side_effect=[archive, local]
             ) as rpc_client,
         ):
             patch_manager.return_value.build_applied_patches_for_block.return_value = (None, [])
@@ -711,7 +711,7 @@ class RunBdsReindexTests(unittest.IsolatedAsyncioTestCase):
             mock.patch(
                 "xian.services.bds.reindex.resolve_rpc_url", return_value="http://localhost"
             ),
-            mock.patch("xian.services.bds.reindex.CometBftRpcClient", return_value=source),
+            mock.patch("xian.services.bds.reindex.MalachiteRpcClient", return_value=source),
         ):
             await run_bds_reindex(constants=constants)
 
@@ -758,7 +758,7 @@ class RunBdsReindexTests(unittest.IsolatedAsyncioTestCase):
                 return_value="http://127.0.0.1:26657",
             ),
             mock.patch(
-                "xian.services.bds.reindex.CometBftRpcClient",
+                "xian.services.bds.reindex.MalachiteRpcClient",
                 return_value=block_source,
             ) as client_cls,
             mock.patch(
@@ -818,7 +818,7 @@ class RunBdsReindexTests(unittest.IsolatedAsyncioTestCase):
                 side_effect=["http://remote:26657", "http://127.0.0.1:26657"],
             ),
             mock.patch(
-                "xian.services.bds.reindex.CometBftRpcClient",
+                "xian.services.bds.reindex.MalachiteRpcClient",
                 side_effect=[source_client, trusted_client],
             ),
             mock.patch(

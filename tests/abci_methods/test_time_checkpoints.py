@@ -46,17 +46,13 @@ def test_empty_service_initializes_once_before_staking_and_paid_then_quiesces(ap
             side_effect=lambda *a, **kw: events.append("evidence"),
         ),
         patch(
-            "xian.methods.finalize_block.maybe_record_liveness",
-            side_effect=lambda *a, **kw: events.append("liveness"),
-        ),
-        patch(
             "xian.methods.finalize_block.maybe_process_time_anchors",
             side_effect=lambda *a, **kw: events.append("staking"),
         ),
         patch.object(app.tx_processor, "process_system_tx", side_effect=system),
     ):
         first = _finalize(app, height=1, seconds=10 * 86400 + 5, paid=paid)
-    assert events == ["evidence", "liveness", "keeper", "staking", "paid"]
+    assert events == ["evidence", "keeper", "staking", "paid"]
     asyncio.run(app.commit())
     with patch.object(
         app.tx_processor,

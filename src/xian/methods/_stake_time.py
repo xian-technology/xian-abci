@@ -24,7 +24,7 @@ def _has_older_time_job(driver, height: int) -> bool:
 def maybe_process_time_anchors(self, *, height: int) -> None:
     """Read only the head; the contract enforces one shared 32-unit budget.
 
-    Same-height jobs cannot start their own clock. Evidence/liveness has already
+    Same-height jobs cannot start their own clock. Evidence processing has already
     run, but pending penalty jobs must not block timing-only anchor updates.
     """
     if not _has_older_time_job(self.client.raw_driver, height):

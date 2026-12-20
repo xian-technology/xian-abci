@@ -1,4 +1,4 @@
-"""The two validator suites Xian can encode for upstream CometBFT v0.40.0."""
+"""Validator suites for Xian genesis and the native application protocol."""
 
 import base64
 import hashlib
@@ -12,7 +12,7 @@ from nacl.bindings import (
 )
 from nacl.exceptions import RuntimeError as SodiumRuntimeError
 
-from tendermint.crypto.keys_pb2 import PublicKey
+from abci.malachite.v1.types_pb2 import PublicKey
 from xian.formatting import vk_is_formatted
 
 CONSENSUS_VALIDATORS_KEY = "validators.__consensus__"
@@ -47,21 +47,20 @@ def consensus_address(raw: bytes) -> bytes:
 
 
 class ValidatorSuite(Enum):
-    ED25519 = ("ed25519", "tendermint/PubKeyEd25519", "ed25519", 32)
-    ML_DSA_65 = ("ml_dsa_65", "cometbft/PubKeyMlDsa65", "mldsa65", 1952)
+    ED25519 = ("ed25519", "ed25519", 32)
+    ML_DSA_65 = ("ml_dsa_65", "mldsa65", 1952)
 
-    def __init__(self, comet_name, json_name, proto_name, size):
-        self.comet_name = comet_name
-        self.json_name = json_name
+    def __init__(self, key_type, proto_name, size):
+        self.key_type = key_type
         self.proto_name = proto_name
         self.size = size
 
     @classmethod
     def from_name(cls, name):
         for suite in cls:
-            if name == suite.comet_name:
+            if name == suite.key_type:
                 return suite
-        raise ValueError("unsupported CometBFT validator key type")
+        raise ValueError("unsupported validator key type")
 
     @classmethod
     def from_genesis(cls, genesis):
@@ -74,9 +73,9 @@ class ValidatorSuite(Enum):
     @classmethod
     def from_json_key(cls, key):
         for suite in cls:
-            if isinstance(key, dict) and key.get("type") == suite.json_name:
+            if isinstance(key, dict) and key.get("type") == suite.key_type:
                 return suite
-        raise ValueError("unsupported CometBFT validator public key type")
+        raise ValueError("unsupported validator public key type")
 
     def decode_hex(self, value) -> bytes:
         if not isinstance(value, str) or len(value) != 2 * self.size:
@@ -87,10 +86,10 @@ class ValidatorSuite(Enum):
         return raw
 
     def json_key(self, raw: bytes) -> dict:
-        return {"type": self.json_name, "value": base64.b64encode(raw).decode("ascii")}
+        return {"type": self.key_type, "value": base64.b64encode(raw).decode("ascii")}
 
     def decode_json(self, key: dict) -> bytes:
-        if not isinstance(key, dict) or key.get("type") != self.json_name:
+        if not isinstance(key, dict) or key.get("type") != self.key_type:
             raise ValueError("validator public key type disagrees with genesis")
         raw = base64.b64decode(key.get("value", ""), validate=True)
         if len(raw) != self.size:
@@ -126,19 +125,16 @@ def validate_genesis_validator_keys(genesis):
     if strict and suite is not ValidatorSuite.ML_DSA_65:
         raise ValueError("strict genesis requires ML-DSA-65 validators")
     if state_suite(state.get) is not suite:
-        raise ValueError("CometBFT and application genesis validator suites disagree")
+        raise ValueError("Consensus and application genesis validator suites disagree")
     entries = genesis.get("validators", [])
     if suite is ValidatorSuite.ED25519:
-        # Historical Ed networks take powers and keys from the application's
-        # InitChain response. Their serialized genesis list can be stale.
         for entry in entries:
             if ValidatorSuite.from_json_key(entry["pub_key"]) is not suite:
                 raise ValueError("validator public key type disagrees with genesis")
         return
     expected = _pq_member_powers(suite, state, strict and int(block.get("number", 0)) == 0)
-    if _pq_comet_powers(suite, entries) != expected:
+    if _pq_genesis_powers(suite, entries) != expected:
         raise ValueError("ML-DSA genesis validator set must match application members and powers")
-    _require_block_capacity(genesis["consensus_params"])
 
 
 def _pq_member_powers(suite, state, require_records):
@@ -158,7 +154,7 @@ def _pq_member_powers(suite, state, require_records):
     if baseline is not None and baseline != member_powers:
         raise ValueError("genesis committed validator baseline differs from the initial set")
     if sum(powers.values()) > MAX_TOTAL_VOTING_POWER:
-        raise ValueError("ML-DSA genesis exceeds the CometBFT voting power limit")
+        raise ValueError("ML-DSA genesis exceeds the voting power limit")
     if require_records:
         from xian.account_registry import RECORD_PREFIX, require_custody
 
@@ -172,7 +168,7 @@ def _pq_member_powers(suite, state, require_records):
     return powers
 
 
-def _pq_comet_powers(suite, entries):
+def _pq_genesis_powers(suite, entries):
     powers = {}
     for entry in entries:
         raw = suite.decode_json(entry["pub_key"])
@@ -182,34 +178,9 @@ def _pq_comet_powers(suite, entries):
             entry.get("address")
             and entry["address"].upper() != consensus_address(raw).hex().upper()
         ):
-            raise ValueError("incorrect CometBFT genesis validator address")
+            raise ValueError("incorrect genesis validator address")
         value = entry["power"]
         if not isinstance(value, str) or not value.isascii() or not value.isdecimal():
-            raise ValueError("CometBFT genesis validator power must be a quoted integer")
+            raise ValueError("genesis validator power must be a quoted integer")
         powers[raw] = int(value)
     return powers
-
-
-def _require_block_capacity(params):
-    # types/block.go: header=626, framing=11, commit=94+3358*members.
-    # Reserve the contract's maximum future set, even if genesis starts with one signer.
-    block_limit = int(params["block"]["max_bytes"])
-    minimum = 731 + 3358 * MAX_MEMBERS + int(params["evidence"]["max_bytes"])
-    if block_limit == -1:
-        block_limit = 104857600  # upstream MaxBlockSizeBytes
-    if block_limit <= minimum:
-        raise ValueError("block size cannot accommodate evidence and the maximum ML-DSA commit")
-
-
-def validate_init_validator_request(req, genesis):
-    suite = ValidatorSuite.from_genesis(genesis)
-    if suite is ValidatorSuite.ED25519:
-        return
-    if req is None or req.chain_id != genesis["chain_id"]:
-        raise ValueError("InitChain chain ID disagrees with ML-DSA genesis")
-    if list(req.consensus_params.validator.pub_key_types) != [suite.comet_name]:
-        raise ValueError("InitChain validator key type disagrees with ML-DSA genesis")
-    local = {suite.decode_json(e["pub_key"]): int(e["power"]) for e in genesis["validators"]}
-    requested = {v.pub_key.mldsa65: v.power for v in req.validators}
-    if len(requested) != len(req.validators) or requested != local:
-        raise ValueError("InitChain validators disagree with ML-DSA genesis")

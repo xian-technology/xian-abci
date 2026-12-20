@@ -9,10 +9,10 @@ from xian.constants import Constants
 @pytest.mark.parametrize("value", [11, 22])
 def test_default_storage_is_private_to_each_test(tmp_path, value):
     assert Path.home().is_relative_to(tmp_path)
-    assert Constants.COMETBFT_HOME.is_relative_to(Path.home())
-    assert Constants.STORAGE_HOME.is_relative_to(Constants.COMETBFT_HOME)
-    for path in (Constants.COMETBFT_CONFIG, Constants.XIAN_CONFIG, Constants.COMETBFT_GENESIS):
-        assert path.is_relative_to(Constants.COMETBFT_HOME)
+    assert Constants.NODE_HOME.is_relative_to(Path.home())
+    assert Constants.STORAGE_HOME.is_relative_to(Constants.NODE_HOME)
+    for path in (Constants.XIAN_CONFIG, Constants.GENESIS):
+        assert path.is_relative_to(Constants.NODE_HOME)
 
     with Driver(vm_profile="xian_vm_v2") as driver:
         assert driver.storage_home == Constants.STORAGE_HOME

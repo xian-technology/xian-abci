@@ -1,14 +1,11 @@
-"""
-Various utils
-"""
+"""Length-prefixed protobuf framing and application logging."""
 
 import logging
 from asyncio import StreamReader
-from io import BytesIO
 
 from google.protobuf.message import Message
 
-# The protobuf frame size used by CometBFT's ABCI decoder.
+# Maximum protobuf message length. The transport applies smaller role-specific limits.
 _MAX_FRAME_BYTES = 2**31 - 1
 
 
@@ -47,40 +44,9 @@ def encode_varint(number: int) -> bytes:
     return buf
 
 
-def decode_varint(stream: BytesIO) -> int:
-    """
-    Decode bytes into int
-    """
-    shift = 0
-    result = 0
-    while True:
-        i = _read_one(stream)
-        result |= (i & 0x7F) << shift
-        shift += 7
-        if not (i & 0x80):
-            break
-    return result
-
-
-def _read_one(stream: BytesIO) -> int:
-    """
-    Read 1 byte, converting it into an int
-    """
-    c = stream.read(1)
-    if c == b"":
-        raise EOFError("Unexpected EOF while reading bytes")
-    return ord(c)
-
-
 def write_message(message: Message) -> bytes:
-    """
-    Write length prefixed protobuf message
-    """
-    buffer = BytesIO(b"")
-    bz = message.SerializeToString()
-    buffer.write(encode_varint(len(bz)))
-    buffer.write(bz)
-    return buffer.getvalue()
+    payload = message.SerializeToString()
+    return encode_varint(len(payload)) + payload
 
 
 async def read_message(
@@ -96,28 +62,3 @@ async def read_message(
                 raise ValueError("ABCI frame length exceeds the protobuf size limit")
             return message_class.FromString(await reader.readexactly(length))
     raise ValueError("Invalid ABCI frame length varint")
-
-
-def read_messages(reader: BytesIO, message_class):
-    """
-    Return an iterator over the messages found in the byte stream.
-    """
-    while True:
-        start_pos = reader.tell()
-        try:
-            length = decode_varint(reader)
-        except EOFError:
-            # Not enough data to read the length, reset and wait for more data
-            reader.seek(start_pos)
-            break  # Exit the loop to wait for more data
-
-        data = reader.read(length)
-        if len(data) < length:
-            # Not enough data to read the full message, reset and wait
-            reader.seek(start_pos)
-            break  # Exit the loop to wait for more data
-
-        # Parse the message
-        msg = message_class()
-        msg.ParseFromString(data)
-        yield msg

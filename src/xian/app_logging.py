@@ -12,7 +12,7 @@ from xian.log_retention import BoundedLogSink
 from xian.log_safety import context_text, sanitize_record
 from xian.node_defaults import RUNTIME_DEFAULTS
 from xian.node_setup import resolve_app_logging_settings
-from xian.utils.cometbft import load_xian_config
+from xian.utils.config import load_xian_config
 from xian.utils.tx import tx_hash_from_tx
 
 SUPPORTED_APP_LOG_LEVELS = (

@@ -153,7 +153,7 @@ def test_snapshot_cli_passes_explicit_resource_overrides(monkeypatch, capsys):
     )
 
     factory.assert_called_once_with(
-        {"snapshot_max_state_bytes": 512, "snapshot_max_archive_bytes": 1024}
+        None, {"snapshot_max_state_bytes": 512, "snapshot_max_archive_bytes": 1024}
     )
     assert capsys.readouterr().out.strip() == "[]"
 

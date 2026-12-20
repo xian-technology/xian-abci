@@ -2,7 +2,7 @@ from collections import Counter
 
 from loguru import logger
 
-from tendermint.abci.types_pb2 import ResponsePrepareProposal
+from abci.malachite.v1.types_pb2 import ResponsePrepareProposal
 from xian.account_registry import COMPACT_PREFIX, registry_for_app
 from xian.app_logging import build_log_fields
 from xian.exceptions import TransactionException

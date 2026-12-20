@@ -12,7 +12,7 @@ use crate::consensus::{
     DuplicateVoteEvidence, Height, PrivateKey, Validator, ValidatorSet, XianSigner,
 };
 use crate::store::tx_hash;
-use native::{request::Value as RequestValue, response::Value as ResponseValue};
+use wire::{request::Value as RequestValue, response::Value as ResponseValue};
 
 #[test]
 fn clock_resumes_at_wall_time_after_a_long_outage() {
@@ -174,7 +174,7 @@ async fn refuses_to_promote_when_the_local_block_id_disagrees() {
 
 #[test]
 fn only_genesis_can_match_a_checkpoint_without_a_block_id() {
-    let mut status = native::ApplicationInfo {
+    let mut status = wire::ApplicationInfo {
         info: Some(wire::ResponseInfo {
             last_block_app_hash: vec![8; 32],
             ..Default::default()
@@ -262,13 +262,13 @@ async fn rejects_pending_metadata_that_disagrees_with_the_certified_block() {
 async fn assert_recovery_rejected(
     pending: bool,
     reason: &str,
-    change: impl FnOnce(&mut native::ApplicationInfo, &mut Decision),
+    change: impl FnOnce(&mut wire::ApplicationInfo, &mut Decision),
 ) {
     let dir = tempfile::tempdir().unwrap();
     let (genesis, prior, mut decision, result) = pending_fixture().await;
     let store = Store::open(dir.path()).unwrap();
     store.init(&prior).unwrap();
-    let mut info = native::ApplicationInfo {
+    let mut info = wire::ApplicationInfo {
         info: Some(wire::ResponseInfo {
             last_block_height: decision.height.try_into().unwrap(),
             last_block_app_hash: decision.app_hash.clone(),
@@ -351,7 +351,7 @@ async fn import_archived_decision(
     let listener = UnixListener::bind(&socket).unwrap();
     let server = tokio::spawn(serve_test_application(
         listener,
-        native::ApplicationInfo::default(),
+        wire::ApplicationInfo::default(),
         result,
     ));
     let store = Store::open(dir.path()).unwrap();
@@ -406,7 +406,7 @@ async fn recover_with_pending(already_committed: bool, expected_error: Option<&s
             decision.hash
         };
         (
-            native::Checkpoint {
+            wire::Checkpoint {
                 height: decision.height,
                 app_hash: decision.app_hash.clone(),
             },
@@ -414,14 +414,14 @@ async fn recover_with_pending(already_committed: bool, expected_error: Option<&s
         )
     } else {
         (
-            native::Checkpoint {
+            wire::Checkpoint {
                 height: prior.height,
                 app_hash: prior.app_hash.clone(),
             },
             Vec::new(),
         )
     };
-    let info = native::ApplicationInfo {
+    let info = wire::ApplicationInfo {
         info: Some(wire::ResponseInfo {
             last_block_height: checkpoint.height.try_into().unwrap(),
             last_block_app_hash: checkpoint.app_hash,
@@ -559,7 +559,7 @@ async fn pending_fixture() -> (Genesis, ChainState, Decision, wire::ResponseFina
 
 async fn serve_test_application(
     listener: UnixListener,
-    info: native::ApplicationInfo,
+    info: wire::ApplicationInfo,
     result: wire::ResponseFinalizeBlock,
 ) -> Vec<RequestValue> {
     let (mut client, _) = listener.accept().await.unwrap();
@@ -580,7 +580,7 @@ async fn serve_test_application(
             _ => panic!("unexpected request in recovery: {request:?}"),
         };
         calls.push(request);
-        let frame = native::Response { value: Some(value) }.encode_length_delimited_to_vec();
+        let frame = wire::Response { value: Some(value) }.encode_length_delimited_to_vec();
         client.write_all(&frame).await.unwrap();
     }
     calls
@@ -605,5 +605,5 @@ async fn read_request(client: &mut UnixStream) -> Option<RequestValue> {
     let size = prost::decode_length_delimiter(prefix.as_slice()).unwrap();
     let mut request = vec![0; size];
     client.read_exact(&mut request).await.unwrap();
-    native::Request::decode(request.as_slice()).unwrap().value
+    wire::Request::decode(request.as_slice()).unwrap().value
 }

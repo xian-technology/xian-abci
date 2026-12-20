@@ -1,22 +1,16 @@
 import hashlib
 import json
 import unittest
-from io import BytesIO
 
 import pytest
 from google.protobuf.timestamp_pb2 import Timestamp
 from nacl.signing import SigningKey
 from xian_runtime_types.time import Datetime
 
-from abci.server import ProtocolHandler
-from abci.utils import read_messages
-from tendermint.abci.types_pb2 import (
+from abci.malachite.v1.types_pb2 import (
     Misbehavior,
     MisbehaviorType,
-    Request,
-    RequestCommit,
     RequestFinalizeBlock,
-    Response,
     Validator,
 )
 from xian.config_paths import resolve_contracts_dir
@@ -25,12 +19,8 @@ from xian.xian_abci import Xian
 
 NODE_1_SIGNER = SigningKey(bytes([1]) * 32)
 NODE_1 = NODE_1_SIGNER.verify_key.encode().hex()
-NODE_2 = "22" * 32
-NODE_3 = "33" * 32
-
-
-async def deserialize(raw: bytes) -> Response:
-    return next(read_messages(BytesIO(raw), Response))
+NODE_2 = SigningKey(bytes([2]) * 32).verify_key.encode().hex()
+NODE_3 = SigningKey(bytes([3]) * 32).verify_key.encode().hex()
 
 
 def validator_address(validator_key: str) -> bytes:
@@ -43,7 +33,7 @@ class ValidatorEvidencePenaltyTests(unittest.IsolatedAsyncioTestCase):
         self.app = await Xian.create(constants=self.constants)
         self.addCleanup(self.app.client.close)
         self.addAsyncCleanup(self.app.close)
-        self.handler = ProtocolHandler(self.app)
+
         self.driver = self.app.client.raw_driver
         contracts_dir = resolve_contracts_dir()
 
@@ -86,26 +76,22 @@ class ValidatorEvidencePenaltyTests(unittest.IsolatedAsyncioTestCase):
         height: int,
         *,
         misbehavior=None,
-    ) -> Request:
+    ) -> RequestFinalizeBlock:
         timestamp = Timestamp()
         timestamp.seconds = height
-        return Request(
-            finalize_block=RequestFinalizeBlock(
-                height=height,
-                time=timestamp,
-                txs=[],
-                misbehavior=misbehavior or [],
-                hash=f"block-{height}".encode("utf-8"),
-            )
+        return RequestFinalizeBlock(
+            height=height,
+            time=timestamp,
+            txs=[],
+            misbehavior=misbehavior or [],
+            hash=f"block-{height}".encode("utf-8"),
         )
 
     async def finalize_block(self, height: int, *, misbehavior=None):
-        raw = await self.handler.process(
-            "finalize_block",
-            self.create_finalize_block_request(height, misbehavior=misbehavior),
+        response = await self.app._finalize_block(
+            self.create_finalize_block_request(height, misbehavior=misbehavior)
         )
-        response = await deserialize(raw)
-        await self.handler.process("commit", Request(commit=RequestCommit()))
+        await self.app.commit()
         return response
 
     def duplicate_vote_evidence(self, validator_key: str, *, height: int):
@@ -132,7 +118,7 @@ class ValidatorEvidencePenaltyTests(unittest.IsolatedAsyncioTestCase):
         before = await self.finalize_block(1)
         after = await self.finalize_block(
             2,
-            misbehavior=[self.duplicate_vote_evidence(NODE_1, height=2)],
+            misbehavior=[self.duplicate_vote_evidence(NODE_1, height=1)],
         )
 
         self.assertEqual(self.driver.get(f"validators.total_slashed:{NODE_1}"), 10)
@@ -145,8 +131,8 @@ class ValidatorEvidencePenaltyTests(unittest.IsolatedAsyncioTestCase):
             dao_balance_before + 10,
         )
         self.assertNotEqual(
-            before.finalize_block.app_hash,
-            after.finalize_block.app_hash,
+            before.app_hash,
+            after.app_hash,
         )
 
     async def test_same_block_evidence_freezes_a_mature_claim_before_paid_transactions(self):
@@ -159,22 +145,32 @@ class ValidatorEvidencePenaltyTests(unittest.IsolatedAsyncioTestCase):
         unbond = self.membership.unbond_self(amount=40, signer=NODE_1, environment=environment)
         self.driver.commit()
         self.app.state_root_cache.rebuild_from_driver(self.driver)
+        await self.finalize_block(5)
         dao_before = self.driver.get("currency.balances:dao") or 0
 
         payload = {
-            "chain_id": self.app.chain_id, "sender": NODE_1, "nonce": 0,
-            "contract": "validators", "function": "claim_unbond",
-            "kwargs": {"unbond_id": unbond["id"]}, "chi_supplied": 200_000,
+            "chain_id": self.app.chain_id,
+            "sender": NODE_1,
+            "nonce": 0,
+            "contract": "validators",
+            "function": "claim_unbond",
+            "kwargs": {"unbond_id": unbond["id"]},
+            "chi_supplied": 200_000,
         }
         signature = NODE_1_SIGNER.sign(canonical_json_text(payload).encode()).signature.hex()
-        raw = encode_transaction_bytes(canonical_json_text({
-            "payload": payload, "metadata": {"signature": signature},
-        }))
+        raw = encode_transaction_bytes(
+            canonical_json_text(
+                {
+                    "payload": payload,
+                    "metadata": {"signature": signature},
+                }
+            )
+        )
         request = self.create_finalize_block_request(
             6, misbehavior=[self.duplicate_vote_evidence(NODE_1, height=4)]
         )
-        request.finalize_block.txs.append(raw)
-        response = await self.app.finalize_block(request.finalize_block)
+        request.txs.append(raw)
+        response = await self.app._finalize_block(request)
         receipt = json.loads(response.tx_results[0].data)
         await self.app.commit()
 
@@ -190,11 +186,17 @@ class ValidatorEvidencePenaltyTests(unittest.IsolatedAsyncioTestCase):
         self.driver.set("validators.config:unbonding_period_days", 0)
         self.driver.set(f"currency.balances:{NODE_1}", 100_000)
         environment = {"block_num": 5, "now": Datetime(1970, 1, 1, 0, 0, 5)}
-        self.app.client.get_contract_proxy("currency").approve(amount=40, to="validators", signer=NODE_1, environment=environment)
+        self.app.client.get_contract_proxy("currency").approve(
+            amount=40, to="validators", signer=NODE_1, environment=environment
+        )
         self.membership.bond_self(amount=40, signer=NODE_1, environment=environment)
-        ids = [self.membership.unbond_self(amount=1, signer=NODE_1, environment=environment)["id"] for _ in range(40)]
+        ids = [
+            self.membership.unbond_self(amount=1, signer=NODE_1, environment=environment)["id"]
+            for _ in range(40)
+        ]
         self.driver.commit()
         self.app.state_root_cache.rebuild_from_driver(self.driver)
+        await self.finalize_block(5)
         dao_before = self.driver.get("currency.balances:dao") or 0
 
         await self.finalize_block(6, misbehavior=[self.duplicate_vote_evidence(NODE_1, height=4)])
@@ -207,17 +209,19 @@ class ValidatorEvidencePenaltyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.driver.get("currency.balances:dao"), dao_before)
 
         # Execute but lose the next FinalizeBlock before Commit, as on a crash.
-        request = self.create_finalize_block_request(7).finalize_block
-        lost = await self.app.finalize_block(request)
+        request = self.create_finalize_block_request(7)
+        lost = await self.app._finalize_block(request)
         await self.app.close()
         self.app = await Xian.create(constants=self.constants)
         self.addAsyncCleanup(self.app.close)
         self.driver = self.app.client.raw_driver
-        self.handler = ProtocolHandler(self.app)
+
         self.assertEqual(self.driver.get(f"validator_penalties.jobs:{job_id}"), committed_job)
 
-        replay = await self.app.finalize_block(request)
-        self.assertEqual(replay.SerializeToString(deterministic=True), lost.SerializeToString(deterministic=True))
+        replay = await self.app._finalize_block(request)
+        self.assertEqual(
+            replay.SerializeToString(deterministic=True), lost.SerializeToString(deterministic=True)
+        )
         await self.app.commit()
         self.assertIsNotNone(self.driver.get("validator_penalties.pending_head"))
         await self.finalize_block(8)
@@ -225,7 +229,9 @@ class ValidatorEvidencePenaltyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.driver.get("validator_penalties.pending_head"))
         self.assertEqual(self.driver.get("currency.balances:dao"), dao_before + 2)
         self.assertEqual(self.driver.get(f"validators.total_slashed:{NODE_1}"), 2)
-        self.assertEqual(sum(self.driver.get(f"validators.pending_unbonds:{item}")["amount"] for item in ids), 38)
+        self.assertEqual(
+            sum(self.driver.get(f"validators.pending_unbonds:{item}")["amount"] for item in ids), 38
+        )
 
     async def test_finalize_block_evidence_rebalances_auto_validator_set(self):
         self.driver.set("validators.active_validators", [NODE_1, NODE_2])
@@ -266,8 +272,9 @@ class ValidatorEvidencePenaltyTests(unittest.IsolatedAsyncioTestCase):
         self.driver.set("validators.config:max_new_power_bps", 10000)
         self.driver.set("currency.balances:validators", 470)
 
+        await self.finalize_block(1)
         await self.finalize_block(
-            1,
+            2,
             misbehavior=[self.duplicate_vote_evidence(NODE_1, height=1)],
         )
 
@@ -281,8 +288,9 @@ class ValidatorEvidencePenaltyTests(unittest.IsolatedAsyncioTestCase):
         self.driver.set("currency.balances:validators", 200)
         evidence = self.duplicate_vote_evidence(NODE_1, height=7)
 
-        await self.finalize_block(7, misbehavior=[evidence])
+        await self.finalize_block(7)
         await self.finalize_block(8, misbehavior=[evidence])
+        await self.finalize_block(9, misbehavior=[evidence])
 
         self.assertEqual(self.driver.get(f"validators.total_slashed:{NODE_1}"), 10)
         self.assertEqual(self.driver.get(f"validators.self_bond:{NODE_1}"), 190)
@@ -312,7 +320,9 @@ class ValidatorEvidencePenaltyTests(unittest.IsolatedAsyncioTestCase):
             },
         )
         self.driver.set("currency.balances:validators", 40)
-        self.app.client.get_contract_proxy("validator_penalties").track_unbond(unbond_id=1, signer="validators")
+        self.app.client.get_contract_proxy("validator_penalties").track_unbond(
+            unbond_id=1, signer="validators"
+        )
         dao_balance_before = self.driver.get("currency.balances:dao")
 
         before = await self.finalize_block(9)
@@ -333,6 +343,6 @@ class ValidatorEvidencePenaltyTests(unittest.IsolatedAsyncioTestCase):
             dao_balance_before + 2,
         )
         self.assertNotEqual(
-            before.finalize_block.app_hash,
-            after.finalize_block.app_hash,
+            before.app_hash,
+            after.app_hash,
         )

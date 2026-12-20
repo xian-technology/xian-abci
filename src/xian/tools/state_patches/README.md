@@ -18,7 +18,7 @@ height without requiring a fork or full reset. Typical uses include:
 The current implementation is bundle-based and governance-driven:
 
 - nodes load local patch bundle files from
-  `<COMETBFT_HOME>/config/state-patches/*.json`
+  `<NODE_HOME>/config/state-patches/*.json`
 - governance schedules a patch by `patch_id`, `bundle_hash`, and
   `activation_height`
 - at block finalization, the node applies only approved scheduled patches whose

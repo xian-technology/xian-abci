@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use zeroize::Zeroizing;
 
-use crate::abci::{tendermint, wire};
+use crate::abci::wire;
 use crate::consensus::{Address, PrivateKey, PublicKey, SignatureSuite, Validator, ValidatorSet};
 
 pub const MAX_BLOCK_BYTES: usize = 8 * 1024 * 1024;
@@ -268,7 +268,7 @@ impl Genesis {
     }
 
     pub fn init_request(&self) -> Result<wire::RequestInitChain> {
-        use tendermint::types::{ConsensusParams, ValidatorParams};
+        use wire::{ConsensusParams, ValidatorParams};
         Ok(wire::RequestInitChain {
             time: Some(timestamp(self.time_nanos)),
             chain_id: self.chain_id.clone(),
@@ -285,7 +285,6 @@ impl Genesis {
                 }),
                 ..Default::default()
             }),
-            ..Default::default()
         })
     }
 }
@@ -318,7 +317,7 @@ fn genesis_validators(document: &Value) -> Result<ValidatorSet> {
     let mut validators = Vec::new();
     for entry in entries {
         ensure!(
-            entry["pub_key"]["type"] == suite.genesis_key_type(),
+            entry["pub_key"]["type"] == suite.genesis_name(),
             "validator key type disagrees with genesis"
         );
         let key = entry["pub_key"]["value"]
@@ -391,7 +390,7 @@ pub fn timestamp(nanos: u64) -> prost_types::Timestamp {
 }
 
 pub fn validator_update(validator: &Validator) -> Result<wire::ValidatorUpdate> {
-    use tendermint::crypto::{PublicKey, public_key::Sum};
+    use wire::{PublicKey, public_key::Sum};
     let bytes = validator.public_key.as_bytes().to_vec();
     let key = match validator.public_key.suite() {
         SignatureSuite::Ed25519 => Sum::Ed25519(bytes),
@@ -404,7 +403,7 @@ pub fn validator_update(validator: &Validator) -> Result<wire::ValidatorUpdate> 
 }
 
 pub fn read_validator_updates(updates: &[wire::ValidatorUpdate]) -> Result<Vec<Validator>> {
-    use tendermint::crypto::public_key::Sum;
+    use wire::public_key::Sum;
     updates
         .iter()
         .map(|update| {
@@ -434,7 +433,7 @@ pub(crate) fn test_genesis_document() -> Value {
         },
         "validators": [{
             "power": "1",
-            "pub_key": {"type": suite.genesis_key_type(), "value": STANDARD.encode(key.as_bytes())},
+            "pub_key": {"type": suite.genesis_name(), "value": STANDARD.encode(key.as_bytes())},
         }],
         "abci_genesis": {"genesis": [], "number": "0", "hash": hex::encode([2; 32])},
     })
@@ -576,7 +575,7 @@ mod identity_tests {
         let mut document = test_genesis_document();
         document["consensus_params"]["validator"]["pub_key_types"] = json!([suite.genesis_name()]);
         document["validators"][0]["pub_key"] = json!({
-            "type": suite.genesis_key_type(),
+            "type": suite.genesis_name(),
             "value": STANDARD.encode(keys.validator_public.as_ref().unwrap().as_bytes()),
         });
         std::fs::write(&settings.genesis_path, document.to_string())?;

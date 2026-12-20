@@ -52,7 +52,6 @@ def test_application_entry_point_starts_native_server_on_requested_socket(tmp_pa
         result = main(["--malachite-home", str(tmp_path), "--socket", socket])
 
     assert result == 0
-    assert create.await_args.kwargs["malachite"] is True
     assert create.await_args.kwargs["constants"].STORAGE_HOME == tmp_path / "xian"
     server.assert_called_once_with(app=create.return_value, socket_path=socket)
     server.return_value.run.assert_called_once_with()
@@ -61,7 +60,7 @@ def test_application_entry_point_starts_native_server_on_requested_socket(tmp_pa
 def test_application_entry_point_can_inspect_a_stopped_store(tmp_path, capsys):
     with (
         patch.object(Xian, "create") as create,
-        patch("xian.full_node_store.inspect_malachite_lmdb", return_value={"height": 2}) as inspect,
+        patch("xian.node_store.inspect_malachite_lmdb", return_value={"height": 2}) as inspect,
     ):
         assert main(["--inspect-malachite-lmdb", str(tmp_path)]) == 0
 
@@ -108,22 +107,15 @@ class RuntimeStartupTests(unittest.IsolatedAsyncioTestCase):
         self.app.bds = fake_bds
         self.app.metrics_service = fake_metrics
 
-        for native in (False, True):
-            with self.subTest(malachite=native):
-                self.app.malachite = native
-                fake_bds.start.reset_mock()
-                fake_metrics.start.reset_mock()
+        await self.app.start_runtime()
 
-                await self.app.start_runtime()
-
-                fake_bds.start.assert_called_once_with(
-                    self.app.genesis,
-                    self.app.state_patch_manager,
-                    self.app.block_committed,
-                    self.app.committed_block_meta,
-                    native=native,
-                )
-                fake_metrics.start.assert_awaited_once()
+        fake_bds.start.assert_called_once_with(
+            self.app.genesis,
+            self.app.state_patch_manager,
+            self.app.block_committed,
+            self.app.committed_block_meta,
+        )
+        fake_metrics.start.assert_awaited_once()
 
     async def test_refresh_refuses_committed_zk_without_the_verifier(self):
         # E.g. a snapshot imported from a chain that switched zk on by patch.
@@ -148,9 +140,11 @@ class RuntimeStartupTests(unittest.IsolatedAsyncioTestCase):
         self.app.client.raw_driver.set(
             EVIDENCE_POLICY_KEY, EvidencePolicy.seed(7, nanos=1400).to_state()
         )
+        self.app.client.raw_driver.commit()
+        root = self.app.state_root_cache.rebuild_from_driver(self.app.client.raw_driver)
         stage_latest_block(
             self.app.client.raw_driver,
-            block_hash=bytes.fromhex("aa" * 32),
+            block_hash=root,
             height=14,
             nanos=1400,
         )
@@ -169,7 +163,7 @@ class RuntimeStartupTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(get_latest_block_height(storage_home), 13)
             self.assertEqual(
                 restarted_app.client.raw_driver.value_from_disk("__latest_block"),
-                {"hash": "aa" * 32, "height": 14, "nanos": 1400},
+                {"hash": root.hex(), "height": 14, "nanos": 1400},
             )
             mirror_logger.bind.return_value.warning.assert_called_once()
         finally:
@@ -180,12 +174,6 @@ class RuntimeStartupTests(unittest.IsolatedAsyncioTestCase):
         self,
     ):
         with (
-            patch(
-                "xian.xian_abci.load_tendermint_config",
-                return_value={
-                    "moniker": "validator-1",
-                },
-            ),
             patch(
                 "xian.xian_abci.load_xian_config",
                 return_value={
@@ -209,12 +197,6 @@ class RuntimeStartupTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_runtime_enables_full_tx_traces_only_at_trace_level(self):
         with (
-            patch(
-                "xian.xian_abci.load_tendermint_config",
-                return_value={
-                    "moniker": "validator-1",
-                },
-            ),
             patch(
                 "xian.xian_abci.load_xian_config",
                 return_value={

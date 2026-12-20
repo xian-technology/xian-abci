@@ -245,8 +245,6 @@ class BDS:
         self._indexed_height: int | None = None
         self._history_checked = False
         self._history_error: str | None = None
-        # The chain's first block (CometBFT genesis initial_height): 1, or
-        # later for a chain restarted from a recovery genesis.
         self.first_height = 1
         self._genesis_app_hash = ""
         self._chain_id = ""
@@ -279,13 +277,13 @@ class BDS:
 
     async def initialize_storage(
         self,
-        cometbft_genesis: dict,
+        genesis: dict,
         *,
         reset: bool = False,
     ) -> None:
         self._history_checked = False
-        validate_genesis_execution_policy(cometbft_genesis)
-        self.follow_chain_start(cometbft_genesis)
+        validate_genesis_execution_policy(genesis)
+        self.follow_chain_start(genesis)
         await self.open_storage()
         if reset:
             await self.reset_schema()
@@ -293,15 +291,15 @@ class BDS:
             await self.ensure_schema()
 
         if await self.db.has_entries("blocks"):
-            await _verify_indexed_genesis(self.db, cometbft_genesis)
+            await _verify_indexed_genesis(self.db, genesis)
         else:
-            await self.process_genesis_block(cometbft_genesis)
+            await self.process_genesis_block(genesis)
 
-    def follow_chain_start(self, cometbft_genesis: dict) -> None:
-        self.first_height = initial_block_height(cometbft_genesis)
-        self._chain_id = cometbft_genesis.get("chain_id", "")
-        self._genesis_sha256 = genesis_sha256(cometbft_genesis)
-        self._genesis_app_hash = cometbft_genesis.get("abci_genesis", {}).get("hash", "").upper()
+    def follow_chain_start(self, genesis: dict) -> None:
+        self.first_height = initial_block_height(genesis)
+        self._chain_id = genesis.get("chain_id", "")
+        self._genesis_sha256 = genesis_sha256(genesis)
+        self._genesis_app_hash = genesis.get("abci_genesis", {}).get("hash", "").upper()
 
     def start(
         self,
@@ -309,26 +307,24 @@ class BDS:
         state_patch_manager: StatePatchManager,
         block_committed: asyncio.Event,
         committed_block_meta: Callable[[], dict],
-        *,
-        native: bool = False,
     ) -> None:
         """Start the committed-height follower on the node's runtime loop."""
         if self._catchup_task is not None:
             return
         self.follow_chain_start(genesis)
-        from xian.services.bds.reindex import BdsReindexer, CometBftRpcClient
+        from xian.services.bds.reindex import BdsReindexer, MalachiteRpcClient
 
-        self._block_source = CometBftRpcClient(self.config.rpc_url)
+        self._block_source = MalachiteRpcClient(self.config.rpc_url)
         self._reindexer = BdsReindexer(
             bds=self,
             block_source=self._block_source,
             state_patch_manager=state_patch_manager,
             chain_id=genesis["chain_id"],
-            read_committed_block=self._block_source.committed_block if native else None,
+            read_committed_block=self._block_source.committed_block,
             profiler=self.profiler,
         )
         self._catchup_task = asyncio.create_task(
-            self._run_catchup(genesis, block_committed, committed_block_meta, native=native),
+            self._run_catchup(genesis, block_committed, committed_block_meta),
             name="xian-bds-follower",
         )
 
@@ -704,12 +700,13 @@ class BDS:
             "alerts": alerts,
         }
 
-    async def _refresh_indexed_height(self, *, native: bool = False) -> int | None:
+    async def _refresh_indexed_height(self) -> int | None:
         self._history_checked = False
         span = await self.db.fetchrow(sql.select_indexed_block_span())
         try:
             self._indexed_height = self._validated_indexed_height(span)
-            if native and self._indexed_height:
+            # Offline spool maintenance has no running RPC follower.
+            if self._reindexer is not None and self._indexed_height:
                 await self._verify_native_tip(self._indexed_height)
         except BdsHistoryError as exc:
             self._record_history_gap(exc)
@@ -757,8 +754,6 @@ class BDS:
         genesis: dict,
         block_committed: asyncio.Event,
         committed_block_meta: Callable[[], dict],
-        *,
-        native: bool = False,
     ) -> None:
         initialized = False
         publication_delay = self.PUBLICATION_RETRY_SECONDS
@@ -768,12 +763,12 @@ class BDS:
                     await self.initialize_storage(genesis)
                     initialized = True
                 if not self._history_checked:
-                    await self._refresh_indexed_height(native=native)
+                    await self._refresh_indexed_height()
 
                 block_committed.clear()
                 local_height = committed_block_meta()["height"]
                 indexable_height = local_height
-                if native and self._next_expected_height() <= local_height:
+                if self._next_expected_height() <= local_height:
                     # The application commits before the Rust host publishes the
                     # block and receipt atomically. Index only published history.
                     indexable_height = min(local_height, await self._block_source.latest_height())
@@ -897,11 +892,11 @@ class BDS:
             )
         )
 
-    async def process_genesis_block(self, cometbft_genesis: dict):
-        validate_genesis_execution_policy(cometbft_genesis)
+    async def process_genesis_block(self, genesis: dict):
+        validate_genesis_execution_policy(genesis)
         await self.validate_storage_policy()
         start_time = timer()
-        block = cometbft_genesis["abci_genesis"]
+        block = genesis["abci_genesis"]
         # Match stage_genesis_state: reward entries are the final writes.
         genesis_state = decode_wire_numbers([*block["genesis"], *block.get("rewards", [])])
         block_time = GENESIS_CREATED_AT
@@ -919,11 +914,9 @@ class BDS:
                     block_time,
                 )
                 if inserted_height is None:
-                    await _verify_indexed_genesis(connection, cometbft_genesis)
+                    await _verify_indexed_genesis(connection, genesis)
                     return
-                await connection.execute(
-                    sql.insert_genesis_sha256(), genesis_sha256(cometbft_genesis)
-                )
+                await connection.execute(sql.insert_genesis_sha256(), genesis_sha256(genesis))
                 await connection.execute(
                     sql.insert_transaction(),
                     GENESIS_TX_HASH,

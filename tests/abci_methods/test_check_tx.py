@@ -1,7 +1,6 @@
 import json
 import logging
 import unittest
-from io import BytesIO
 from unittest.mock import patch
 
 import nacl.encoding
@@ -11,9 +10,6 @@ from loguru import logger
 from xian_runtime_types.decimal import ContractingDecimal
 from xian_runtime_types.encoding import decode, encode
 
-from abci.server import ProtocolHandler
-from abci.utils import read_messages
-from tendermint.abci.types_pb2 import Request, RequestCheckTx, Response
 from xian.fee_policy import DEFAULT_MAX_TX_CHI, TxFeePolicy
 from xian.methods.check_tx import report_check_tx_rejections
 from xian.utils.encoding import encode_transaction_bytes
@@ -87,10 +83,6 @@ SENDER = (
 VALID_TX_BYTES = make_signed_tx_bytes(nonce=VALID_NONCE)
 
 
-async def deserialize(raw: bytes) -> Response:
-    return next(read_messages(BytesIO(raw), Response))
-
-
 @pytest.mark.usefixtures("node_fixture")
 class TestCheckTx(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -105,20 +97,12 @@ class TestCheckTx(unittest.IsolatedAsyncioTestCase):
         self.app.client.raw_driver.set("chi_cost.S:value", 20)
         self.app.nonce_storage.set_nonce(SENDER, VALID_NONCE - 1)
         self.app.client.raw_driver.commit()
-        self.handler = ProtocolHandler(self.app)
-
-    async def process_request(self, req):
-        raw = await self.handler.process("check_tx", req)
-        return await deserialize(raw)
-
-    def make_request(self, tx_bytes=VALID_TX_BYTES):
-        return Request(check_tx=RequestCheckTx(tx=tx_bytes))
 
     async def test_check_tx_accepts_next_nonce(self):
 
-        response = await self.process_request(self.make_request())
+        response = await self.app.check_tx(VALID_TX_BYTES)
 
-        self.assertEqual(response.check_tx.code, self.constants.OkCode)
+        self.assertEqual(response.code, self.constants.OkCode)
         self.assertEqual(self.app.nonce_storage.get_nonce(SENDER), VALID_NONCE - 1)
 
     async def test_native_recheck_sees_the_next_committed_state(self):
@@ -216,9 +200,9 @@ class TestCheckTx(unittest.IsolatedAsyncioTestCase):
                         "chi_supplied": 100,
                     }
                 )
-                response = await self.process_request(self.make_request(tx))
-                self.assertEqual(response.check_tx.code, self.constants.ErrorCode)
-                self.assertIn("Transaction contract name is invalid", response.check_tx.log)
+                response = await self.app.check_tx(tx)
+                self.assertEqual(response.code, self.constants.ErrorCode)
+                self.assertIn("Transaction contract name is invalid", response.log)
                 self.assertEqual(self.app.nonce_storage.get_nonce(SENDER), VALID_NONCE - 1)
 
     async def test_check_tx_accepts_a_gap_without_cancelling_older_pending_nonces(self):
@@ -228,8 +212,8 @@ class TestCheckTx(unittest.IsolatedAsyncioTestCase):
         lower = make_signed_tx_bytes(nonce=committed_nonce + 1)
 
         for raw in (VALID_TX_BYTES, lower):
-            response = await self.process_request(self.make_request(raw))
-            self.assertEqual(response.check_tx.code, self.constants.OkCode)
+            response = await self.app.check_tx(raw)
+            self.assertEqual(response.code, self.constants.OkCode)
             self.assertEqual(self.app.nonce_storage.get_next_nonce(SENDER), committed_nonce + 1)
 
     async def test_check_tx_bounds_nonce_jump_against_committed_state(self):
@@ -258,11 +242,11 @@ class TestCheckTx(unittest.IsolatedAsyncioTestCase):
 
     async def test_check_tx_accepts_identical_retransmission(self):
 
-        first_response = await self.process_request(self.make_request())
-        second_response = await self.process_request(self.make_request())
+        first_response = await self.app.check_tx(VALID_TX_BYTES)
+        second_response = await self.app.check_tx(VALID_TX_BYTES)
 
-        self.assertEqual(first_response.check_tx.code, self.constants.OkCode)
-        self.assertEqual(second_response.check_tx.code, self.constants.OkCode)
+        self.assertEqual(first_response.code, self.constants.OkCode)
+        self.assertEqual(second_response.code, self.constants.OkCode)
         self.assertEqual(self.app.nonce_storage.get_nonce(SENDER), VALID_NONCE - 1)
 
     async def test_check_tx_rejects_default_json_wire_format(
@@ -270,10 +254,10 @@ class TestCheckTx(unittest.IsolatedAsyncioTestCase):
     ):
         tx_bytes = make_signed_tx_bytes_with_raw_spacing(nonce=VALID_NONCE)
 
-        response = await self.process_request(self.make_request(tx_bytes))
+        response = await self.app.check_tx(tx_bytes)
 
-        self.assertEqual(response.check_tx.code, self.constants.ErrorCode)
-        self.assertIn("Transaction bytes are not canonical", response.check_tx.log)
+        self.assertEqual(response.code, self.constants.ErrorCode)
+        self.assertIn("Transaction bytes are not canonical", response.log)
         self.assertEqual(self.app.nonce_storage.get_nonce(SENDER), VALID_NONCE - 1)
 
     async def test_check_tx_rejections_are_counted_not_logged_per_transaction(self):
@@ -291,9 +275,7 @@ class TestCheckTx(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(logger.remove, sink)
 
         with patch("xian.app_logging.tx_hash_from_tx", side_effect=AssertionError):
-            responses = [
-                (await self.process_request(self.make_request(tx))).check_tx for tx in rejected
-            ]
+            responses = [(await self.app.check_tx(tx)) for tx in rejected]
 
         self.assertEqual([response.code for response in responses], [1, 1, 1])
         self.assertIn("Transaction nonce is invalid", responses[0].log)
@@ -323,10 +305,10 @@ class TestCheckTx(unittest.IsolatedAsyncioTestCase):
         tx_json["metadata"]["signature"] = "00" * 64
         tampered = encode_transaction_bytes(_canonical_json(tx_json))
 
-        response = await self.process_request(self.make_request(tampered))
+        response = await self.app.check_tx(tampered)
 
-        self.assertEqual(response.check_tx.code, self.constants.ErrorCode)
-        self.assertIn("Bad signature", response.check_tx.log)
+        self.assertEqual(response.code, self.constants.ErrorCode)
+        self.assertIn("Bad signature", response.log)
         self.assertEqual(self.app.nonce_storage.get_nonce(SENDER), VALID_NONCE - 1)
 
     async def test_check_tx_rejects_wrong_chain_id(self):
@@ -341,30 +323,30 @@ class TestCheckTx(unittest.IsolatedAsyncioTestCase):
         }
         tx_bytes = make_signed_tx_bytes_for_payload(payload)
 
-        response = await self.process_request(self.make_request(tx_bytes))
+        response = await self.app.check_tx(tx_bytes)
 
-        self.assertEqual(response.check_tx.code, self.constants.ErrorCode)
-        self.assertIn("Wrong chain_id", response.check_tx.log)
+        self.assertEqual(response.code, self.constants.ErrorCode)
+        self.assertIn("Wrong chain_id", response.log)
         self.assertEqual(self.app.nonce_storage.get_nonce(SENDER), VALID_NONCE - 1)
 
     async def test_check_tx_rejects_tx_larger_than_configured_max_bytes(self):
         self.app.max_tx_bytes = len(VALID_TX_BYTES) - 1
 
-        response = await self.process_request(self.make_request())
+        response = await self.app.check_tx(VALID_TX_BYTES)
 
-        self.assertEqual(response.check_tx.code, self.constants.ErrorCode)
-        self.assertIn("maximum configured size", response.check_tx.log)
+        self.assertEqual(response.code, self.constants.ErrorCode)
+        self.assertIn("maximum configured size", response.log)
         self.assertEqual(self.app.nonce_storage.get_nonce(SENDER), VALID_NONCE - 1)
 
     async def test_check_tx_rejects_insufficient_chi(self):
         self.app.client.raw_driver.set(f"currency.balances:{SENDER}", 0)
 
-        response = await self.process_request(self.make_request())
+        response = await self.app.check_tx(VALID_TX_BYTES)
 
-        self.assertEqual(response.check_tx.code, self.constants.ErrorCode)
+        self.assertEqual(response.code, self.constants.ErrorCode)
         self.assertIn(
             "Transaction sender's balance cannot cover the chi_supplied fee reservation",
-            response.check_tx.log,
+            response.log,
         )
         self.assertEqual(self.app.nonce_storage.get_nonce(SENDER), VALID_NONCE - 1)
 
@@ -372,11 +354,11 @@ class TestCheckTx(unittest.IsolatedAsyncioTestCase):
         # chi_supplied 100 at 20 chi per XIAN reserves exactly 5 XIAN.
         self.app.client.raw_driver.set(f"currency.balances:{SENDER}", 5)
 
-        response = await self.process_request(
-            self.make_request(make_signed_tx_bytes(nonce=VALID_NONCE, function="approve"))
+        response = await self.app.check_tx(
+            make_signed_tx_bytes(nonce=VALID_NONCE, function="approve")
         )
 
-        self.assertEqual(response.check_tx.code, self.constants.OkCode)
+        self.assertEqual(response.code, self.constants.OkCode)
 
     async def test_check_tx_requires_fee_but_leaves_transfer_amount_to_execution(self):
         driver = self.app.client.raw_driver
@@ -405,9 +387,9 @@ class TestCheckTx(unittest.IsolatedAsyncioTestCase):
         self.app.enable_tx_fee = False
         self.app.client.raw_driver.set(f"currency.balances:{SENDER}", 0)
 
-        response = await self.process_request(self.make_request())
+        response = await self.app.check_tx(VALID_TX_BYTES)
 
-        self.assertEqual(response.check_tx.code, self.constants.OkCode)
+        self.assertEqual(response.code, self.constants.OkCode)
         self.assertEqual(self.app.nonce_storage.get_nonce(SENDER), VALID_NONCE - 1)
 
     async def test_check_tx_applies_the_genesis_paid_policy_tx_cap(self):
@@ -416,32 +398,28 @@ class TestCheckTx(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.app.tx_fee_policy.mode, "paid_metered")
         self.assertEqual(self.app.tx_fee_policy.max_tx_chi, DEFAULT_MAX_TX_CHI)
 
-        over = await self.process_request(
-            self.make_request(
-                make_signed_tx_bytes(nonce=VALID_NONCE, chi_supplied=DEFAULT_MAX_TX_CHI + 1)
-            )
+        over = await self.app.check_tx(
+            make_signed_tx_bytes(nonce=VALID_NONCE, chi_supplied=DEFAULT_MAX_TX_CHI + 1)
         )
-        at_cap = await self.process_request(
-            self.make_request(
-                make_signed_tx_bytes(nonce=VALID_NONCE, chi_supplied=DEFAULT_MAX_TX_CHI)
-            )
+        at_cap = await self.app.check_tx(
+            make_signed_tx_bytes(nonce=VALID_NONCE, chi_supplied=DEFAULT_MAX_TX_CHI)
         )
 
-        self.assertEqual(over.check_tx.code, self.constants.ErrorCode)
-        self.assertIn(f"per-transaction limit of {DEFAULT_MAX_TX_CHI} chi", over.check_tx.log)
-        self.assertEqual(at_cap.check_tx.code, self.constants.OkCode)
+        self.assertEqual(over.code, self.constants.ErrorCode)
+        self.assertIn(f"per-transaction limit of {DEFAULT_MAX_TX_CHI} chi", over.log)
+        self.assertEqual(at_cap.code, self.constants.OkCode)
 
     async def test_check_tx_rejects_tx_over_chi_cap_in_every_fee_mode(self):
         for factory in (TxFeePolicy.paid_metered, TxFeePolicy.free_metered):
             with self.subTest(mode=factory.__name__):
                 self.app.tx_fee_policy = factory(max_tx_chi=99, max_block_chi=1_000)
 
-                response = await self.process_request(self.make_request())
+                response = await self.app.check_tx(VALID_TX_BYTES)
 
-                self.assertEqual(response.check_tx.code, self.constants.ErrorCode)
+                self.assertEqual(response.code, self.constants.ErrorCode)
                 self.assertIn(
                     "chi_supplied 100 exceeds the chain's per-transaction limit of 99 chi",
-                    response.check_tx.log,
+                    response.log,
                 )
                 self.assertEqual(self.app.nonce_storage.get_nonce(SENDER), VALID_NONCE - 1)
         self.assertEqual(self.app.nonce_storage.get_nonce(SENDER), VALID_NONCE - 1)
@@ -465,9 +443,9 @@ class TestCheckTx(unittest.IsolatedAsyncioTestCase):
 
         wire = json.loads(bytes.fromhex(tx_bytes.decode()).decode())
         self.assertEqual(wire["payload"]["kwargs"]["amount"], {"__big_int__": str(2**64)})
-        response = await self.process_request(self.make_request(tx_bytes))
+        response = await self.app.check_tx(tx_bytes)
 
-        self.assertEqual(response.check_tx.code, self.constants.OkCode)
+        self.assertEqual(response.code, self.constants.OkCode)
         self.assertEqual(self.app.nonce_storage.get_nonce(SENDER), VALID_NONCE - 1)
 
     async def test_check_tx_rejects_duplicate_payload_wire_format(self):
@@ -486,12 +464,10 @@ class TestCheckTx(unittest.IsolatedAsyncioTestCase):
             + '","chi_supplied":100}}'
         )
 
-        response = await self.process_request(
-            self.make_request(encode_transaction_bytes(malicious_tx))
-        )
+        response = await self.app.check_tx(encode_transaction_bytes(malicious_tx))
 
-        self.assertEqual(response.check_tx.code, self.constants.ErrorCode)
-        self.assertIn("Transaction bytes are not canonical", response.check_tx.log)
+        self.assertEqual(response.code, self.constants.ErrorCode)
+        self.assertIn("Transaction bytes are not canonical", response.log)
         self.assertEqual(self.app.nonce_storage.get_nonce(SENDER), VALID_NONCE - 1)
 
 

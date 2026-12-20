@@ -152,7 +152,7 @@ class PerfTracker:
     def from_env(
         cls,
         *,
-        cometbft_home: Path,
+        node_home: Path,
         node_name: str,
         chain_id: str,
         execution_mode: str,
@@ -168,7 +168,7 @@ class PerfTracker:
         output_path = Path(
             os.environ.get(
                 "XIAN_PERF_OUTPUT_PATH",
-                str(cometbft_home / "xian-perf.json"),
+                str(node_home / "xian-perf.json"),
             )
         ).expanduser()
         recent_blocks = int(os.environ.get("XIAN_PERF_RECENT_BLOCKS", "32"))

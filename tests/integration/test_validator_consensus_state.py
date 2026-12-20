@@ -2,6 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 from contracting.storage.driver import Driver
+from nacl.signing import SigningKey
 from xian_compiler_core import CompilerError
 
 from xian.evidence_policy import EVIDENCE_POLICY_KEY, EvidencePolicy
@@ -10,8 +11,8 @@ from xian.state_export import build_exported_state, import_state
 from xian.state_root import StateRootCache, compute_exported_state_root
 from xian.validators import CONSENSUS_VALIDATORS_KEY, ValidatorHandler
 
-INCUMBENT = "ab" * 32
-REPLACEMENT = "cd" * 32
+INCUMBENT = SigningKey(bytes([1]) * 32).verify_key.encode().hex()
+REPLACEMENT = SigningKey(bytes([2]) * 32).verify_key.encode().hex()
 
 
 def handler(driver):

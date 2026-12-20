@@ -38,7 +38,7 @@ PATCH_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{2,127}$")
 
 
 def resolve_state_patch_dir(constants) -> Path:
-    return constants.COMETBFT_HOME / "config" / "state-patches"
+    return constants.NODE_HOME / "config" / "state-patches"
 
 
 def _canonical_json(value: Any) -> str:

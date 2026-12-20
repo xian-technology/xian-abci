@@ -7,7 +7,7 @@ from pathlib import Path
 from xian.constants import Constants
 from xian.services.bds.bds import BDS
 from xian.services.bds.runtime import resolve_bds_config
-from xian.utils.cometbft import load_genesis_data
+from xian.utils.config import load_genesis_data
 
 
 def build_parser() -> ArgumentParser:

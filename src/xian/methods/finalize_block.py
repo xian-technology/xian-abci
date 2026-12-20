@@ -5,7 +5,7 @@ from functools import partial
 from loguru import logger
 from xian_vm_core import BlockState
 
-from tendermint.abci.types_pb2 import Event, EventAttribute, ExecTxResult, ResponseFinalizeBlock
+from abci.malachite.v1.types_pb2 import Event, EventAttribute, ExecTxResult, ResponseFinalizeBlock
 from xian.account_registry import registry_for_app
 from xian.app_logging import build_log_fields
 from xian.constants import Constants as c
@@ -13,7 +13,6 @@ from xian.evidence_policy import stage_evidence_policy, validate_finalized_time
 from xian.exceptions import TransactionException
 from xian.log_safety import error_fields
 from xian.methods._evidence import maybe_apply_evidence_penalties
-from xian.methods._liveness import maybe_record_liveness
 from xian.methods._penalties import maybe_process_pending_slashes
 from xian.methods._stake_time import maybe_process_time_anchors
 from xian.methods._time_checkpoints import maybe_process_time_checkpoints
@@ -289,7 +288,7 @@ def _transfer_block(entries):
 async def _run_transactions(self, entries, *, height, block_hash):
     # The worker owns the entire VM run, including creation and disposal of
     # the thread-local executor. The event loop only reads committed LMDB.
-    if not self.malachite or self.profiler.enabled or not _transfer_block(entries):
+    if self.profiler.enabled or not _transfer_block(entries):
         return _execute_block_transactions(self, entries, height=height, block_hash=block_hash)
     environment, _ = self.client.raw_driver.committed_storage()
     work = asyncio.get_running_loop().run_in_executor(
@@ -424,7 +423,7 @@ def _assemble_tx_results(
     return tx_results
 
 
-def _apply_evidence_and_liveness(
+def _apply_evidence(
     self,
     req,
     *,
@@ -436,12 +435,6 @@ def _apply_evidence_and_liveness(
             req,
             height=height,
         )
-
-    # A Malachite quorum certificate can omit votes from healthy validators.
-    # Only the legacy decided commit drives the downtime counter.
-    if not getattr(self, "malachite", False):
-        with self.profiler.scope("finalize_liveness", block_scoped=True):
-            maybe_record_liveness(self, req, height=height)
 
 
 def _continue_penalties_and_rebalance(self, *, height: int):
@@ -537,7 +530,7 @@ async def finalize_block(self, req) -> ResponseFinalizeBlock:
     # Agreed evidence must freeze affected stake before any paid transaction
     # can claim it. The bounded penalty work and epoch selection follow the
     # user transactions, sharing one deterministic work budget per block.
-    _apply_evidence_and_liveness(self, req, height=height)
+    _apply_evidence(self, req, height=height)
     with self.profiler.scope("finalize_time_checkpoints", block_scoped=True):
         maybe_process_time_checkpoints(self, height=height)
     with self.profiler.scope("finalize_stake_time_anchor", block_scoped=True):

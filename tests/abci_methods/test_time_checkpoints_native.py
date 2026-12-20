@@ -9,7 +9,7 @@ from test_evidence_retention import app as app
 from test_stake_time_anchors import _finalize, _receipt
 from xian_runtime_types.time import Datetime
 
-from tendermint.abci.types_pb2 import RequestFinalizeBlock
+from abci.malachite.v1.types_pb2 import RequestFinalizeBlock
 from xian.config_paths import resolve_contracts_dir
 from xian.state_root import compute_driver_state_root
 from xian.xian_abci import Xian
@@ -40,7 +40,7 @@ def test_native_registry_requires_keeper_deduplicates_and_preserves_anchor_after
     asyncio.run(app.commit())
     assert registry.get_anchor(height=1) is None
     anchored = asyncio.run(
-        app.finalize_block(RequestFinalizeBlock(height=2, time=Timestamp(seconds=100 * 86400)))
+        app._finalize_block(RequestFinalizeBlock(height=2, time=Timestamp(seconds=100 * 86400)))
     )
     expected = anchored.SerializeToString(deterministic=True)
     # Lose a successful Finalize before Commit; the immutable anchor must replay.
@@ -49,7 +49,7 @@ def test_native_registry_requires_keeper_deduplicates_and_preserves_anchor_after
     registry = app.client.get_contract_proxy("time_checkpoints")
     assert registry.get_anchor(height=1) is None
     anchored = asyncio.run(
-        app.finalize_block(RequestFinalizeBlock(height=2, time=Timestamp(seconds=100 * 86400)))
+        app._finalize_block(RequestFinalizeBlock(height=2, time=Timestamp(seconds=100 * 86400)))
     )
     assert anchored.SerializeToString(deterministic=True) == expected
     asyncio.run(app.commit())
@@ -60,7 +60,7 @@ def test_native_registry_requires_keeper_deduplicates_and_preserves_anchor_after
     restarted = _restart(app, request)
     registry = restarted.client.get_contract_proxy("time_checkpoints")
     settled = asyncio.run(
-        restarted.finalize_block(
+        restarted._finalize_block(
             RequestFinalizeBlock(height=3, time=Timestamp(seconds=100 * 86400 + 1))
         )
     )

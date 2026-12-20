@@ -4,7 +4,7 @@ from unittest.mock import Mock
 
 from google.protobuf.timestamp_pb2 import Timestamp
 
-from tendermint.abci.types_pb2 import Misbehavior, MisbehaviorType, RequestFinalizeBlock, Validator
+from abci.malachite.v1.types_pb2 import Misbehavior, MisbehaviorType, RequestFinalizeBlock, Validator
 from xian.evidence_policy import DAY_NS, EVIDENCE_POLICY_KEY, EvidencePolicy
 from xian.methods._evidence import (
     _resolve_misbehaving_validator_key,
@@ -32,17 +32,6 @@ def test_historical_evidence_uses_a_direct_consensus_address_index():
     read.assert_called_once_with(f"validators.consensus_keys:{ADDRESS.hex()}")
 
 
-def test_liveness_only_reads_the_bounded_active_set_not_lifetime_registry():
-    from xian.methods._evidence import active_validator_keys_by_address
-
-    def read(key):
-        assert key == "validators.active_validators"
-        return [None, "bad", KEY]
-
-    app = app_with_reader(read)
-    assert active_validator_keys_by_address(app) == {ADDRESS: KEY}
-
-
 def test_an_inconsistent_address_index_cannot_penalize_another_identity():
     read = Mock(return_value="34" * 32)
     app = app_with_reader(read)
@@ -66,7 +55,6 @@ def test_native_penalty_requires_evidence_live_at_the_committed_parent(monkeypat
         "__latest_block": {"hash": "ab" * 32, "height": 10, "nanos": 3 * DAY_NS},
     }
     app = app_with_reader(state.get)
-    app.malachite = True
     app.client.raw_driver.value_from_disk = state.get
     apply = Mock(return_value=True)
     monkeypatch.setattr("xian.methods._evidence._apply_evidence_penalty", apply)
@@ -87,7 +75,7 @@ def test_native_penalty_requires_evidence_live_at_the_committed_parent(monkeypat
     no_time = evidence(10, 3)
     no_time.ClearField("time")
     other_infraction = evidence(10, 3)
-    other_infraction.type = MisbehaviorType.LIGHT_CLIENT_ATTACK
+    other_infraction.type = 99
     request = RequestFinalizeBlock(
         misbehavior=[
             expired,

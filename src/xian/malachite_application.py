@@ -3,13 +3,13 @@
 from collections.abc import Sequence
 
 from abci.malachite.v1 import application_pb2 as wire
-from tendermint.abci.types_pb2 import RequestInitChain, ValidatorUpdate
+from abci.malachite.v1.types_pb2 import RequestInitChain, ValidatorUpdate
 from xian.constants import Constants
 from xian.evidence_policy import (
     EVIDENCE_POLICY_KEY,
     EvidencePolicy,
-    comet_time_nanos,
     evidence_checkpoint_height,
+    genesis_time_nanos,
 )
 from xian.execution_policy import EXECUTION_POLICY_KEY, validate_execution_policy
 from xian.fee_policy import CHI_RATE_KEY, validated_chi_rate
@@ -79,7 +79,7 @@ def validate_committed_state(latest: dict, root: bytes, genesis: dict) -> None:
     if bytes.fromhex(latest["hash"]) != root:
         raise ValueError("committed Malachite state root disagrees with the application marker")
     if latest["height"] == 0 and (
-        latest["nanos"] != comet_time_nanos(genesis["genesis_time"])
+        latest["nanos"] != genesis_time_nanos(genesis["genesis_time"])
         or root != bytes.fromhex(genesis["abci_genesis"]["hash"])
     ):
         raise ValueError("committed Malachite genesis disagrees with the genesis file")
@@ -123,7 +123,7 @@ def _validate_request(
 ) -> dict[bytes, int]:
     if req.chain_id != genesis["chain_id"] or req.initial_height != 1:
         raise ValueError("Malachite InitChain must match the genesis chain ID and first height")
-    if list(req.consensus_params.validator.pub_key_types) != [suite.comet_name]:
+    if list(req.consensus_params.validator.pub_key_types) != [suite.key_type]:
         raise ValueError("Malachite InitChain must use the consensus key type from genesis")
 
     declared = [

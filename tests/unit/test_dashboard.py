@@ -15,7 +15,7 @@ from google.protobuf.json_format import MessageToDict
 from nacl.signing import SigningKey
 from xian_accounts import hybrid
 
-from tendermint.abci.types_pb2 import Event, EventAttribute, ExecTxResult
+from abci.malachite.v1.types_pb2 import Event, EventAttribute, ExecTxResult
 from xian.dashboard import cli
 from xian.dashboard.app import (
     DashboardConcurrencyLimiter,
@@ -24,8 +24,7 @@ from xian.dashboard.app import (
     _allowed_rpc_urls,
     _dashboard_listen_url,
     _decode_block_tx_entry,
-    _handle_cometbft_event,
-    _localnet_rpc_variants,
+    _handle_node_event,
     _normalize_peer_rpc_url,
     _prune_closed_dashboard_ws_clients,
     _resolved_rpc_url_variants,
@@ -414,32 +413,6 @@ class DashboardTests(unittest.TestCase):
             "http://[::1]:26657",
         )
 
-    def test_localnet_rpc_variants_infer_host_ports(self) -> None:
-        self.assertEqual(
-            _localnet_rpc_variants(
-                "http://127.0.0.1:26657",
-                "node-0",
-                "node-2",
-            ),
-            {
-                "http://127.0.0.1:26857",
-                "http://localhost:26857",
-            },
-        )
-
-    def test_localnet_rpc_variants_preserve_ipv6_loopback_family(self) -> None:
-        self.assertEqual(
-            _localnet_rpc_variants(
-                "http://[::1]:26657",
-                "node-0",
-                "node-1",
-            ),
-            {
-                "http://[::1]:26757",
-                "http://localhost:26757",
-            },
-        )
-
     def test_resolved_rpc_url_variants_include_dns_aliases(self) -> None:
         with patch(
             "xian.dashboard.app.socket.getaddrinfo",
@@ -460,39 +433,6 @@ class DashboardTests(unittest.TestCase):
 
     def test_dashboard_listen_url_brackets_ipv6_hosts(self) -> None:
         self.assertEqual(_dashboard_listen_url("::", 8080), "http://[::]:8080")
-
-    def test_allowed_rpc_urls_include_localnet_host_variants(self) -> None:
-        async def run_test() -> None:
-            async def fake_raw_rpc(_session, _rpc_url, path, params=None):
-                del params
-                if path == "status":
-                    return {"node_info": {"moniker": "node-0"}}
-                if path == "net_info":
-                    return {
-                        "peers": [
-                            {
-                                "remote_ip": "172.20.0.6",
-                                "node_info": {
-                                    "moniker": "node-1",
-                                    "other": {"rpc_address": "tcp://0.0.0.0:26657"},
-                                },
-                            }
-                        ]
-                    }
-                raise AssertionError(f"unexpected path: {path}")
-
-            with patch("xian.dashboard.app._raw_rpc", side_effect=fake_raw_rpc):
-                allowed = await _allowed_rpc_urls(
-                    object(),
-                    "http://127.0.0.1:26657",
-                )
-
-            self.assertIn("http://127.0.0.1:26757", allowed)
-            self.assertIn("http://localhost:26757", allowed)
-
-        import asyncio
-
-        asyncio.run(run_test())
 
     def test_allowed_rpc_urls_include_default_dns_aliases(self) -> None:
         async def run_test() -> None:
@@ -604,10 +544,9 @@ class DashboardRouteTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.status, 200)
                 self.assertEqual(json.loads(response.text)["response"]["value"], expected)
 
-    async def test_native_peers_do_not_imply_comet_localnet_rpc_ports(self) -> None:
-        status = {"node_info": {"version": "xian-malachite/0.1.0", "moniker": "node-0"}}
+    async def test_native_peers_do_not_imply_localnet_rpc_ports(self) -> None:
         net_info = {"peers": [{"node_info": {"moniker": "node-1"}}]}
-        with patch("xian.dashboard.app._raw_rpc", side_effect=[status, net_info]):
+        with patch("xian.dashboard.app._raw_rpc", return_value=net_info):
             allowed = await _allowed_rpc_urls(object(), "http://127.0.0.1:37000")
 
         self.assertEqual(allowed, {"http://127.0.0.1:37000"})
@@ -746,14 +685,14 @@ class DashboardRouteTests(unittest.IsolatedAsyncioTestCase):
             return {
                 "result": {
                     "data": {
-                        "type": "tendermint/event/Tx",
+                        "type": "xian/event/Tx",
                         "value": {"TxResult": {"result": payload}},
                     }
                 }
             }
 
         with patch("xian.dashboard.app._queue_dashboard_ws_message") as queue:
-            await _handle_cometbft_event(app, event(result))
+            await _handle_node_event(app, event(result))
             messages = [(call.args[1], json.loads(call.args[2])) for call in queue.call_args_list]
             self.assertCountEqual(
                 messages,
@@ -773,7 +712,7 @@ class DashboardRouteTests(unittest.IsolatedAsyncioTestCase):
             )
 
             queue.reset_mock()
-            await _handle_cometbft_event(app, event(result | {"data": "invalid!"}))
+            await _handle_node_event(app, event(result | {"data": "invalid!"}))
             self.assertEqual([call.args[1] for call in queue.call_args_list], [legacy])
 
     async def test_dashboard_state_v2_reads_committed_fee_writes_on_failure(self) -> None:
@@ -789,12 +728,12 @@ class DashboardRouteTests(unittest.IsolatedAsyncioTestCase):
             client, {"action": "subscribe", "type": "state_v2", "key": key}
         )
         with patch("xian.dashboard.app._queue_dashboard_ws_message") as queue:
-            await _handle_cometbft_event(
+            await _handle_node_event(
                 {"subscriptions": subscriptions},
                 {
                     "result": {
                         "data": {
-                            "type": "tendermint/event/Tx",
+                            "type": "xian/event/Tx",
                             "value": {"TxResult": {"result": result}},
                         }
                     }
@@ -809,7 +748,7 @@ class DashboardRouteTests(unittest.IsolatedAsyncioTestCase):
             },
         )
 
-    async def test_dashboard_subscribers_receive_plain_cometbft_event_strings(self) -> None:
+    async def test_dashboard_subscribers_receive_plain_node_event_strings(self) -> None:
         client = object()
         subscriptions = SubscriptionManager()
         subscriptions.add_client(client)
@@ -840,12 +779,12 @@ class DashboardRouteTests(unittest.IsolatedAsyncioTestCase):
         )
         app = {"subscriptions": subscriptions}
         with patch("xian.dashboard.app._queue_dashboard_ws_message") as queue:
-            await _handle_cometbft_event(
+            await _handle_node_event(
                 app,
                 {
                     "result": {
                         "data": {
-                            "type": "tendermint/event/Tx",
+                            "type": "xian/event/Tx",
                             "value": {"TxResult": {"result": result}},
                         }
                     }
@@ -911,9 +850,9 @@ class DashboardRouteTests(unittest.IsolatedAsyncioTestCase):
             block_response = await handle_block(request)
             tx_response = await handle_tx(request)
             unavailable_status_response = await handle_tx(request)
-            await _handle_cometbft_event(
+            await _handle_node_event(
                 request.app,
-                {"result": {"data": {"type": "tendermint/event/NewBlock", "value": block}}},
+                {"result": {"data": {"type": "xian/event/NewBlock", "value": block}}},
             )
 
         entry = json.loads(block_response.text)["decoded_txs"][0]

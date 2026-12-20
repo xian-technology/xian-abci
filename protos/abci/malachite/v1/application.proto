@@ -1,7 +1,7 @@
 syntax = "proto3";
 package xian.malachite.v1;
 
-import "tendermint/abci/types.proto";
+import "abci/malachite/v1/types.proto";
 
 enum Role {
   ROLE_UNSPECIFIED = 0;
@@ -21,7 +21,7 @@ message Checkpoint {
 }
 
 message ApplicationInfo {
-  tendermint.abci.ResponseInfo info = 1;
+  ResponseInfo info = 1;
   bytes committed_block_id = 2;
   string chain_id = 3;
   uint64 time_nanos = 4;
@@ -29,7 +29,7 @@ message ApplicationInfo {
 
 message FinalizeBlock {
   Checkpoint parent = 1;
-  tendermint.abci.RequestFinalizeBlock block = 2;
+  RequestFinalizeBlock block = 2;
 }
 
 message CommitBlock {
@@ -46,18 +46,18 @@ message RecheckResult {
   repeated uint32 codes = 1;
 }
 
-// The open frame is outside the legacy ABCI envelope's field range.
+// A session starts with Open before role-specific requests can be sent.
 message Request {
   oneof value {
     Open open = 40;
-    tendermint.abci.RequestInfo info = 21;
-    tendermint.abci.RequestInitChain init_chain = 22;
-    tendermint.abci.RequestCheckTx check_tx = 23;
-    tendermint.abci.RequestPrepareProposal prepare_proposal = 24;
-    tendermint.abci.RequestProcessProposal process_proposal = 25;
+    RequestInfo info = 21;
+    RequestInitChain init_chain = 22;
+    RequestCheckTx check_tx = 23;
+    RequestPrepareProposal prepare_proposal = 24;
+    RequestProcessProposal process_proposal = 25;
     FinalizeBlock finalize_block = 26;
     CommitBlock commit_block = 27;
-    tendermint.abci.RequestQuery query = 28;
+    RequestQuery query = 28;
     RecheckBatch recheck_batch = 29;
   }
 }
@@ -66,13 +66,13 @@ message Response {
   oneof value {
     Open open = 40;
     ApplicationInfo info = 21;
-    tendermint.abci.ResponseInitChain init_chain = 22;
-    tendermint.abci.ResponseCheckTx check_tx = 23;
-    tendermint.abci.ResponsePrepareProposal prepare_proposal = 24;
-    tendermint.abci.ResponseProcessProposal process_proposal = 25;
-    tendermint.abci.ResponseFinalizeBlock finalize_block = 26;
+    ResponseInitChain init_chain = 22;
+    ResponseCheckTx check_tx = 23;
+    ResponsePrepareProposal prepare_proposal = 24;
+    ResponseProcessProposal process_proposal = 25;
+    ResponseFinalizeBlock finalize_block = 26;
     Checkpoint commit_block = 27;
-    tendermint.abci.ResponseQuery query = 28;
+    ResponseQuery query = 28;
     RecheckResult recheck_batch = 29;
     string error = 30;
   }

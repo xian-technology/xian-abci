@@ -1,13 +1,9 @@
 import logging
 import unittest
-from io import BytesIO
 from unittest.mock import patch
 
 import pytest
 
-from abci.server import ProtocolHandler
-from abci.utils import read_messages
-from tendermint.abci.types_pb2 import Request, RequestCommit, Response
 from xian.utils.block import (
     get_latest_block_height,
     set_latest_block,
@@ -15,10 +11,6 @@ from xian.utils.block import (
 from xian.xian_abci import Xian
 
 logging.disable(logging.CRITICAL)
-
-
-async def deserialize(raw: bytes) -> Response:
-    return next(read_messages(BytesIO(raw), Response))
 
 
 @pytest.mark.usefixtures("node_fixture")
@@ -31,21 +23,14 @@ class TestCommit(unittest.IsolatedAsyncioTestCase):
         self.app.merkle_root_hash = b"abc123"
         self.app.chain_id = "xian-testnet-1"
         self.app.current_block_rewards = {}
-        self.handler = ProtocolHandler(self.app)
-
-    async def process_request(self, req):
-        raw = await self.handler.process("commit", req)
-        return await deserialize(raw)
 
     async def test_commit(self):
         self.app.nonce_storage.set_nonce("alice", 3)
         self.app.client.raw_driver.commit()
-        request = Request(commit=RequestCommit())
 
         with patch.object(self.app.client.raw_driver, "commit") as driver_commit:
-            response = await self.process_request(request)
+            await self.app.commit()
 
-        self.assertEqual(response.commit.retain_height, 0)
         driver_commit.assert_called_once_with()
         self.assertEqual(self.app.nonce_storage.get_next_nonce("alice"), 4)
 
@@ -54,22 +39,9 @@ class TestCommit(unittest.IsolatedAsyncioTestCase):
 
         with patch("xian.methods.commit.report_check_tx_rejections") as report:
             with patch.object(self.app.client.raw_driver, "commit"):
-                await self.process_request(Request(commit=RequestCommit()))
+                await self.app.commit()
 
         report.assert_called_once_with(self.app, height=0)
-
-    async def test_pruning_uses_configured_distance_from_tip_as_cutoff(self):
-        self.app.pruning_enabled = True
-        self.app.blocks_to_keep = 10
-        retained = []
-        for height in (10, 11, 15):
-            self.app.current_block_meta = {"height": height, "nanos": height}
-            self.app.merkle_root_hash = bytes.fromhex(f"{height:02x}" * 32)
-            with patch.object(self.app.client.raw_driver, "commit"):
-                response = await self.process_request(Request(commit=RequestCommit()))
-            retained.append(response.commit.retain_height)
-
-        self.assertEqual(retained, [0, 1, 5])
 
     async def test_commit_persists_state_before_advancing_json_mirror(self):
         storage_home = self.app.client.raw_driver.storage_home
@@ -92,7 +64,7 @@ class TestCommit(unittest.IsolatedAsyncioTestCase):
             "commit",
             side_effect=assert_metadata_has_not_advanced,
         ):
-            await self.process_request(Request(commit=RequestCommit()))
+            await self.app.commit()
 
         self.assertEqual(get_latest_block_height(storage_home), 4)
         self.assertEqual(
@@ -120,7 +92,7 @@ class TestCommit(unittest.IsolatedAsyncioTestCase):
             ),
             self.assertRaises(RuntimeError),
         ):
-            await self.process_request(Request(commit=RequestCommit()))
+            await self.app.commit()
 
         self.assertEqual(get_latest_block_height(storage_home), 5)
         pending = dict(self.app.client.raw_driver.pending_items())
@@ -133,8 +105,8 @@ class TestCommit(unittest.IsolatedAsyncioTestCase):
             self.app.client.raw_driver.value_from_disk(self.constants.LATEST_BLOCK_KEY)
         )
 
-        response = await self.process_request(Request(commit=RequestCommit()))
-        self.assertEqual(response.commit.retain_height, 0)
+        await self.app.commit()
+
         self.assertEqual(
             self.app.client.raw_driver.value_from_disk("currency.balances:alice"),
             10,
@@ -149,7 +121,6 @@ class TestCommit(unittest.IsolatedAsyncioTestCase):
         self.app.client.raw_driver.commit()
         self.app.nonce_storage.set_nonce("alice", 8)
         self.app._stage_pending_commit_driver_state()
-        request = Request(commit=RequestCommit())
 
         with (
             patch.object(
@@ -159,10 +130,10 @@ class TestCommit(unittest.IsolatedAsyncioTestCase):
             ),
             self.assertRaises(RuntimeError),
         ):
-            await self.process_request(request)
+            await self.app.commit()
 
         self.assertEqual(self.app.nonce_storage.get_next_nonce("alice"), 4)
-        await self.process_request(request)
+        await self.app.commit()
         self.assertEqual(self.app.nonce_storage.get_next_nonce("alice"), 9)
 
     async def test_json_mirror_failure_does_not_fail_durable_commit(self):
@@ -184,9 +155,8 @@ class TestCommit(unittest.IsolatedAsyncioTestCase):
             ),
             patch("xian.utils.block.logger") as mirror_logger,
         ):
-            response = await self.process_request(Request(commit=RequestCommit()))
+            await self.app.commit()
 
-        self.assertEqual(response.commit.retain_height, 0)
         self.assertEqual(get_latest_block_height(storage_home), 7)
         self.assertEqual(
             self.app.client.raw_driver.value_from_disk("currency.balances:alice"),

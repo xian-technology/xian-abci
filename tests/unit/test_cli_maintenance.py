@@ -51,7 +51,7 @@ class _StateSnapshotManager:
 
 def test_state_snapshot_cli_export_import_and_list(monkeypatch, capsys, tmp_path):
     manager = _StateSnapshotManager()
-    monkeypatch.setattr(state_snapshot, "_build_manager", lambda: manager)
+    monkeypatch.setattr(state_snapshot, "_build_manager", lambda home, overrides: manager)
 
     output_path = tmp_path / "state.tar.gz"
     assert state_snapshot.main(["export", "--output-path", str(output_path), "--force"]) == 0
@@ -73,11 +73,11 @@ def test_bds_snapshot_cli_export_and_import(monkeypatch, capsys, tmp_path):
     calls = []
 
     async def fake_export(*, constants, output_path, force):
-        calls.append(("export", constants.COMETBFT_HOME, output_path, force))
+        calls.append(("export", constants.NODE_HOME, output_path, force))
         return {"output_path": "/tmp/bds.tar.gz", "indexed_height": 9}
 
     async def fake_import(*, constants, input_path, clear_spool, expected_sha256):
-        calls.append(("import", constants.COMETBFT_HOME, input_path, clear_spool, expected_sha256))
+        calls.append(("import", constants.NODE_HOME, input_path, clear_spool, expected_sha256))
         return {"snapshot_path": "/tmp/bds.tar.gz", "indexed_height": 9}
 
     monkeypatch.setattr(bds_snapshot, "_run_export", fake_export)
@@ -172,7 +172,7 @@ def test_bds_spool_commands_require_offline_acknowledgement():
 
 def test_bds_spool_compact_prints_summary(monkeypatch, capsys, tmp_path):
     async def fake_run_compact(*, constants):
-        assert constants.COMETBFT_HOME == tmp_path
+        assert constants.NODE_HOME == tmp_path
         return {
             "compacted": {
                 "indexed_height": 7,
@@ -195,7 +195,7 @@ def test_bds_spool_drain_passes_timeout(monkeypatch, capsys, tmp_path):
     captured = {}
 
     async def fake_run_drain(*, constants, timeout_seconds):
-        assert constants.COMETBFT_HOME == tmp_path
+        assert constants.NODE_HOME == tmp_path
         captured["timeout_seconds"] = timeout_seconds
         return {"timed_out": False, "status": {"spool_pending_count": 3}}
 
@@ -210,3 +210,20 @@ def test_bds_spool_drain_passes_timeout(monkeypatch, capsys, tmp_path):
     out = capsys.readouterr().out
     assert "timed_out=False" in out
     assert "pending=3" in out
+
+
+def test_offline_snapshot_uses_the_selected_native_home_without_optional_config(tmp_path, capsys):
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / "genesis.json").write_text('{"chain_id": "local"}')
+    assert state_snapshot.main(["--home", str(tmp_path), "list"]) == 0
+    assert capsys.readouterr().out.strip() == "[]"
+
+
+def test_export_state_uses_native_storage_path(tmp_path, monkeypatch):
+    from xian.cli import export_state
+
+    calls = []
+    monkeypatch.setattr(export_state, "export_state", lambda **kwargs: calls.append(kwargs))
+    assert export_state.main(["--home", str(tmp_path)]) == 0
+    assert calls[0]["storage_home"] == tmp_path / "xian"

@@ -5,27 +5,24 @@ from tempfile import TemporaryDirectory
 
 import pytest
 from abci_node import CHAIN_ID, FOUNDER, local_genesis, signed_tx
+from node_requests import init_request
 from google.protobuf.timestamp_pb2 import Timestamp
 from pqcrypto.sign import ml_dsa_65
 from xian_accounts import Ed25519Account
 from xian_vm_core import LmdbStorageError
 
 from abci.malachite.v1 import application_pb2 as native
-from abci.utils import read_message, write_message
-from tendermint.abci.types_pb2 import (
+from abci.malachite.v1.types_pb2 import (
     RequestFinalizeBlock,
     RequestInfo,
-    RequestInitChain,
     RequestProcessProposal,
     RequestQuery,
     ResponseProcessProposal,
 )
-from tendermint.types.params_pb2 import ValidatorParams
+from abci.utils import read_message, write_message
 from xian.constants import Constants
-from xian.evidence_policy import validate_genesis_evidence_policy
 from xian.genesis_builder import build_local_network_genesis, write_genesis_block
 from xian.utils.block import stage_latest_block
-from xian.validator_keys import ValidatorSuite
 from xian.xian_abci import Xian
 
 
@@ -38,30 +35,12 @@ def make_genesis(home, genesis=None):
     return genesis
 
 
-def init_request(genesis):
-    time = Timestamp()
-    time.FromJsonString(genesis["genesis_time"])
-    policy = validate_genesis_evidence_policy(genesis)
-    params = policy.consensus_params(nanos=time.ToNanoseconds(), height=0)
-    suite = ValidatorSuite.from_genesis(genesis)
-    params.validator.CopyFrom(ValidatorParams(pub_key_types=[suite.comet_name]))
-    req = RequestInitChain(
-        chain_id=genesis["chain_id"], time=time, initial_height=1, consensus_params=params
-    )
-    for member in genesis["validators"]:
-        req.validators.add(
-            pub_key=suite.proto_key(suite.decode_json(member["pub_key"])),
-            power=int(member["power"]),
-        )
-    return req
-
-
 def test_genesis_is_atomic_and_repeatable_across_application_restarts(tmp_path):
     genesis = make_genesis(tmp_path)
     constants = Constants(tmp_path)
 
     async def run():
-        app = await Xian.create(constants, malachite=True)
+        app = await Xian.create(constants)
         try:
             req = init_request(genesis)
             assert not app.metrics_service.config.enabled
@@ -72,7 +51,7 @@ def test_genesis_is_atomic_and_repeatable_across_application_restarts(tmp_path):
         finally:
             await app.close()
 
-        app = await Xian.create(constants, malachite=True)
+        app = await Xian.create(constants)
         try:
             info = await app.info(RequestInfo())
             assert info.last_block_height == 0
@@ -105,7 +84,7 @@ def test_ml_dsa_init_chain_rejects_another_validator_and_commits_the_configured_
     )
 
     async def run():
-        app = await Xian.create(Constants(tmp_path), malachite=True)
+        app = await Xian.create(Constants(tmp_path))
         try:
             wrong = init_request(genesis)
             wrong.validators[0].pub_key.mldsa65 = ml_dsa_65.generate_keypair()[0]
@@ -129,7 +108,7 @@ def test_wrong_consensus_request_leaves_genesis_uninitialized(tmp_path):
     genesis = make_genesis(tmp_path)
 
     async def run():
-        app = await Xian.create(Constants(tmp_path), malachite=True)
+        app = await Xian.create(Constants(tmp_path))
         try:
             req = init_request(genesis)
             req.chain_id = "different-chain"
@@ -184,7 +163,7 @@ def test_genesis_refuses_invalid_final_settings_before_commit(tmp_path, key, val
     make_genesis(tmp_path, genesis)
 
     async def run():
-        app = await Xian.create(Constants(tmp_path), malachite=True)
+        app = await Xian.create(Constants(tmp_path))
         try:
             with pytest.raises(ValueError, match=reason):
                 await app.init_chain(init_request(genesis))
@@ -202,7 +181,7 @@ def test_genesis_commit_failure_can_be_retried(tmp_path, monkeypatch):
         raise OSError("simulated LMDB write failure")
 
     async def run():
-        app = await Xian.create(Constants(tmp_path), malachite=True)
+        app = await Xian.create(Constants(tmp_path))
         try:
             request = init_request(genesis)
             with monkeypatch.context() as patch:
@@ -229,7 +208,7 @@ def test_application_restart_refuses_inconsistent_genesis(tmp_path, damage, reas
     constants = Constants(tmp_path)
 
     async def run():
-        app = await Xian.create(constants, malachite=True)
+        app = await Xian.create(constants)
         try:
             request = init_request(genesis)
             initialized = await app.init_chain(request)
@@ -247,7 +226,7 @@ def test_application_restart_refuses_inconsistent_genesis(tmp_path, damage, reas
         finally:
             await app.close()
         with pytest.raises(ValueError, match=reason):
-            await Xian.create(constants, malachite=True)
+            await Xian.create(constants)
 
     asyncio.run(run())
 
@@ -272,7 +251,7 @@ def test_failed_commit_hides_the_finalized_transfer_until_retry(tmp_path, monkey
         raise LmdbStorageError("failed atomic commit")
 
     async def run():
-        app = await Xian.create(Constants(tmp_path), malachite=True)
+        app = await Xian.create(Constants(tmp_path))
         try:
             init = init_request(genesis)
             parent = await app.init_chain(init)
@@ -320,7 +299,7 @@ def test_admission_storage_fault_aborts_decided_block_and_allows_replay(
         raise LmdbStorageError("failed committed read")
 
     async def run():
-        app = await Xian.create(Constants(tmp_path), malachite=True)
+        app = await Xian.create(Constants(tmp_path))
         try:
             init = init_request(genesis)
             parent = await app.init_chain(init)
@@ -352,7 +331,7 @@ def test_stale_and_future_blocks_cannot_mutate_the_application(tmp_path):
     genesis = make_genesis(tmp_path)
 
     async def run():
-        app = await Xian.create(Constants(tmp_path), malachite=True)
+        app = await Xian.create(Constants(tmp_path))
         try:
             req = init_request(genesis)
             initialized = await app.init_chain(req)

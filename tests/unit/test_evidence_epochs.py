@@ -1,10 +1,12 @@
 """A fresh stale-time fault must outlive its later successor challenge hold."""
 
+import pytest
+
 from xian.evidence_policy import DAY_NS, EvidencePolicy
 
 
 def _expired(height, now, evidence_height, evidence_time, limits):
-    # Stock Comet requires BOTH strict ages; this oracle does not call policy math.
+    # Malachite requires BOTH strict ages; this oracle does not call policy math.
     return height - evidence_height > int(
         limits["max_age_num_blocks"]
     ) and now - evidence_time > int(limits["max_age_duration"])
@@ -14,7 +16,7 @@ def test_stale_parent_fault_is_retained_when_unbond_request_is_much_later():
     policy = EvidencePolicy.seed(14, nanos=0)
     after_jump = policy.advance(nanos=100 * DAY_NS, observed_days=[], height=2)
     # Fault H1/T0 was fresh in real time; the request may only arrive at H50000.
-    limits = after_jump.comet_json(nanos=101 * DAY_NS, height=100002)
+    limits = after_jump.consensus_json(nanos=101 * DAY_NS, height=100002)
     assert not _expired(100002, 101 * DAY_NS, 1, 1, limits)
 
 
@@ -41,7 +43,7 @@ def test_next_rotation_retires_only_the_older_floor_and_never_revives_it():
         115 * DAY_NS + 123,
         1,
         123,
-        retired.comet_json(nanos=115 * DAY_NS + 123, height=100003),
+        retired.consensus_json(nanos=115 * DAY_NS + 123, height=100003),
     )
     raised = retired.advance(nanos=115 * DAY_NS + 124, height=100004, observed_days=[30])
     assert raised.previous_security_checkpoint_height == 2
@@ -50,7 +52,7 @@ def test_next_rotation_retires_only_the_older_floor_and_never_revives_it():
         115 * DAY_NS + 124,
         1,
         123,
-        raised.comet_json(nanos=115 * DAY_NS + 124, height=100004),
+        raised.consensus_json(nanos=115 * DAY_NS + 124, height=100004),
     )
 
 
@@ -101,9 +103,9 @@ def test_checkpoint_domains_and_large_height_duration_are_independent():
 
     import pytest
 
-    from xian.evidence_policy import INT64_MAX, comet_time_nanos
+    from xian.evidence_policy import INT64_MAX, genesis_time_nanos
 
-    point = comet_time_nanos("2500-01-01T00:00:00.123456789Z")
+    point = genesis_time_nanos("2500-01-01T00:00:00.123456789Z")
     policy = EvidencePolicy.seed(
         106750, nanos=point, params={"max_age_num_blocks": 1, "max_age_duration": 1, "max_bytes": 0}
     )
@@ -124,13 +126,13 @@ def test_checkpoint_domains_and_large_height_duration_are_independent():
         replace(policy, security_checkpoint_height=2).effective_limits(nanos=point, height=1)
 
 
-def test_serialized_large_checkpoint_height_builds_canonical_initial_height():
+def test_serialized_large_checkpoint_cannot_be_a_fresh_genesis():
     import json
 
     from xian_runtime_types.encoding import encode_wire
 
     from xian.execution_policy import current_execution_policy
-    from xian.genesis_builder import build_cometbft_genesis
+    from xian.genesis_builder import build_network_genesis
 
     height = 2**53 + 1
     policy = EvidencePolicy.seed(7, nanos=0)
@@ -144,6 +146,5 @@ def test_serialized_large_checkpoint_height_builds_canonical_initial_height():
         ],
     }
     serialized = json.loads(encode_wire(export, vm_profile="xian_vm_v2"))
-    result = build_cometbft_genesis(chain_id="canonical", abci_genesis=serialized)
-    assert result["initial_height"] == str(height)
-    assert result["consensus_params"]["evidence"]["max_age_num_blocks"] == str(height)
+    with pytest.raises(ValueError,match="height zero"):
+        build_network_genesis(chain_id="canonical", abci_genesis=serialized)

@@ -62,7 +62,7 @@ def test_from_env_returns_noop_unless_enabled(monkeypatch, tmp_path):
     monkeypatch.delenv("XIAN_PERF_ENABLED", raising=False)
 
     tracker = PerfTracker.from_env(
-        cometbft_home=tmp_path,
+        node_home=tmp_path,
         node_name="node0",
         chain_id="xian-test",
         execution_mode="xian_vm_v2",
@@ -77,7 +77,7 @@ def test_from_env_builds_tracker_with_overrides(monkeypatch, tmp_path):
     monkeypatch.setenv("XIAN_PERF_RECENT_BLOCKS", "4")
 
     tracker = PerfTracker.from_env(
-        cometbft_home=tmp_path,
+        node_home=tmp_path,
         node_name="node0",
         chain_id="xian-test",
         execution_mode="xian_vm_v2",

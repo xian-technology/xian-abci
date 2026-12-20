@@ -2,7 +2,7 @@ UV ?= uv
 
 .DEFAULT_GOAL := help
 
-.PHONY: help sync validate run-abci run-dashboard configure-node export-state
+.PHONY: help sync validate run-abci run-dashboard export-state
 
 help:
 	@printf "Available targets:\n"
@@ -10,7 +10,6 @@ help:
 	@printf "  %-18s %s\n" "validate" "Run the Python and Rust release checks"
 	@printf "  %-18s %s\n" "run-abci" "Run the Malachite application with ARGS='--malachite-home DIR --socket PATH'"
 	@printf "  %-18s %s\n" "run-dashboard" "Run the optional dashboard service"
-	@printf "  %-18s %s\n" "configure-node" "Run xian-configure-node with ARGS='...'"
 	@printf "  %-18s %s\n" "export-state" "Run xian-export-state with ARGS='...'"
 
 sync:
@@ -24,9 +23,6 @@ run-abci:
 
 run-dashboard:
 	$(UV) run xian-dashboard
-
-configure-node:
-	$(UV) run xian-configure-node $(ARGS)
 
 export-state:
 	$(UV) run xian-export-state $(ARGS)

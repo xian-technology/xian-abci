@@ -365,7 +365,7 @@ def test_reindex_reset_rejects_legacy_rpc_before_storage_initialization():
         patch("xian.services.bds.reindex.resolve_bds_config"),
         patch("xian.services.bds.reindex.BDS", return_value=bds),
         patch("xian.services.bds.reindex.resolve_rpc_url", return_value="http://127.0.0.1:26657"),
-        patch("xian.services.bds.reindex.CometBftRpcClient", return_value=source),
+        patch("xian.services.bds.reindex.MalachiteRpcClient", return_value=source),
         patch("xian.services.bds.reindex.Driver"),
         patch("xian.services.bds.reindex.StatePatchManager"),
         patch("xian.services.bds.reindex.resolve_state_patch_dir", return_value="/tmp/patches"),
@@ -390,7 +390,7 @@ def test_reindex_malformed_json_is_rejected_instead_of_skipping_transaction():
 def test_rpc_policy_reads_committed_abci_value_when_genesis_omits_application_fields():
     import base64
 
-    from xian.services.bds.reindex import CometBftRpcClient
+    from xian.services.bds.reindex import MalachiteRpcClient
 
     # Actual five-node RPC shape: /genesis contains no custom abci_genesis,
     # while /abci_query exposes the protected policy in committed state.
@@ -402,7 +402,7 @@ def test_rpc_policy_reads_committed_abci_value_when_genesis_omits_application_fi
             "value": base64.b64encode(json.dumps(current_execution_policy()).encode()).decode(),
         }
     }
-    client = CometBftRpcClient("http://127.0.0.1:26657")
+    client = MalachiteRpcClient("http://127.0.0.1:26657")
     client._get = AsyncMock(return_value=response)
     assert asyncio.run(client.execution_policy()) == current_execution_policy()
     client._get.assert_awaited_once_with("abci_query", {"path": '"/get/__execution_policy"'})
@@ -420,9 +420,9 @@ def test_rpc_policy_reads_committed_abci_value_when_genesis_omits_application_fi
     ],
 )
 def test_rpc_policy_fails_closed_on_absent_invalid_or_failed_response(response):
-    from xian.services.bds.reindex import CometBftRpcClient
+    from xian.services.bds.reindex import MalachiteRpcClient
 
-    client = CometBftRpcClient("http://127.0.0.1:26657")
+    client = MalachiteRpcClient("http://127.0.0.1:26657")
     client._get = AsyncMock(return_value=response)
     with pytest.raises(ValueError):
         asyncio.run(client.execution_policy())

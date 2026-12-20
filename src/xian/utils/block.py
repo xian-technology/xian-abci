@@ -189,10 +189,6 @@ def nanoseconds_to_utc_datetime(nanoseconds: int) -> datetime:
     return datetime.fromtimestamp(seconds, UTC).replace(microsecond=microseconds)
 
 
-def convert_cometbft_time_to_datetime(nanoseconds: int) -> datetime:
-    return nanoseconds_to_utc_datetime(nanoseconds)
-
-
 def get_nanotime_from_block_time(timeobj) -> int:
     seconds = timeobj.seconds
     nanos = timeobj.nanos

@@ -5,7 +5,7 @@ It is not a full user-facing API manual.
 
 ## Boundary
 
-- The native Malachite node serves CometBFT-shaped endpoints such as
+- The native Malachite node serves RPC endpoints such as
   `/broadcast_tx_sync`, `/tx`, and `/status`.
 - Repo-owned application queries are implemented in
   `src/xian/methods/query.py` and are reached through:
@@ -70,9 +70,7 @@ An explicit query height must match the current committed height.
 
 This is committed operator metadata, not a Merkle proof from an untrusted
 remote RPC server. Application state at height H is committed by header H+1.
-Verified full-store restoration separately recomputes the local root and checks
-native checkpoint/history consistency against its trusted backup manifest or
-independently pinned archive SHA. P2P application state sync is disabled.
+Use a certified Malachite checkpoint to verify restored history and the local state root.
 
 
 ## Validator And Governance Queries
@@ -236,7 +234,7 @@ same `submission_time`.
 
 ### Native private XIAN
 
-Use a validating node you operate or explicitly trust. These latest-state routes use its committed block marker and LMDB state under the same ABCI transition lock. Each response contains `chain_id`, `suite`, `pool_id`, `enabled`, `height`, `app_hash`, `note_count` and `serial_count`. The application hash for height H is carried by the CometBFT header at H+1. The existing ABCI height and proof restrictions apply.
+Use a validating node you operate or explicitly trust. These latest-state routes use its committed block marker and LMDB state under the same ABCI transition lock. Each response contains `chain_id`, `suite`, `pool_id`, `enabled`, `height`, `app_hash`, `note_count` and `serial_count`. The application hash for height H is carried by the block header at H+1. The existing ABCI height and proof restrictions apply.
 
 | Query | Additional fields |
 | --- | --- |
@@ -246,4 +244,4 @@ Use a validating node you operate or explicitly trust. These latest-state routes
 
 Pages return inclusive `start` and exclusive `next`. A client can capture counts at its verified checkpoint and scan the immutable public prefixes on later heights. Pin the genesis, chain and pool throughout. The public scan requires no wallet identifier. Historical BDS note-token output and wallet queries belong to the earlier pool.
 
-The `con_native_shielded_pool` contract exports `deposit`, `pay`, and `withdraw`. Each takes one `record` in standard padded base64 and runs through the normal paid transaction path. One XIAN equals 100,000,000 pool atoms. The protocol charges a 4,000 chi verification fee for deposits or 40,000 chi for spends, plus ring lookup, execution and state costs. To simulate large records, POST a CometBFT JSON-RPC `abci_query` using path `/simulate_tx` with the unsigned transaction payload JSON bytes in `data`. The hex payload path remains supported. Both accept at most 131,072 decoded payload bytes.
+The `con_native_shielded_pool` contract exports `deposit`, `pay`, and `withdraw`. Each takes one `record` in standard padded base64 and runs through the normal paid transaction path. One XIAN equals 100,000,000 pool atoms. The protocol charges a 4,000 chi verification fee for deposits or 40,000 chi for spends, plus ring lookup, execution and state costs. To simulate large records, POST a JSON-RPC `abci_query` using path `/simulate_tx` with the unsigned transaction payload JSON bytes in `data`. The hex payload path remains supported. Both accept at most 131,072 decoded payload bytes.

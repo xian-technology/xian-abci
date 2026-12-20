@@ -1,6 +1,6 @@
 """A transaction cannot make a block's FinalizeBlock response outgrow its chi.
 
-Every node builds the response, sends it to CometBFT and stores it with the
+Every node builds the response, sends it to Malachite and stores it with the
 block results (one 105 MB receipt stalled a localnet block for about 14 s).
 Values a contract shares cost it one copy, but the
 receipt and the stored state hold every reference in full, so a value that

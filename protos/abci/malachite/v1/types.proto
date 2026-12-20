@@ -1,0 +1,185 @@
+syntax = "proto3";
+package xian.malachite.v1;
+
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+
+// Payloads shared by the Xian node and application. The block store reads
+// individual receipts using the field numbers in ResponseFinalizeBlock.
+message PublicKey {
+  oneof sum {
+    bytes ed25519 = 1;
+    bytes mldsa65 = 4;
+  }
+}
+
+message ValidatorUpdate {
+  PublicKey pub_key = 1;
+  int64 power = 2;
+}
+
+message Validator {
+  bytes address = 1;
+  int64 power = 3;
+}
+
+enum MisbehaviorType {
+  UNKNOWN = 0;
+  DUPLICATE_VOTE = 1;
+}
+
+message Misbehavior {
+  MisbehaviorType type = 1;
+  Validator validator = 2;
+  int64 height = 3;
+  google.protobuf.Timestamp time = 4;
+  int64 total_voting_power = 5;
+}
+
+message EvidenceParams {
+  int64 max_age_num_blocks = 1;
+  google.protobuf.Duration max_age_duration = 2;
+  int64 max_bytes = 3;
+}
+
+message ValidatorParams {
+  repeated string pub_key_types = 1;
+}
+
+message BlockParams {
+  int64 max_bytes = 1;
+}
+
+message ConsensusParams {
+  BlockParams block = 1;
+  EvidenceParams evidence = 2;
+  ValidatorParams validator = 3;
+}
+
+message RequestInfo {
+  string version = 1;
+}
+
+message ResponseInfo {
+  string data = 1;
+  string version = 2;
+  uint64 app_version = 3;
+  int64 last_block_height = 4;
+  bytes last_block_app_hash = 5;
+}
+
+message RequestInitChain {
+  google.protobuf.Timestamp time = 1;
+  string chain_id = 2;
+  ConsensusParams consensus_params = 3;
+  repeated ValidatorUpdate validators = 4;
+  int64 initial_height = 6;
+}
+
+message ResponseInitChain {
+  ConsensusParams consensus_params = 1;
+  repeated ValidatorUpdate validators = 2;
+  bytes app_hash = 3;
+}
+
+message RequestQuery {
+  bytes data = 1;
+  string path = 2;
+  int64 height = 3;
+  bool prove = 4;
+}
+
+message ResponseQuery {
+  uint32 code = 1;
+  string log = 3;
+  string info = 4;
+  int64 index = 5;
+  bytes key = 6;
+  bytes value = 7;
+  int64 height = 9;
+  string codespace = 10;
+}
+
+enum CheckTxType {
+  NEW = 0;
+  RECHECK = 1;
+}
+
+message RequestCheckTx {
+  bytes tx = 1;
+  CheckTxType type = 2;
+}
+
+message ResponseCheckTx {
+  uint32 code = 1;
+  string log = 3;
+}
+
+message RequestPrepareProposal {
+  int64 max_tx_bytes = 1;
+  repeated bytes txs = 2;
+  int64 height = 5;
+  google.protobuf.Timestamp time = 6;
+  bytes proposer_address = 8;
+}
+
+message ResponsePrepareProposal {
+  repeated bytes txs = 1;
+}
+
+message RequestProcessProposal {
+  repeated bytes txs = 1;
+  repeated Misbehavior misbehavior = 3;
+  bytes hash = 4;
+  int64 height = 5;
+  google.protobuf.Timestamp time = 6;
+  bytes proposer_address = 8;
+}
+
+message ResponseProcessProposal {
+  enum ProposalStatus {
+    UNKNOWN = 0;
+    ACCEPT = 1;
+    REJECT = 2;
+  }
+  ProposalStatus status = 1;
+}
+
+message RequestFinalizeBlock {
+  repeated bytes txs = 1;
+  repeated Misbehavior misbehavior = 3;
+  bytes hash = 4;
+  int64 height = 5;
+  google.protobuf.Timestamp time = 6;
+  bytes proposer_address = 8;
+}
+
+message EventAttribute {
+  string key = 1;
+  string value = 2;
+  bool index = 3;
+}
+
+message Event {
+  string type = 1;
+  repeated EventAttribute attributes = 2;
+}
+
+message ExecTxResult {
+  uint32 code = 1;
+  bytes data = 2;
+  string log = 3;
+  string info = 4;
+  int64 gas_wanted = 5;
+  int64 gas_used = 6;
+  repeated Event events = 7;
+  string codespace = 8;
+}
+
+message ResponseFinalizeBlock {
+  repeated Event events = 1;
+  repeated ExecTxResult tx_results = 2;
+  repeated ValidatorUpdate validator_updates = 3;
+  ConsensusParams consensus_param_updates = 4;
+  bytes app_hash = 5;
+}

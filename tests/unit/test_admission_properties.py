@@ -8,7 +8,7 @@ transactions these must hold:
 - admission refuses with ``ValueError`` only (a panic would escape the
   node's ``except Exception``);
 - an admitted transaction is spelled exactly as its canonical JSON in
-  lowercase hex, so one signed document has one CometBFT hash;
+  lowercase hex, so one signed document has one Malachite hash;
 - the block executor reads every admitted transaction.
 """
 

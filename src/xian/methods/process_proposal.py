@@ -1,6 +1,6 @@
 from loguru import logger
 
-from tendermint.abci.types_pb2 import ResponseProcessProposal
+from abci.malachite.v1.types_pb2 import ResponseProcessProposal
 from xian.account_registry import registry_for_app
 from xian.app_logging import build_log_fields
 from xian.log_safety import error_fields

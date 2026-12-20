@@ -39,6 +39,8 @@ from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
+from xian_accounts import Ed25519Account
+
 from xian.fee_policy import TxFeePolicy
 from xian.processor import TxProcessor
 from xian.utils.tx import transaction_bytes
@@ -50,7 +52,7 @@ else:  # imported by pytest with tests/integration on sys.path
 
 HERE = Path(__file__).resolve().parent
 FIXTURES = HERE.parent / "fixtures" / "engine_parity"
-NODE_FIXTURE = HERE / "fixtures" / ".cometbft-fixture"
+NODE_FIXTURE = HERE.parent / "fixtures" / "node"
 CHAIN_ID = "xian-local"
 BASE_NANOS = 1_700_000_000_000_000_000
 
@@ -1073,10 +1075,9 @@ def run_contract_views(home: Path) -> dict:
 
 # --- system transactions through FinalizeBlock ---------------------------------
 
-NODE_1 = "11" * 32
-NODE_2 = "22" * 32
-NODE_3 = "33" * 32
-NODE_4 = "44" * 32
+NODE_1, NODE_2, NODE_3, NODE_4 = (
+    Ed25519Account(f"{seed:02x}" * 32).public_key for seed in range(1, 5)
+)
 
 
 @dataclass(frozen=True)
@@ -1115,16 +1116,16 @@ def system_blocks() -> tuple[SystemBlock, ...]:
         SystemBlock(
             1, patch={f"validators.self_bond:{NODE_1}": 200, "currency.balances:validators": 400}
         ),
-        SystemBlock(2, evidence=((1, NODE_1, 2),)),
-        SystemBlock(3, evidence=((2, NODE_2, 3), (1, "ff" * 32, 3), (9, NODE_3, 3))),
-        SystemBlock(4, evidence=((1, NODE_1, 2),), patch=rebalance_ready),
+        SystemBlock(2, evidence=((1, NODE_1, 1),)),
+        SystemBlock(3, evidence=((1, NODE_2, 2), (1, "ff" * 32, 2), (9, NODE_3, 3))),
+        SystemBlock(4, evidence=((1, NODE_1, 1),), patch=rebalance_ready),
         SystemBlock(5),
         SystemBlock(6),
         SystemBlock(10, patch={"validators.config:power_mode": "bogus"}),
-        SystemBlock(11, evidence=((1, NODE_3, 11),)),
+        SystemBlock(11, evidence=((1, NODE_3, 10),)),
         # A penalty that fails (a corrupted bond): a failed system receipt.
         SystemBlock(
-            12, evidence=((1, NODE_2, 12),), patch={f"validators.self_bond:{NODE_2}": "bogus"}
+            12, evidence=((1, NODE_2, 11),), patch={f"validators.self_bond:{NODE_2}": "bogus"}
         ),
     )
 
@@ -1138,14 +1139,13 @@ def _node_home() -> Iterator[type]:
     from xian.constants import Constants
 
     with tempfile.TemporaryDirectory(prefix="engine-parity-node-") as tmp:
-        home = Path(tmp) / ".cometbft"
+        home = Path(tmp) / ".xian"
         shutil.copytree(NODE_FIXTURE, home)
 
         class NodeConstants(Constants):
-            COMETBFT_HOME = home
-            COMETBFT_CONFIG = home / "config/config.toml"
+            NODE_HOME = home
             XIAN_CONFIG = home / "config/xian.toml"
-            COMETBFT_GENESIS = home / "config/genesis.json"
+            GENESIS = home / "config/genesis.json"
             STORAGE_HOME = home / "xian"
 
         with ExitStack() as stack:
@@ -1162,7 +1162,7 @@ def _node_home() -> Iterator[type]:
 def _misbehavior(kind: int, validator_key: str, height: int):
     from google.protobuf.timestamp_pb2 import Timestamp
 
-    from tendermint.abci.types_pb2 import Misbehavior, Validator
+    from abci.malachite.v1.types_pb2 import Misbehavior, Validator
 
     evidence_time = Timestamp()
     evidence_time.seconds = height
@@ -1203,30 +1203,20 @@ def _deploy_system_contracts(client) -> None:
             )
 
 
-async def _finalize(handler, block: SystemBlock):
-    """``FinalizeBlock`` then ``Commit`` of an empty block with the block's
-    evidence; returns the ``ResponseFinalizeBlock``."""
-    from io import BytesIO
-
+async def _finalize(app, block: SystemBlock):
+    """Apply synthetic evidence directly to the system transaction executor."""
     from google.protobuf.timestamp_pb2 import Timestamp
 
-    from abci.utils import read_messages
-    from tendermint.abci.types_pb2 import Request, RequestCommit, RequestFinalizeBlock, Response
+    from abci.malachite.v1.types_pb2 import RequestFinalizeBlock
 
-    timestamp = Timestamp()
-    timestamp.seconds = block.height
-    request = Request(
-        finalize_block=RequestFinalizeBlock(
-            height=block.height,
-            time=timestamp,
-            txs=[],
-            misbehavior=[_misbehavior(*entry) for entry in block.evidence],
-            hash=f"block-{block.height}".encode("utf-8"),
-        )
+    request = RequestFinalizeBlock(
+        height=block.height,
+        time=Timestamp(seconds=block.height),
+        misbehavior=[_misbehavior(*entry) for entry in block.evidence],
+        hash=f"block-{block.height}".encode("utf-8"),
     )
-    raw = await handler.process("finalize_block", request)
-    response = next(read_messages(BytesIO(raw), Response)).finalize_block
-    await handler.process("commit", Request(commit=RequestCommit()))
+    response = await app._finalize_block(request)
+    await app.commit()
     return response
 
 
@@ -1239,13 +1229,11 @@ SYSTEM_CASES = {
 
 
 async def _run_system_blocks(constants) -> dict:
-    from abci.server import ProtocolHandler
     from xian.utils.encoding import encode_abci_json
     from xian.xian_abci import Xian
 
     app = await Xian.create(constants=constants)
     try:
-        handler = ProtocolHandler(app)
         _deploy_system_contracts(app.client)
         from xian.evidence_policy import EVIDENCE_POLICY_KEY, EvidencePolicy
         # This synthetic system corpus installs contracts without InitChain.
@@ -1266,7 +1254,7 @@ async def _run_system_blocks(constants) -> dict:
                 for key, value in block.patch.items():
                     app.client.raw_driver.set(key, value)
                 receipts.clear()
-                response = await _finalize(handler, block)
+                response = await _finalize(app, block)
                 blocks.append(
                     {
                         "height": block.height,

@@ -26,7 +26,7 @@ def test_home(tmp_path, monkeypatch):
 
 @pytest.fixture
 def node_home(test_home):
-    home = test_home / ".cometbft"
+    home = test_home / ".xian"
     home.mkdir()
     return home
 
@@ -50,10 +50,9 @@ def node_constants(node_home):
     from xian.constants import Constants
 
     class NodeConstants(Constants):
-        COMETBFT_HOME = node_home
-        COMETBFT_CONFIG = node_home / "config/config.toml"
+        NODE_HOME = node_home
         XIAN_CONFIG = node_home / "config/xian.toml"
-        COMETBFT_GENESIS = node_home / "config/genesis.json"
+        GENESIS = node_home / "config/genesis.json"
         STORAGE_HOME = node_home / "xian"
 
     return NodeConstants
@@ -61,7 +60,7 @@ def node_constants(node_home):
 
 @pytest.fixture
 def node_fixture(node_home, node_constants, request):
-    source = request.path.parent / "fixtures/.cometbft-fixture"
+    source = Path(__file__).parent / "fixtures/node"
     shutil.copytree(source, node_home, dirs_exist_ok=True)
     # Handler unit tests install synthetic contract state rather than running
     # InitChain. Give that explicit partial fixture its protected policies and
@@ -75,7 +74,7 @@ def node_fixture(node_home, node_constants, request):
     from xian.execution_policy import initialize_execution_policy
 
     initialize_execution_policy(node_constants.STORAGE_HOME)
-    genesis = json.loads(node_constants.COMETBFT_GENESIS.read_text())
+    genesis = json.loads(node_constants.GENESIS.read_text())
     policy = replace(
         genesis_evidence_policy(genesis), growth_start_nanos=0, security_checkpoint_nanos=0
     )
