@@ -204,6 +204,65 @@ class BdsSnapshotRecoveryTests(unittest.IsolatedAsyncioTestCase):
         events = await self.bds.get_events("con_test", name, after_id=0)
         self.assertEqual([event["tx_index"] for event in events], [0, 2])
 
+    async def _append_transfers(self, height):
+        payload = {
+            "sender": "alice",
+            "nonce": height,
+            "contract": "currency",
+            "function": "transfer",
+        }
+        receipt = {
+            "hash": f"TX-{height}",
+            "status": 0,
+            "chi_used": 20,
+            "state": [],
+            "events": [{"contract": "currency", "event": "Transfer"}] * 2,
+        }
+        return await self.bds.persist_block(
+            BdsBlockPayload(
+                block_meta={"height": height, "hash": f"BLOCK-{height}", "nanos": height},
+                app_hash=f"APP-{height}",
+                block_time=datetime.now(UTC),
+                transactions=[BdsTransactionPayload(0, {"payload": payload}, payload, receipt)],
+            )
+        )
+
+    async def test_retry_and_clean_replay_resume_the_same_event_cursor(self):
+        await self.bds.initialize_storage(_chain_genesis(), reset=True)
+        with patch(
+            "xian.services.bds.bds._write_state_changes", side_effect=RuntimeError("interrupted")
+        ):
+            self.assertFalse(await self._append_transfers(1))
+        self.assertTrue(await self._append_transfers(1))
+        consumed = await self.bds.get_events("currency", "Transfer", after_id=0)
+        self.assertEqual(len(consumed), 2)
+        cursor = consumed[-1]["id"]
+
+        await self.bds.initialize_storage(_chain_genesis(), reset=True)
+        self.assertTrue(await self._append_transfers(1))
+        self.assertTrue(await self._append_transfers(2))
+        remaining = await self.bds.get_events("currency", "Transfer", after_id=cursor)
+        self.assertEqual(
+            [(r["tx_hash"], r["event_index"]) for r in remaining], [("TX-2", 0), ("TX-2", 1)]
+        )
+
+    async def test_cursor_survives_genesis_and_nonempty_snapshot_restore(self):
+        genesis = _chain_genesis()
+        await self.bds.initialize_storage(genesis, reset=True)
+        for height in (1, 2):
+            archive = self.directory / f"before-{height}.tar.gz"
+            await export_bds_snapshot(bds=self.bds, output_path=archive, genesis=genesis)
+            await import_bds_snapshot(
+                bds=self.bds,
+                snapshot_path=archive,
+                genesis=genesis,
+                expected_sha256=hashlib.sha256(archive.read_bytes()).hexdigest(),
+            )
+            self.assertTrue(await self._append_transfers(height))
+            cursor = 2 * (height - 1)
+            page = await self.bds.get_events("currency", "Transfer", after_id=cursor)
+            self.assertEqual([r["id"] for r in page], [cursor + 1, cursor + 2])
+
     async def test_control_characters_round_trip_in_postgres_history_and_filters(self):
         await self.bds.initialize_storage(_chain_genesis(), reset=True)
         keys = ["\0", "\x010", "\x011", r"\u0000", r"\u00010", "\\\0"]

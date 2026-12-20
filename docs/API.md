@@ -143,7 +143,9 @@ For a readiness check, the proxy holds a PostgreSQL reader session with
 `application_name=xian-graphql-<probe>` and supplies a fresh 32-character
 lowercase hex value. BDS checks the session in its own database, schema
 version, execution policy, genesis digest, follower health and exact
-committed height. Success includes the probe, chain ID, genesis digest,
+committed height. The reader check compares the stored tip's block and
+application hashes with the verified follower checkpoint in the same SQL
+snapshot. Success includes the probe, chain ID, genesis digest,
 schema version, height and indexed block hash. The proxy also compares
 these with the node's RPC status. A false result, query error, missing
 field or timeout closes the public route.
@@ -161,6 +163,14 @@ Event and contract-summary queries:
 - `/dex_candles/<market_id>` (`source=xian_pairs_v1` by default)
 - `/developer_rewards/<address>`
 - `/contract_summary/<name>`
+
+The block writer assigns event IDs in receipt order, starting just above
+the highest committed event ID while holding the block projection lock.
+A rollback consumes no IDs, so a replay from fresh genesis preserves
+`after_id` cursors for the same history. Snapshot restores retain stored
+IDs. Reinitialize consumers when replacing a legacy index that used
+sequence-generated IDs, or when switching to another genesis. Keep the
+event history intact and use the BDS writer for all appends.
 
 Indexed state and token queries:
 

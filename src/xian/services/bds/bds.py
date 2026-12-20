@@ -209,10 +209,16 @@ class _BlockProjectionBatches:
         for query, rows in (
             (sql.upsert_address_activity, self.addresses),
             (sql.insert_reward, self.rewards),
-            (sql.insert_event, self.events),
         ):
             if rows:
                 await connection.executemany(query(), rows)
+        if self.events:
+            # The block projection lock serializes writers. Unlike nextval(), the
+            # committed maximum does not advance when the block rolls back.
+            start = await connection.fetchval(sql.next_event_id())
+            await connection.executemany(
+                sql.insert_event(), ((*row, i) for i, row in enumerate(self.events, start))
+            )
 
 
 class BdsHistoryError(RuntimeError):

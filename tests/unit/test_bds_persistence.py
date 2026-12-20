@@ -47,6 +47,8 @@ class _FakeConnection:
     async def fetchval(self, query: str, *args):
         if query == sql.select_execution_policy():
             return json.dumps(current_execution_policy())
+        if query == sql.next_event_id():
+            return 1
         if query == sql.insert_block():
             self.execute_calls.append((query, args))
             return args[0] if self.block_identity is None else None
@@ -144,6 +146,7 @@ class BdsConcurrentPersistenceTests(unittest.IsolatedAsyncioTestCase):
                 sql.create_blocks,
                 sql.create_transactions,
                 sql.create_addresses,
+                sql.create_events,
                 sql.create_state_changes,
                 sql.create_state,
                 sql.create_state_patches,
@@ -166,6 +169,7 @@ class BdsConcurrentPersistenceTests(unittest.IsolatedAsyncioTestCase):
                 "hash": "TX-1",
                 "status": 0,
                 "chi_used": 12,
+                "events": [{"contract": "con_settings", "event": "Updated"}],
                 "state": [
                     {"key": key, "value": False},
                     {"key": other_key, "value": None},
@@ -200,6 +204,8 @@ class BdsConcurrentPersistenceTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(persisted, [True, True])
         self.assertEqual(len(history_round_trips), 1)
+        events = await bds.get_events("con_settings", "Updated", after_id=0)
+        self.assertEqual([row["id"] for row in events], [1])
         self.assertEqual(
             await bds.db.fetchval("SELECT tx_count FROM addresses WHERE address = 'alice'"), 1
         )

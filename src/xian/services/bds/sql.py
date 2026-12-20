@@ -358,13 +358,17 @@ def write_state_changes():
     """
 
 
+def next_event_id():
+    return "SELECT COALESCE(MAX(id), 0) + 1 FROM events"
+
+
 def insert_event():
     return """
     INSERT INTO events(
         block_height, tx_hash, tx_index, event_index, contract, event, signer,
-        caller, data_indexed, data, created_at
-    )
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+        caller, data_indexed, data, created_at, id
+    ) OVERRIDING SYSTEM VALUE
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
     ON CONFLICT (tx_hash, event_index) DO NOTHING;
     """
 
