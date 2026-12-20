@@ -30,15 +30,23 @@ pytestmark = pytest.mark.skipif(not BINARY, reason="Use scripts/validate-replay.
 SEED = Path(__file__).resolve().parents[2] / "native-app/seed.py"
 
 
+async def connect_replica(process, path):
+    # bind creates the path before listen makes it usable. Match Malachite's
+    # startup retries, but never retry a session after it connects.
+    async with asyncio.timeout(15):
+        while True:
+            assert process.returncode is None
+            try:
+                return await asyncio.open_unix_connection(path)
+            except (FileNotFoundError, ConnectionRefusedError):
+                await asyncio.sleep(0.01)
+
+
 @asynccontextmanager
 async def replica(home):
     process = await asyncio.create_subprocess_exec(BINARY, home)
     try:
-        async with asyncio.timeout(15):
-            while not (home / "replay.sock").is_socket():
-                assert process.returncode is None
-                await asyncio.sleep(0.01)
-            reader, writer = await asyncio.open_unix_connection(home / "replay.sock")
+        reader, writer = await connect_replica(process, home / "replay.sock")
 
         async def exchange(**fields):
             writer.write(write_message(wire.Request(**fields)))
