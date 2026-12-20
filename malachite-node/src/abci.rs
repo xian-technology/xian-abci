@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
+use bytes::Bytes;
 use prost::Message;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
@@ -244,7 +245,12 @@ impl Connection {
             payload.resize(size.min(start + (1 << 20)), 0);
             self.stream.read_exact(&mut payload[start..]).await?;
         }
-        Ok(wire::Response::decode(payload.as_slice())?)
+        Self::decode_response(payload)
+    }
+
+    fn decode_response(payload: Vec<u8>) -> Result<wire::Response> {
+        // Keep the frame owned so prost can slice receipts without copying them.
+        Ok(wire::Response::decode(Bytes::from(payload))?)
     }
 
     async fn read_length(&mut self, limit: usize) -> Result<usize> {
@@ -378,5 +384,31 @@ mod tests {
                 .to_string()
                 .contains("transport failed earlier")
         );
+    }
+
+    #[test]
+    fn decoder_borrows_contiguous_receipt_data() {
+        let original = wire::ResponseFinalizeBlock {
+            tx_results: vec![wire::ExecTxResult {
+                data: Bytes::from_static(b"first receipt"),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let reply_body = original.encode_to_vec();
+        let reply = wire::Response {
+            value: Some(response::Value::FinalizeBlock(original)),
+        };
+        let payload = reply.encode_to_vec();
+        let allocation = payload.as_ptr_range();
+        let Some(response::Value::FinalizeBlock(decoded)) =
+            Connection::decode_response(payload).unwrap().value
+        else {
+            panic!("expected a finalized block")
+        };
+        let data = &decoded.tx_results[0].data;
+        assert_eq!(data.as_ref(), b"first receipt");
+        assert!(allocation.contains(&data.as_ptr()));
+        assert_eq!(decoded.encode_to_vec(), reply_body);
     }
 }

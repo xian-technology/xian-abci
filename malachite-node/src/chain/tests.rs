@@ -436,7 +436,7 @@ async fn recover_with_pending(already_committed: bool, expected_error: Option<&s
         chain_id: genesis.chain_id.clone(),
     };
     if !already_committed && expected_error.is_some() {
-        result.tx_results[0].data = b"different receipt".to_vec();
+        result.tx_results[0].data = Bytes::from_static(b"different receipt");
     }
     let socket = dir.path().join("abci.sock");
     let listener = UnixListener::bind(&socket).unwrap();
@@ -528,7 +528,7 @@ async fn pending_fixture() -> (Genesis, ChainState, Decision, wire::ResponseFina
     let result = wire::ResponseFinalizeBlock {
         app_hash: vec![8; 32],
         tx_results: vec![wire::ExecTxResult {
-            data: b"committed receipt".to_vec(),
+            data: Bytes::from_static(b"committed receipt"),
             ..Default::default()
         }],
         ..Default::default()

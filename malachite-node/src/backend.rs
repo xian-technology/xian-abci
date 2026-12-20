@@ -680,7 +680,7 @@ fn event(entry: wire::Event) -> Value {
 fn execution_result(tx: wire::ExecTxResult) -> ExecutionResult {
     ExecutionResult {
         code: tx.code,
-        data: tx.data,
+        data: tx.data.into(),
         log: tx.log,
         info: tx.info,
         gas_wanted: tx.gas_wanted,
@@ -706,7 +706,9 @@ fn indexed_result(response: Vec<u8>, index: usize) -> Result<ExecutionResult> {
         .into_iter()
         .nth(index)
         .context("indexed transaction has no execution result")?;
-    Ok(execution_result(wire::ExecTxResult::decode(encoded)?))
+    // Give the selected receipt its own bytes. It can outlive the block.
+    let result = wire::ExecTxResult::decode(encoded.as_ref())?;
+    Ok(execution_result(result))
 }
 
 fn signed_header(chain_id: &str, decision: Decision) -> Result<Value> {
@@ -968,7 +970,7 @@ mod tests {
                     ..Default::default()
                 },
                 wire::ExecTxResult {
-                    data: vec![1, 2, 3],
+                    data: Bytes::from_static(&[1, 2, 3]),
                     gas_used: 24,
                     ..Default::default()
                 },

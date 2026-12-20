@@ -413,7 +413,10 @@ impl<'a> BlockCommit<'a> {
             &decision == archived,
             "replayed application decision differs from archived history"
         );
-        self.commit_decision(app, &decision, &value)
+        // The entire reconstructed decision matched. Release its receipts
+        // before staging the identical archived decision in redb.
+        drop(decision);
+        self.commit_decision(app, archived, &value)
             .await
             .map(|(state, _)| state)
     }
