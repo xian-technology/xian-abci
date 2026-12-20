@@ -115,3 +115,28 @@ def test_validator_genesis_uses_the_consensus_suite_identifier(key_type, size):
     )
     assert entry["pub_key"]["type"] == key_type
     assert ValidatorSuite.from_name(key_type).decode_json(entry["pub_key"]) == public
+
+
+@pytest.mark.parametrize("at_limit", [False, True])
+def test_validator_power_and_baseline_survive_genesis_serialization(at_limit):
+    from xian_runtime_types.encoding import encode_wire, loads_wire_json
+    from xian.validator_keys import MAX_TOTAL_VOTING_POWER
+
+    genesis = hardened_genesis()
+    state = genesis["abci_genesis"]["genesis"]
+    member = "01" * 32
+    power = MAX_TOTAL_VOTING_POWER if at_limit else 1
+    genesis["validators"][0]["power"] = str(power)
+    next(e for e in state if e["key"] == f"validators.powers:{member}")["value"] = power
+    state.append({"key": "validators.__consensus__", "value": {member: power}})
+    validate_genesis_validator_keys(genesis)
+    validate_genesis_validator_keys(loads_wire_json(encode_wire(genesis, vm_profile="xian_vm_v2")))
+
+
+@pytest.mark.parametrize("power", [0, True, "9"])
+def test_hardened_genesis_requires_positive_integer_member_power(power):
+    genesis = hardened_genesis()
+    state = genesis["abci_genesis"]["genesis"]
+    next(e for e in state if e["key"].startswith("validators.powers:"))["value"] = power
+    with pytest.raises(ValueError, match="invalid genesis validator power"):
+        validate_genesis_validator_keys(genesis)

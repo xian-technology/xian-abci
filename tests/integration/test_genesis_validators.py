@@ -26,3 +26,18 @@ def test_wrong_genesis_validator_is_rejected(tmp_path):
     genesis["validators"][0]["pub_key"]["value"] = base64.b64encode(other).decode()
     with pytest.raises(ValueError, match="validators disagree"):
         asyncio.run(_init_chain(tmp_path, genesis))
+
+
+def test_genesis_rejects_stale_consensus_baseline_before_first_validator_change(tmp_path):
+    from xian.state_root import merkle_root_from_items
+
+    genesis = local_genesis()
+    state = genesis["abci_genesis"]
+    # A first-block replacement would never remove the actual incumbent
+    # if the diff were computed against this unrelated baseline.
+    other = validator_key(bytes([9]) * 32)
+    state["genesis"].append({"key": "validators.__consensus__", "value": {other: 10}})
+    items = ((item["key"], item["value"]) for item in state["genesis"])
+    genesis["app_hash"] = state["hash"] = merkle_root_from_items(items).hex()
+    with pytest.raises(ValueError, match="committed validator baseline"):
+        asyncio.run(_init_chain(tmp_path, genesis))

@@ -11,6 +11,7 @@ from nacl.bindings import (
     crypto_scalarmult_ed25519_noclamp,
 )
 from nacl.exceptions import RuntimeError as SodiumRuntimeError
+from xian_runtime_types.encoding import decode_wire_numbers
 
 from abci.malachite.v1.types_pb2 import PublicKey
 from xian.formatting import vk_is_formatted
@@ -128,13 +129,40 @@ def validate_genesis_validator_keys(genesis):
         raise ValueError("Consensus and application genesis validator suites disagree")
     entries = genesis.get("validators", [])
     if suite is ValidatorSuite.ED25519:
-        for entry in entries:
-            if ValidatorSuite.from_json_key(entry["pub_key"]) is not suite:
-                raise ValueError("validator public key type disagrees with genesis")
+        _validate_ed25519_genesis(suite, entries, state)
         return
     expected = _pq_member_powers(suite, state, strict and int(block.get("number", 0)) == 0)
     if _pq_genesis_powers(suite, entries) != expected:
         raise ValueError("ML-DSA genesis validator set must match application members and powers")
+
+
+def _validate_ed25519_genesis(suite, entries, state):
+    for entry in entries:
+        if ValidatorSuite.from_json_key(entry["pub_key"]) is not suite:
+            raise ValueError("validator public key type disagrees with genesis")
+    if CONSENSUS_VALIDATORS_KEY in state:
+        # Ed25519 validator public keys are themselves the member identities.
+        powers = {suite.decode_json(e["pub_key"]).hex(): int(e["power"]) for e in entries}
+        _validate_genesis_baseline(state, powers)
+
+
+def _validate_genesis_baseline(state, member_powers):
+    baseline = state.get(CONSENSUS_VALIDATORS_KEY)
+    if baseline is None:
+        return
+    if (
+        not isinstance(baseline, dict)
+        or {member: _genesis_power(power) for member, power in baseline.items()} != member_powers
+    ):
+        raise ValueError("genesis committed validator baseline differs from the initial set")
+
+
+def _genesis_power(value):
+    # Builders supply integers directly. A serialized V2 state tags wide integers.
+    power = decode_wire_numbers(value) if isinstance(value, dict) else value
+    if type(power) is not int or power <= 0:
+        raise ValueError("invalid genesis validator power")
+    return power
 
 
 def _pq_member_powers(suite, state, require_records):
@@ -145,14 +173,12 @@ def _pq_member_powers(suite, state, require_records):
     member_powers = {}
     for member in members:
         raw = suite.member_key(member, state.get)
-        power = state.get("validators.powers:" + member, 10)
-        if raw in powers or type(power) is not int or power <= 0:
+        power = _genesis_power(state.get("validators.powers:" + member, 10))
+        if raw in powers:
             raise ValueError("invalid or duplicate ML-DSA genesis member")
         powers[raw] = power
         member_powers[member] = power
-    baseline = state.get(CONSENSUS_VALIDATORS_KEY)
-    if baseline is not None and baseline != member_powers:
-        raise ValueError("genesis committed validator baseline differs from the initial set")
+    _validate_genesis_baseline(state, member_powers)
     if sum(powers.values()) > MAX_TOTAL_VOTING_POWER:
         raise ValueError("ML-DSA genesis exceeds the voting power limit")
     if require_records:
