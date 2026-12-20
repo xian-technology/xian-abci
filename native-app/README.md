@@ -1,0 +1,66 @@
+# Native checkpoint replay
+
+`xian-replay` is a development application for testing a Rust validator
+against certified history. It runs one private Malachite consensus session
+on a disposable replica. The existing `xian-malachite checkpoint-restore`
+client authenticates the archive and certificates and compares each complete
+reconstructed decision with the archive before requesting a commit. Always
+use that client with independently trusted checkpoint values. The application
+socket itself trusts its local caller.
+
+The application uses the same Rust transaction engine, compiler and LMDB
+format as the Python application. It has no Python bindings or interpreter
+dependency. The fixture builder still uses the Python application to validate
+and install genesis. Live networks continue to use `xian-abci`.
+
+## Test from matching source checkouts
+
+Use the repository's development prerequisites, including Python 3.14,
+Rust 1.98 or newer, the sibling contract fixtures and a sibling
+`xian-contracting` with the VM's `validator` feature. From `xian-abci` run
+
+```sh
+uv sync --locked --group dev --reinstall-package xian-tech-vm-core
+./scripts/validate-replay.sh
+```
+
+The script runs the Rust checks, builds the application and verifies that the
+dependency tree excludes PyO3. It runs the current Python and native paths on
+independent stores. The socket test compares full replies through deployment,
+transfers, failed calls, duplicate-vote evidence and an empty block. It kills
+the process on both sides of commit, tests mismatched and repeated requests
+and reopens native state in Python.
+
+## Restore an existing local test archive
+
+1. Choose a **new** private, short directory path for the disposable
+   application home. Run `uv run --locked python native-app/seed.py GENESIS HOME`
+   once. The seed marker identifies the copied genesis. It is an accidental-use
+   guard, not a trust anchor. Discard an incomplete seed.
+2. Run `native-app/target/release/xian-replay HOME` in a terminal. With a custom
+   Cargo target directory, use the binary from its `release` directory.
+   It verifies the durable root, then listens on `HOME/replay.sock`.
+3. Give the Malachite replica a separate new data directory, the same genesis,
+   no validator key and the socket path as `abci_addr`. Use the usual
+   `checkpoint-restore` command with trusted height, block hash, application
+   hash and archive SHA-256. The replica must report the expected checkpoint.
+   The application exits when that connection closes.
+4. For interrupted restore tests, restart the application and repeat the same
+   restore with the same replica data. Never open a live validator home,
+   share this store with a running Python process or promote a test replica.
+   Only LMDB is authoritative. The Python application rebuilds the derived
+   latest-block JSON file when reopening the store.
+
+## Supported boundary
+
+The host handles Info, repeated InitChain at height zero, ProcessProposal,
+FinalizeBlock and CommitBlock. It supports metered paid and free classical
+transactions. Contract failures produce receipts and consume admitted nonces.
+Invalid decided transaction inputs stop the replay. The qualification path
+does not reproduce direct FinalizeBlock calls on arbitrary rejected batches.
+
+Strict hybrid authorization, account lifecycle changes, enabled optional
+proof features, scheduled state patches, live proposal construction,
+mempool admission, queries and simulations remain outside this path. A
+scheduled patch record stops replay even if it would otherwise be ignored.
+Do not infer launch support from an archive match.

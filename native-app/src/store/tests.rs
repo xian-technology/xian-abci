@@ -1,0 +1,211 @@
+use super::*;
+use tempfile::{TempDir, tempdir};
+
+// Captured from xian.state_root.StateRootCache and stage_latest_block's
+// stored_bytes. The keys exercise all node inclusions and one exclusion.
+const GENESIS: &[u8] = br#"{"hash":"8d081a7cfa6d22b55dc44ec89403653b514b9e3c7d3c3375d0b4f941f0706a99","height":0,"nanos":{"__big_int__":"1823111111999999999"}}"#;
+const FIRST: &[u8] = br#"{"hash":"c265b48ccdbb541ad1d6377673e29379bbd294d74f47d9a682e145a57da05630","height":1,"nanos":{"__big_int__":"1823111112000000000"},"consensus_block_id":"dededededededededededededededededededededededededededededededede"}"#;
+const TIME: u64 = 1823111112000000000;
+const ID: [u8; 32] = [0xde; 32];
+
+fn genesis() -> TempDir {
+    let dir = tempdir().unwrap();
+    let env = LmdbEnv::open(dir.path(), OPTIONS).unwrap();
+    env.write(|txn| {
+        let keys = [
+            "__execution_policy",
+            "__fee_policy",
+            "__chi_minimums",
+            "__evidence_policy",
+            "__matrict_pool_id",
+            "__n.sender:",
+            "__runtime_features.feature",
+            "__pn.sender:",
+            "currency.balances:abc",
+        ];
+        for (i, key) in keys.iter().enumerate() {
+            txn.put(key.as_bytes(), (i + 1).to_string().as_bytes())?;
+        }
+        txn.put(LATEST, GENESIS)
+    })
+    .unwrap();
+    dir
+}
+
+fn stage(store: &mut Store) -> CommitBlock {
+    let view = store.view();
+    {
+        let mut writes = view.overlay().lock().unwrap();
+        writes.write("__n.sender:", Some(Arc::from(&b"10"[..])));
+        writes.write("currency.balances:abc", None);
+        writes.write("currency.balances:b", Some(Arc::from(&b"20"[..])));
+    }
+    let checkpoint = store.stage(view, &ID, TIME).unwrap();
+    CommitBlock {
+        checkpoint: Some(checkpoint),
+        block_id: ID.to_vec(),
+    }
+}
+
+#[test]
+fn commit_reopens_with_python_bytes_and_duplicate_is_idempotent() -> Result<()> {
+    let dir = genesis();
+    let mut store = Store::open(dir.path())?;
+    assert_eq!(store.committed().checkpoint.height, 0);
+    assert_eq!(store.committed().nanos, TIME - 1);
+    assert!(store.committed().block_id.is_empty());
+    let request = stage(&mut store);
+    assert_eq!(store.committed().checkpoint.height, 0);
+    assert_eq!(store.view().get("currency.balances:b").unwrap(), None);
+    let response = store.commit(&request)?;
+    assert_eq!(request.checkpoint.as_ref(), Some(&response));
+    assert_eq!(store.committed().checkpoint, response);
+    drop(store);
+    let mut store = Store::open(dir.path())?;
+    assert_eq!(store.committed().block_id, ID);
+    assert_eq!(store.committed().nanos, TIME);
+    assert_eq!(store.view().get("currency.balances:abc").unwrap(), None);
+    assert_eq!(store.commit(&request)?, response);
+    drop(store);
+    LmdbEnv::open(dir.path(), OPTIONS)?.read(|txn| {
+        assert_eq!(txn.get(LATEST)?, Some(FIRST));
+        Ok(())
+    })?;
+    Ok(())
+}
+
+#[test]
+fn refuses_missing_corrupt_or_concurrently_open_state() -> Result<()> {
+    let empty = tempdir()?;
+    assert!(Store::open(empty.path()).is_err());
+    assert!(!empty.path().join("data.mdb").exists());
+    let dir = genesis();
+    let store = Store::open(dir.path())?;
+    assert!(Store::open(dir.path()).is_err());
+    drop(store);
+    LmdbEnv::open(dir.path(), OPTIONS)?.write(|txn| txn.put(&[0xff], b"1"))?;
+    assert!(Store::open(dir.path()).is_err());
+    LmdbEnv::open(dir.path(), OPTIONS)?.write(|txn| {
+        txn.delete(&[0xff])?;
+        txn.put(b"__n.sender:", b"7")
+    })?;
+    assert!(Store::open(dir.path()).is_err());
+    Ok(())
+}
+
+#[test]
+fn dropped_or_mismatched_commit_leaves_original_checkpoint() -> Result<()> {
+    let dir = genesis();
+    let mut store = Store::open(dir.path())?;
+    let request = stage(&mut store);
+    assert!(
+        store
+            .commit(&CommitBlock {
+                block_id: vec![0; 32],
+                ..request.clone()
+            })
+            .is_err()
+    );
+    assert!(
+        store
+            .commit(&CommitBlock {
+                checkpoint: None,
+                ..request.clone()
+            })
+            .is_err()
+    );
+    assert!(store.stage(store.view(), &ID, TIME + 1).is_err());
+    drop(store);
+    let mut store = Store::open(dir.path())?;
+    assert_eq!(store.committed().checkpoint.height, 0);
+    assert!(store.commit(&request).is_err());
+    assert_eq!(stage(&mut store), request);
+    store.commit(&request)?;
+    Ok(())
+}
+
+#[test]
+fn failed_write_does_not_publish_any_changes_and_can_be_retried() -> Result<()> {
+    let dir = genesis();
+    let mut store = Store::open(dir.path())?;
+    let request = stage(&mut store);
+    store.env.write(|txn| txn.put(LATEST, b"other writer"))?;
+    assert!(store.commit(&request).is_err());
+    assert_eq!(store.committed().checkpoint.height, 0);
+    assert_eq!(store.view().get("currency.balances:b").unwrap(), None);
+    store.env.write(|txn| txn.put(LATEST, GENESIS))?;
+    store.commit(&request)?;
+    drop(store);
+    Store::open(dir.path())?;
+    Ok(())
+}
+
+#[test]
+fn rejects_aliases_and_invalid_inputs_before_commit() -> Result<()> {
+    let dir = genesis();
+    let mut store = Store::open(dir.path())?;
+    let view = store.view();
+    assert!(store.stage(view.clone(), &ID, TIME).is_err());
+    assert!(store.stage(store.view(), &ID, TIME - 1).is_err());
+    assert!(store.stage(store.view(), &ID[..31], TIME).is_err());
+    view.overlay().lock().unwrap().write(&"a".repeat(512), None);
+    assert!(store.stage(view, &ID, TIME).is_err());
+    let unexpected = CommitBlock {
+        block_id: Vec::new(),
+        checkpoint: Some(store.committed().checkpoint.clone()),
+    };
+    assert!(store.commit(&unexpected).is_err());
+    let valid = stage(&mut store);
+    store.commit(&valid)?;
+    Ok(())
+}
+
+#[test]
+fn rejects_malformed_markers_and_linked_data() -> Result<()> {
+    let dir = genesis();
+    let link = dir.path().join("alias");
+    std::fs::hard_link(dir.path().join("data.mdb"), &link)?;
+    assert!(Store::open(dir.path()).is_err());
+    std::fs::remove_file(link)?;
+    let bad_id = std::str::from_utf8(FIRST)?.replace(&hex::encode(ID), "aa");
+    for invalid in [
+        b"null".as_slice(),
+        b"{}",
+        br#"{"height":false}"#,
+        br#"{"height":0,"hash":17}"#,
+        bad_id.as_bytes(),
+        b"{\"height\":-1}",
+    ] {
+        LmdbEnv::open(dir.path(), OPTIONS)?.write(|txn| txn.put(LATEST, invalid))?;
+        assert!(Store::open(dir.path()).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn map_growth_retries_the_whole_transaction() -> Result<()> {
+    let dir = genesis();
+    let mut store = Store::open(dir.path())?;
+    store.env.set_map_size(1024 * 1024)?;
+    let view = store.view();
+    let payload: Arc<[u8]> = format!(r#""{}""#, "x".repeat(2 * 1024 * 1024))
+        .into_bytes()
+        .into();
+    view.overlay()
+        .lock()
+        .unwrap()
+        .write("con_large.value", Some(payload.clone()));
+    let checkpoint = store.stage(view, &ID, TIME)?;
+    store.commit(&CommitBlock {
+        checkpoint: Some(checkpoint),
+        block_id: ID.to_vec(),
+    })?;
+    assert!(store.env.map_size()? > payload.len());
+    drop(store);
+    let store = Store::open(dir.path())?;
+    store.env.read(|txn| {
+        assert_eq!(txn.get(b"con_large.value")?, Some(payload.as_ref()));
+        Ok(())
+    })?;
+    Ok(())
+}

@@ -7,6 +7,8 @@ Main areas:
 
 - `malachite-node/`: Malachite consensus host, transaction queue, block journal,
   and client RPC
+- [`native-app/`](../native-app/README.md) runs offline checkpoint replay through
+  the same private protocol and Rust VM on an isolated seeded store
 - `src/xian/xian_abci.py`: runtime assembly, startup wiring, and ABCI dispatch
 - `src/xian/malachite_application.py`: Malachite genesis, proposal boundary,
   and application restart validation

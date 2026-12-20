@@ -1,0 +1,36 @@
+[package]
+name = "xian-replay"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+publish = false
+description = "Offline qualification of the native Xian application against certified checkpoints"
+
+[dependencies]
+anyhow = "1"
+curve25519-dalek-ng = "4.1"
+hex = "0.4"
+prost = "0.13"
+prost-types = "0.13"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+sha3 = "0.12"
+time = { version = "0.3", features = ["parsing"] }
+xian-compiler-core = { path = "../../xian-contracting/packages/xian-compiler-core" }
+xian-fastpath-core = { path = "../../xian-contracting/packages/xian-fastpath-core" }
+xian-vm-core = { path = "../../xian-contracting/packages/xian-vm-core", features = ["validator"] }
+
+[build-dependencies]
+prost-build = "0.13"
+protoc-bin-vendored = "3"
+
+[dev-dependencies]
+ed25519-dalek = { version = "3", default-features = false, features = ["alloc"] }
+tempfile = "3"
+
+# Keep the node and VM host on the VM's vendored patches.
+[patch.crates-io]
+unic-ucd-ident = { path = "../../xian-contracting/packages/xian-compiler-core/patches/unic-ucd-ident" }
+unic-emoji-char = { path = "../../xian-contracting/packages/xian-compiler-core/patches/unic-emoji-char" }
+hax-lib-macros = { path = "../../xian-contracting/packages/xian-matrict/patches/hax-lib-macros" }

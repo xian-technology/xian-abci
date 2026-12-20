@@ -10,6 +10,10 @@ the dashboard, and backend tools. The Rust `xian-malachite` binary runs
 consensus and serves the client RPC. The `xian-stack` images
 package both processes from the same revision.
 
+For offline validation of certified checkpoints against matching sibling
+source checkouts, see [native replay](native-app/README.md). Live validators
+still require the Python application.
+
 ## Runtime Shape
 
 ```mermaid
