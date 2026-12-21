@@ -21,7 +21,6 @@ from xian.dashboard.app import (
     DashboardConcurrencyLimiter,
     DashboardRateLimiter,
     SubscriptionManager,
-    _dashboard_listen_url,
     _decode_block_tx_entry,
     _handle_node_event,
     _prune_closed_dashboard_ws_clients,
@@ -383,9 +382,6 @@ class DashboardTests(unittest.TestCase):
             variants = _resolved_rpc_url_variants("http://node-0:26657")
 
         self.assertEqual(variants, {"http://[2001:db8::7]:26657"})
-
-    def test_dashboard_listen_url_brackets_ipv6_hosts(self) -> None:
-        self.assertEqual(_dashboard_listen_url("::", 8080), "http://[::]:8080")
 
     def test_cli_main_runs_dashboard_app(self) -> None:
         with (

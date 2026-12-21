@@ -1,7 +1,5 @@
 # ruff: noqa: E402
 import asyncio
-import gc
-import importlib
 import os
 import signal
 import sys
@@ -125,26 +123,6 @@ from xian.validators import ValidatorHandler
 get_logger("requests").setLevel(30)
 get_logger("urllib3").setLevel(30)
 get_logger("asyncio").setLevel(30)
-
-
-def load_module(module_path, original_module_path):
-    """
-    Inplace replace of a module with a new one and taking its name.
-    """
-    try:
-        # Replace all functions in the original module with the new modules functions
-        module = importlib.import_module(module_path)
-        modified_original_module = importlib.import_module(original_module_path)
-        for name in dir(module):
-            if name.startswith("__"):
-                continue
-            setattr(modified_original_module, name, getattr(module, name))
-        sys.modules[original_module_path] = modified_original_module
-        del sys.modules[module_path]
-        gc.collect()
-        logger.info(f"Loaded module {module_path}")
-    except Exception as e:
-        raise Exception(f"Failed to load module {module_path}: {e}")
 
 
 class Xian:

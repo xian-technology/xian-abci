@@ -870,28 +870,6 @@ def select_events_for_tx():
     """
 
 
-def select_events_by_event_after_id():
-    return f"""
-    SELECT
-        id,
-        block_height,
-        tx_hash,
-        tx_index,
-        event_index,
-        contract,
-        event,
-        signer,
-        caller,
-        data_indexed,
-        data,
-        created_at
-    FROM events
-    WHERE {_matches_name("event", "$1")} AND id > $2
-    ORDER BY id ASC
-    LIMIT $3;
-    """
-
-
 def select_events_by_contract_event():
     return f"""
     SELECT

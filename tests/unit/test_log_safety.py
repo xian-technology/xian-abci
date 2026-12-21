@@ -304,7 +304,6 @@ def test_trace_logs_receipt_summary_without_payload(tmp_path):
 
     app = SimpleNamespace(
         profiler=SimpleNamespace(scope=lambda *args, **kwargs: nullcontext()),
-        nonce_storage=SimpleNamespace(set_nonce_by_tx=lambda tx: None),
         transaction_trace_debug_logging=True,
         transaction_trace_full_logging=True,
         bds_enabled=False,

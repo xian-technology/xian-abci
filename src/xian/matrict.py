@@ -217,37 +217,6 @@ def validate_checkpoint_identity(get, genesis):
             raise ValueError("committed native XIAN pool identity differs from genesis")
 
 
-def validate_stored_checkpoint(state, genesis):
-    """Validate an authenticated, stopped full store against the selected genesis."""
-    from xian.account_registry import POLICY_KEY, RegistryPolicy
-
-    get = state.value_from_disk
-    validate_checkpoint_identity(get, genesis)
-    prefix = POOL + "."
-    if get(FLAG) is not True:
-        if next(state.keys(prefix), None) is not None:
-            raise ValueError("disabled native XIAN pool cannot contain ledger entries")
-        return
-    historical_zk = get("__runtime_features.zk")
-    _validate_program(
-        get,
-        RegistryPolicy.parse(get(POLICY_KEY)),
-        False if historical_zk is None else historical_zk,
-    )
-    if (
-        get(prefix + "__owner__") is not None
-        or next(state.keys("currency.approvals:" + POOL + ":"), None) is not None
-    ):
-        raise ValueError("native XIAN checkpoint escrow must have no owner or spending approvals")
-    counts = [get(prefix + field) for field in ("note_count", "serial_count", "escrow_atoms")]
-    _validate_counts(counts)
-    field_count = sum(key[len(prefix) :] not in POOL_METADATA for key in state.keys(prefix))
-    balance = get("currency.balances:" + POOL)
-    _validate_checkpoint(
-        lambda field: get(prefix + field), field_count, *counts, 0 if balance is None else balance
-    )
-
-
 def _uint_arg(params, key, default, maximum):
     text = params.get(key, str(default))
     if not re.fullmatch(r"0|[1-9][0-9]{0,10}", text) or int(text) > maximum:

@@ -48,13 +48,6 @@ def resolve_network_dir(network_name: str, configs_dir: Path | None = None) -> P
     return path
 
 
-def resolve_network_manifest_file(network_name: str, configs_dir: Path | None = None) -> Path:
-    path = resolve_network_dir(network_name, configs_dir) / "manifest.json"
-    if not path.exists():
-        raise FileNotFoundError(f"network manifest not found: {path}")
-    return path
-
-
 def resolve_network_genesis_file(network_name: str, configs_dir: Path | None = None) -> Path:
     path = resolve_network_dir(network_name, configs_dir) / "genesis.json"
     if not path.exists():

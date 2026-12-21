@@ -31,7 +31,3 @@ class NonceStorage:
 
     def set_nonce(self, sender: str, nonce: int) -> None:
         self.client.raw_driver.set(self.key(sender), nonce)
-
-    def set_nonce_by_tx(self, tx: dict) -> None:
-        payload = tx["payload"]
-        self.set_nonce(payload["sender"], payload["nonce"])
