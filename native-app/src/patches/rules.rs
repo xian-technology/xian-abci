@@ -2,7 +2,7 @@
 //! policy at activation, including effects of earlier patches in the block.
 use crate::{
     admission::{
-        policy::{EXECUTION, FEES, Fees, Limits, MINIMUMS, Minimums},
+        policy::{EXECUTION, FEES, Fees, Limits, MINIMUMS},
         strict,
     },
     matrict,
@@ -15,7 +15,7 @@ use anyhow::{Context, Result, bail, ensure};
 use xian_vm_core::{
     VmValue as V,
     lmdb_env::storage_key_error,
-    validator::{CHI_RATE_KEY, POLICY_KEY, StateView, policy_version, valid_chi_rate},
+    validator::{CHI_RATE_KEY, ChiMinimums, POLICY_KEY, StateView, policy_version, valid_chi_rate},
 };
 
 const SUITE: &str = "validators.consensus_key_type";
@@ -54,7 +54,9 @@ pub(crate) fn validate(key: &str, value: &V) -> Result<()> {
     writable(key)?;
     match key {
         FEES => Fees::parse(value).map(drop),
-        MINIMUMS => Minimums::parse(value).map(drop),
+        MINIMUMS => ChiMinimums::parse(value)
+            .map_err(anyhow::Error::msg)
+            .map(drop),
         PERIOD => required(value).map(drop),
         CHI_RATE_KEY => valid_chi_rate(value.clone())
             .context("invalid chi rate")

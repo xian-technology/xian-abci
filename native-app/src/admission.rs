@@ -191,7 +191,7 @@ impl<'a> Batch<'a> {
         let transition_chi = self.authorize(&document, wire)?;
         let payload = &document["payload"];
         let sender = sender(&document)?;
-        let minimum = self.limits.minimum(raw.len());
+        let minimum = self.limits.minimums.required(raw.len());
         let nonce = self.include(payload, sender, minimum, transition_chi.is_some())?;
         Ok(Accepted {
             document,

@@ -113,6 +113,10 @@ message RequestCheckTx {
 message ResponseCheckTx {
   uint32 code = 1;
   string log = 3;
+  // An admitted transaction names its sender and nonce. The node keeps one
+  // pending transaction per pair; an empty sender names no pair.
+  string sender = 4;
+  uint64 nonce = 5;
 }
 
 message RequestPrepareProposal {

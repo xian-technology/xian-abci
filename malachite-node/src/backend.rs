@@ -19,7 +19,7 @@ use crate::consensus::{
     telemetry::Observer,
 };
 use crate::gossip::RelayTx;
-use crate::mempool::{Insert, Pool};
+use crate::mempool::{Insert, NonceSlot, Pool};
 use crate::rpc::{
     Block, BlockHeader, ExecutionResult, NodeStatus, RpcBackend, RpcError, SubmissionPermit, Tx,
     TxReceipt,
@@ -241,19 +241,8 @@ impl Backend {
         let started = Instant::now();
         let mut app = self.0.admission.lock().await;
         tracing::trace!(operation = "check_tx", elapsed = ?started.elapsed(), "application lock wait");
-        {
-            let mut pool = self.0.pool.write().expect("mempool lock");
-            pool.expire(Instant::now());
-            // The block may have committed while this peer waited for ABCI.
-            if relay_hash.is_some_and(|hash| pool.recently_committed(&hash)) {
-                return Ok(reject("transaction already committed"));
-            }
-            if pool.contains(raw) {
-                return Ok(reject("tx already exists in mempool"));
-            }
-            if !pool.can_fit(raw.len()) {
-                return Ok(reject("transaction pool is full"));
-            }
+        if let Some(refused) = self.refuse_queued(raw, relay_hash) {
+            return Ok(refused);
         }
         let info = app
             .check_tx(wire::RequestCheckTx {
@@ -261,28 +250,67 @@ impl Backend {
                 r#type: wire::CheckTxType::New as i32,
             })
             .await?;
-        let mut result = ExecutionResult {
+        let result = ExecutionResult {
             code: info.code,
             log: info.log,
             ..Default::default()
         };
-        if result.code == 0 {
-            let outcome = self
-                .0
-                .pool
-                .write()
-                .expect("mempool lock")
-                .insert(raw.clone(), Instant::now());
-            match outcome {
-                Insert::Accepted => {
-                    self.cache().remember(raw.clone());
-                    let _ = self.0.outbound.send(tx);
-                }
-                Insert::Duplicate => {}
-                Insert::Full => result = reject("transaction pool is full"),
-            }
+        if result.code != 0 {
+            return Ok(result);
         }
-        Ok(result)
+        let slot = (!info.sender.is_empty()).then_some(NonceSlot {
+            sender: info.sender,
+            nonce: info.nonce,
+        });
+        Ok(match self.enqueue(&mut app, raw, slot).await? {
+            Insert::Accepted => {
+                self.cache().remember(raw.clone());
+                let _ = self.0.outbound.send(tx);
+                result
+            }
+            Insert::Duplicate => result,
+            Insert::Conflict(_) => reject(PENDING_NONCE),
+            Insert::Full => reject("transaction pool is full"),
+        })
+    }
+
+    fn refuse_queued(&self, raw: &[u8], relay_hash: Option<[u8; 32]>) -> Option<ExecutionResult> {
+        let mut pool = self.0.pool.write().expect("mempool lock");
+        pool.expire(Instant::now());
+        // The block may have committed while this peer waited for ABCI.
+        if relay_hash.is_some_and(|hash| pool.recently_committed(&hash)) {
+            return Some(reject("transaction already committed"));
+        }
+        if pool.contains(raw) {
+            return Some(reject("tx already exists in mempool"));
+        }
+        (!pool.can_fit(raw.len())).then(|| reject("transaction pool is full"))
+    }
+
+    /// A pending transaction keeps its sender and nonce while it still passes.
+    async fn enqueue(
+        &self,
+        app: &mut Admission,
+        raw: &Bytes,
+        slot: Option<NonceSlot>,
+    ) -> Result<Insert> {
+        let insert = |slot| {
+            let mut pool = self.0.pool.write().expect("mempool lock");
+            pool.insert(raw.clone(), slot, Instant::now())
+        };
+        let outcome = insert(slot.clone());
+        let Insert::Conflict(pending) = &outcome else {
+            return Ok(outcome);
+        };
+        let recheck = wire::RequestCheckTx {
+            tx: pending.to_vec(),
+            r#type: wire::CheckTxType::Recheck as i32,
+        };
+        if app.check_tx(recheck).await?.code == 0 {
+            return Ok(outcome);
+        }
+        self.0.pool.write().expect("mempool lock").remove(pending);
+        Ok(insert(slot))
     }
 
     fn header(decision: Decision) -> Result<BlockHeader> {
@@ -638,6 +666,8 @@ fn request_slot(slots: &Arc<Semaphore>) -> Result<tokio::sync::OwnedSemaphorePer
         .map_err(|_| RpcError::unavailable("too many pending application requests"))
 }
 
+const PENDING_NONCE: &str = "a transaction with this sender and nonce is already pending";
+
 fn reject(log: &str) -> ExecutionResult {
     ExecutionResult {
         code: 1,
@@ -820,7 +850,7 @@ mod tests {
         let mut pool = Pool::new(4, 20, MAX_PENDING_AGE);
         for tx in [b"one".as_slice(), b"two", b"three"] {
             assert_eq!(
-                pool.insert(Bytes::copy_from_slice(tx), now),
+                pool.insert(Bytes::copy_from_slice(tx), None, now),
                 Insert::Accepted
             );
         }
@@ -837,6 +867,111 @@ mod tests {
             pending_view(&pool, None),
             json!({"n_txs": "3", "total": "3", "total_bytes": "11"})
         );
+    }
+
+    /// A backend over a scripted application. Transactions are `<id><nonce>`
+    /// from one sender; listed transactions fail their next check.
+    async fn scripted_backend(
+        invalid: Arc<std::sync::Mutex<Vec<u8>>>,
+    ) -> (Backend, broadcast::Receiver<RelayTx>, tempfile::TempDir) {
+        use crate::consensus::{PrivateKey, Validator, ValidatorSet, XianSigner};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        async fn frame(stream: &mut tokio::net::UnixStream) -> Option<wire::request::Value> {
+            let length = stream.read_u8().await.ok()?;
+            let mut payload = vec![0; usize::from(length)];
+            stream.read_exact(&mut payload).await.ok()?;
+            wire::Request::decode(payload.as_slice()).unwrap().value
+        }
+        async fn reply(stream: &mut tokio::net::UnixStream, value: wire::response::Value) {
+            let response = wire::Response { value: Some(value) };
+            let encoded = response.encode_length_delimited_to_vec();
+            stream.write_all(&encoded).await.unwrap();
+        }
+
+        let home = tempfile::tempdir().unwrap();
+        let socket = home.path().join("abci.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let invalid = invalid.clone();
+                tokio::spawn(async move {
+                    while let Some(request) = frame(&mut stream).await {
+                        let value = match request {
+                            wire::request::Value::Open(open) => wire::response::Value::Open(open),
+                            wire::request::Value::CheckTx(check) => {
+                                let response = if invalid.lock().unwrap().contains(&check.tx[0]) {
+                                    reject("Transaction nonce is invalid")
+                                } else {
+                                    ExecutionResult::default()
+                                };
+                                wire::response::Value::CheckTx(wire::ResponseCheckTx {
+                                    code: response.code,
+                                    log: response.log,
+                                    sender: "alice".into(),
+                                    nonce: check.tx[1].into(),
+                                })
+                            }
+                            other => panic!("unexpected application frame: {other:?}"),
+                        };
+                        reply(&mut stream, value).await;
+                    }
+                });
+            }
+        });
+        let application = Application::connect(&socket).await.unwrap();
+        let admission = application.admission().await.unwrap();
+        let signer = XianSigner::new([0; 32], PrivateKey::from([5; 32]));
+        let genesis = Genesis {
+            document: json!({"chain_id": "test"}),
+            chain_id: "test".into(),
+            time_nanos: 1,
+            domain: [0; 32],
+            expected_app_hash: [0; 32],
+            validators: ValidatorSet::new(vec![Validator::new(signer.public_key().clone(), 1)])
+                .unwrap(),
+            block_bytes: 4096,
+            evidence_bytes: 4096,
+        };
+        let (network, _requests) = mpsc::channel(1);
+        let (outbound, relayed) = broadcast::channel(8);
+        let backend = Backend::new(
+            application,
+            admission,
+            Store::open(home.path()).unwrap(),
+            genesis,
+            (Some(&signer), "peer".into(), "test".into()),
+            network,
+            outbound,
+        );
+        (backend, relayed, home)
+    }
+
+    #[tokio::test]
+    async fn a_pending_sender_nonce_refuses_a_different_transaction_until_it_is_invalid() {
+        let invalid = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (backend, mut relayed, _home) = scripted_backend(invalid.clone()).await;
+        let [first, second, next] = [b"a\x05", b"b\x05", b"c\x06"].map(|tx| Bytes::from_static(tx));
+        let submit = |tx: &Bytes| backend.check_and_enqueue(tx.clone().into(), None);
+
+        assert_eq!(submit(&first).await.unwrap().code, 0);
+        let refused = submit(&second).await.unwrap();
+        assert_eq!(refused, reject(PENDING_NONCE));
+        // A peer's conflicting variant is neither kept nor relayed onward.
+        backend.admit_peer(second.clone().into()).await;
+        assert_eq!(submit(&next).await.unwrap().code, 0);
+        let pending = |backend: &Backend| backend.0.pool.read().unwrap().first(8);
+        assert_eq!(pending(&backend), [first.clone(), next.clone()]);
+        assert_eq!(relayed.try_recv().unwrap().raw, first);
+        assert_eq!(relayed.try_recv().unwrap().raw, next);
+
+        // A pending transaction that no longer passes gives up its nonce.
+        invalid.lock().unwrap().push(b'a');
+        assert_eq!(submit(&second).await.unwrap().code, 0);
+        assert_eq!(pending(&backend), [next, second.clone()]);
+        assert_eq!(relayed.try_recv().unwrap().raw, second);
+        assert!(relayed.try_recv().is_err());
     }
 
     fn decision_with_evidence(evidence: Vec<crate::consensus::DuplicateVoteEvidence>) -> Decision {

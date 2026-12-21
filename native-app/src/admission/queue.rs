@@ -14,7 +14,14 @@ const MAX_TX_BYTES: usize = 4 * 1024 * 1024;
 impl Batch<'_> {
     pub(crate) fn check_tx(&self, raw: &[u8], strict: bool) -> Result<ResponseCheckTx> {
         let reason = match self.live(raw, strict) {
-            Ok(()) => return Ok(ResponseCheckTx::default()),
+            // The node keeps one pending transaction per sender and nonce.
+            Ok((sender, nonce)) => {
+                return Ok(ResponseCheckTx {
+                    sender,
+                    nonce,
+                    ..Default::default()
+                });
+            }
             Err(Failure::Host(error)) => return Err(error),
             Err(Failure::Classical) => "Account authorization requires hybrid signatures".into(),
             Err(Failure::Decode(reason) | Failure::Invalid(reason)) => reason,
@@ -22,10 +29,11 @@ impl Batch<'_> {
         Ok(ResponseCheckTx {
             code: 1,
             log: format!("TransactionException: {reason}"),
+            ..Default::default()
         })
     }
 
-    fn live(&self, raw: &[u8], strict: bool) -> Result<(), Failure> {
+    fn live(&self, raw: &[u8], strict: bool) -> Result<(String, u64), Failure> {
         if strict && !account_wire(raw) {
             return Err(Failure::Invalid("Hybrid authorization required".into()));
         }
@@ -37,21 +45,29 @@ impl Batch<'_> {
         let (document, wire) = decode(raw, self.chain_id)?;
         self.authorize(&document, wire)?;
         let sender = sender(&document)?;
-        let supplied = self.eligibility(&document["payload"], sender, raw.len())?;
+        let (nonce, supplied) = self.eligibility(&document["payload"], sender, raw.len())?;
         if self.limits.paid {
-            self.reserve(sender, supplied)
-        } else {
-            Ok(())
+            self.reserve(sender, supplied)?;
         }
+        Ok((sender.to_owned(), nonce))
     }
 
-    fn eligibility(&self, payload: &Value, sender: &str, size: usize) -> Result<u64, Failure> {
+    fn eligibility(
+        &self,
+        payload: &Value,
+        sender: &str,
+        size: usize,
+    ) -> Result<(u64, u64), Failure> {
         let nonce = payload["nonce"].as_u64().context("missing nonce")?;
         validate_nonce(nonce, committed_nonce(self.view, sender)?).map_err(Failure::Invalid)?;
         let supplied = payload["chi_supplied"].as_u64().context("missing budget")?;
-        check_chi(supplied, self.limits.minimum(size), Some(self.limits.tx))
-            .map_err(Failure::Invalid)?;
-        Ok(supplied)
+        check_chi(
+            supplied,
+            self.limits.minimums.required(size),
+            Some(self.limits.tx),
+        )
+        .map_err(Failure::Invalid)?;
+        Ok((nonce, supplied))
     }
 
     fn reserve(&self, sender: &str, supplied: u64) -> Result<(), Failure> {
@@ -86,7 +102,7 @@ impl Batch<'_> {
         let (document, wire) = decode(&raw, self.chain_id)?;
         let compact = matches!(wire, Wire::Account { compact: true });
         let payload = &document["payload"];
-        let total = self.budget(payload, self.limits.minimum(raw.len()))?;
+        let total = self.budget(payload, self.limits.minimums.required(raw.len()))?;
         let transition = self.authorize(&document, wire)?.is_some();
         let sender = sender(&document)?;
         let nonce = payload["nonce"].as_u64().context("missing nonce")?;

@@ -184,7 +184,7 @@ impl Trial<'_> {
         let terms = Estimate {
             supplied,
             budget: self.limits.tx,
-            minimum: self.limits.minimum(wire),
+            minimum: self.limits.minimums.required(wire),
             size_bytes,
         };
         let run = self

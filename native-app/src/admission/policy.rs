@@ -8,12 +8,12 @@ use serde_json::json;
 use xian_vm_core::{
     XIAN_VM_EXECUTION_REVISION, XIAN_VM_MAX_TRANSACTION_CHI, XIAN_VM_SET_CODEC,
     XIAN_VM_SUPPORTED_BYTECODE_VERSIONS, XIAN_VM_SUPPORTED_GAS_SCHEDULES,
-    validator::{encode_stored_value, policy_version},
+    validator::{CHI_MINIMUMS_KEY, ChiMinimums, encode_stored_value, policy_version},
 };
 
 pub(crate) const EXECUTION: &str = "__execution_policy";
 pub(crate) const FEES: &str = "__fee_policy";
-pub(crate) const MINIMUMS: &str = "__chi_minimums";
+pub(crate) const MINIMUMS: &str = CHI_MINIMUMS_KEY;
 
 fn record<T: DeserializeOwned>(view: &StateView, key: &str) -> Result<T> {
     let value = read(view, key)?.with_context(|| format!("missing {key}"))?;
@@ -113,28 +113,6 @@ impl Fees {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Minimums {
-    min_tx_chi: u64,
-    bytes_per_chi: u64,
-}
-
-impl Minimums {
-    pub(crate) fn parse(value: &VmValue) -> Result<Self> {
-        let minimums: Self = decode_record(value, MINIMUMS)?;
-        ensure!(
-            (1..=XIAN_VM_MAX_TRANSACTION_CHI).contains(&minimums.min_tx_chi),
-            "invalid transaction minimum"
-        );
-        ensure!(
-            (1..=8 * 1024 * 1024).contains(&minimums.bytes_per_chi),
-            "invalid bytes per chi"
-        );
-        Ok(minimums)
-    }
-}
-
-#[derive(Deserialize)]
 pub(super) struct RegistryPolicy {
     pub version: u64,
     pub transition_chi: u64,
@@ -162,7 +140,7 @@ pub(crate) struct Limits {
     pub(super) paid: bool,
     pub tx: u64,
     pub block: u64,
-    minimums: Minimums,
+    pub minimums: ChiMinimums,
 }
 
 impl Limits {
@@ -209,13 +187,13 @@ impl Limits {
         Ok(limits)
     }
 
-    fn fee_limits(get: &impl Fn(&str) -> Result<Option<VmValue>>) -> Result<(Fees, Minimums)> {
+    fn fee_limits(get: &impl Fn(&str) -> Result<Option<VmValue>>) -> Result<(Fees, ChiMinimums)> {
         let fees = Fees::parse(&get(FEES)?.context("missing fee policy")?)?;
-        let minimums = Minimums::parse(&get(MINIMUMS)?.context("missing chi minimums")?)?;
-        ensure!(
-            minimums.min_tx_chi <= fees.max_tx_chi,
-            "invalid transaction minimum"
-        );
+        let minimums = ChiMinimums::parse(&get(MINIMUMS)?.context("missing chi minimums")?)
+            .map_err(anyhow::Error::msg)?;
+        minimums
+            .check_cap(fees.max_tx_chi)
+            .map_err(anyhow::Error::msg)?;
         Ok((fees, minimums))
     }
 
@@ -225,11 +203,5 @@ impl Limits {
             "native pool requires paid metering and strict accounts"
         );
         Ok(())
-    }
-
-    pub fn minimum(&self, len: usize) -> u64 {
-        self.minimums
-            .min_tx_chi
-            .max((len as u64).div_ceil(self.minimums.bytes_per_chi))
     }
 }

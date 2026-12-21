@@ -1,4 +1,5 @@
 import unittest
+from types import MappingProxyType
 from unittest import mock
 
 from xian.exceptions import TransactionException
@@ -259,3 +260,51 @@ def test_governed_minimum_uses_signed_wire_size_and_rejects_underfunding():
     with pytest.raises(ValueError, match="min_tx_chi"):
         validate({CHI_MINIMUMS_KEY: ChiMinimums(200001, 8).to_state()})
     validate(reduced | {CHI_MINIMUMS_KEY: ChiMinimums(100, 8).to_state()})
+
+
+# Boundary table for the metered minimum (record -> required chi by signed
+# wire length). native-app `admission/tests.rs` pins the same table.
+ACCEPTED_MINIMUMS = [
+    ((1, 1), [(0, 1), (1, 1), (2, 2)]),
+    ((250, 16), [(0, 250), (4000, 250), (4001, 251)]),
+    ((1, 3), [(10, 4)]),
+    ((1, 8_388_608), [(8_388_608, 1), (8_388_609, 2)]),
+    ((1_000_000, 8_388_608), [(0, 1_000_000)]),
+    ((1_000_000, 1), [(1_000_001, 1_000_001)]),
+]
+REFUSED_MINIMUMS = [
+    {"min_tx_chi": 0, "bytes_per_chi": 16},
+    {"min_tx_chi": 1_000_001, "bytes_per_chi": 16},
+    {"min_tx_chi": 250, "bytes_per_chi": 0},
+    {"min_tx_chi": 250, "bytes_per_chi": 8_388_609},
+    {"min_tx_chi": -1, "bytes_per_chi": 16},
+    {"min_tx_chi": True, "bytes_per_chi": 16},
+    {"min_tx_chi": 250, "bytes_per_chi": False},
+    {"min_tx_chi": 2**64, "bytes_per_chi": 16},
+    {"min_tx_chi": 250, "bytes_per_chi": 2**64 + 16},
+    {"min_tx_chi": "250", "bytes_per_chi": 16},
+    {"min_tx_chi": 250, "bytes_per_chi": 16, "extra": 0},
+    {"min_tx_chi": 250},
+    [250, 16],
+    None,
+]
+
+
+def test_chi_minimum_boundaries_are_pinned():
+    import pytest
+
+    from xian.fee_policy import ChiMinimums
+
+    for (floor, per_chi), cases in ACCEPTED_MINIMUMS:
+        record = {"min_tx_chi": floor, "bytes_per_chi": per_chi}
+        minimums = ChiMinimums.from_state(record)
+        assert minimums == ChiMinimums(floor, per_chi)
+        assert ChiMinimums.from_state(MappingProxyType(record)) == minimums
+        assert [minimums.required(size) for size, _ in cases] == [chi for _, chi in cases]
+    for record in REFUSED_MINIMUMS:
+        with pytest.raises(ValueError):
+            ChiMinimums.from_state(record)
+    fees = fee_policy_state(_state("paid_metered", 500, 900))
+    TxFeePolicy.from_chain_state(fees, {"min_tx_chi": 500, "bytes_per_chi": 1})
+    with pytest.raises(ValueError, match="min_tx_chi exceeds max_tx_chi"):
+        TxFeePolicy.from_chain_state(fees, {"min_tx_chi": 501, "bytes_per_chi": 1})

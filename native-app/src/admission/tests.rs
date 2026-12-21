@@ -5,6 +5,7 @@ use std::sync::Arc;
 use tempfile::TempDir;
 use xian_fastpath_core::canonical_json;
 use xian_vm_core::lmdb_env::{LmdbEnv, OpenOptions};
+use xian_vm_core::validator::decode_stored_value;
 
 struct Fixture {
     env: Arc<LmdbEnv>,
@@ -376,6 +377,23 @@ fn check_tx_is_independent_and_compares_exact_fee_reservations() {
 }
 
 #[test]
+fn accepted_checks_name_the_sender_and_nonce_for_the_mempool() {
+    let f = Fixture::new();
+    let sender = hex::encode(SigningKey::from_bytes(&[1; 32]).verifying_key().to_bytes());
+    f.put(&format!("currency.balances:{sender}"), json!(1000));
+    f.put("chi_cost.S:value", json!(1));
+    let batch = Batch::for_chain(&f.view, "local").unwrap();
+    let accepted = batch.check_tx(&wire(1, 7, 250), false).unwrap();
+    assert_eq!(
+        (accepted.code, accepted.sender, accepted.nonce),
+        (0, sender, 7)
+    );
+    let refused = batch.check_tx(&wire(1, 7, 1), false).unwrap();
+    assert_ne!(refused.code, 0);
+    assert_eq!((refused.sender.as_str(), refused.nonce), ("", 0));
+}
+
+#[test]
 fn pack_only_charges_accepted_bytes_and_chi() {
     let f = Fixture::new();
     let first = wire(1, 0, 500);
@@ -423,4 +441,62 @@ fn enabled_pool_requires_strict_paid_execution() {
     assert!(policy(&f.view).is_err());
     f.put("__runtime_features.matrict", json!(false));
     assert!(!policy(&f.view).unwrap().charge_fees);
+}
+
+/// The boundary table pinned by xian-abci `tests/unit/test_fee_policy.py`.
+#[test]
+fn chi_minimum_boundaries_are_pinned() {
+    fn limits(cap: u64, minimums: &str) -> Result<Limits> {
+        let fees = format!(
+            r#"{{"tx_fee_mode":"paid_metered","max_tx_chi":{cap},"max_block_chi":10000000}}"#
+        );
+        let (fees, minimums) = (
+            decode_stored_value(fees.as_bytes()).unwrap(),
+            decode_stored_value(minimums.as_bytes()).unwrap(),
+        );
+        Limits::from_state(|key| {
+            Ok(match key {
+                "__fee_policy" => Some(fees.clone()),
+                "__chi_minimums" => Some(minimums.clone()),
+                _ => None,
+            })
+        })
+    }
+    type Sizes = &'static [(usize, u64)];
+    let accepted: &[((u64, u64), Sizes)] = &[
+        ((1, 1), &[(0, 1), (1, 1), (2, 2)]),
+        ((250, 16), &[(0, 250), (4000, 250), (4001, 251)]),
+        ((1, 3), &[(10, 4)]),
+        ((1, 8_388_608), &[(8_388_608, 1), (8_388_609, 2)]),
+        ((1_000_000, 8_388_608), &[(0, 1_000_000)]),
+        ((1_000_000, 1), &[(1_000_001, 1_000_001)]),
+    ];
+    for ((floor, per_chi), cases) in accepted {
+        let record = format!(r#"{{"min_tx_chi":{floor},"bytes_per_chi":{per_chi}}}"#);
+        let limits = limits(1_000_000, &record).unwrap();
+        for (size, chi) in *cases {
+            assert_eq!(limits.minimums.required(*size), *chi, "{record} {size}");
+        }
+    }
+    for record in [
+        r#"{"min_tx_chi":0,"bytes_per_chi":16}"#,
+        r#"{"min_tx_chi":1000001,"bytes_per_chi":16}"#,
+        r#"{"min_tx_chi":250,"bytes_per_chi":0}"#,
+        r#"{"min_tx_chi":250,"bytes_per_chi":8388609}"#,
+        r#"{"min_tx_chi":-1,"bytes_per_chi":16}"#,
+        r#"{"min_tx_chi":true,"bytes_per_chi":16}"#,
+        r#"{"min_tx_chi":250,"bytes_per_chi":false}"#,
+        r#"{"min_tx_chi":{"__big_int__":"18446744073709551616"},"bytes_per_chi":16}"#,
+        r#"{"min_tx_chi":250,"bytes_per_chi":{"__big_int__":"18446744073709551632"}}"#,
+        r#"{"min_tx_chi":{"__fixed__":"250"},"bytes_per_chi":16}"#,
+        r#"{"min_tx_chi":"250","bytes_per_chi":16}"#,
+        r#"{"min_tx_chi":250,"bytes_per_chi":16,"extra":0}"#,
+        r#"{"min_tx_chi":250}"#,
+        "[250,16]",
+        "null",
+    ] {
+        assert!(limits(1_000_000, record).is_err(), "{record}");
+    }
+    limits(500, r#"{"min_tx_chi":500,"bytes_per_chi":1}"#).unwrap();
+    assert!(limits(500, r#"{"min_tx_chi":501,"bytes_per_chi":1}"#).is_err());
 }

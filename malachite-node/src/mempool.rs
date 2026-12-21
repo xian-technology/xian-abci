@@ -6,24 +6,37 @@ use bytes::Bytes;
 
 use crate::store::TransactionIndex;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Insert {
     Accepted,
     Duplicate,
+    /// Another pending transaction holds this sender and nonce.
+    Conflict(Bytes),
     Full,
+}
+
+/// The sender and nonce the application reported for an admitted transaction.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct NonceSlot {
+    pub sender: String,
+    pub nonce: u64,
 }
 
 struct Pending {
     tx: Bytes,
     received: Instant,
+    slot: Option<NonceSlot>,
 }
 
 /// In-memory queue of admitted transactions, interpreted against the application
 /// state by the caller. The ordered index owns arrival order, and the reverse
 /// index permits immediate removal without scanning or leaving tombstones.
+/// Mempool policy, not a consensus rule: one pending transaction per sender
+/// and nonce, so a client learns at once that its nonce is taken.
 pub struct Pool {
     ordered: BTreeMap<u64, Pending>,
     positions: HashMap<Bytes, u64>,
+    slots: HashMap<NonceSlot, u64>,
     next_position: u64,
     rechecked_through: Option<u64>,
     bytes: usize,
@@ -38,6 +51,7 @@ impl Pool {
         Self {
             ordered: BTreeMap::new(),
             positions: HashMap::new(),
+            slots: HashMap::new(),
             next_position: 0,
             rechecked_through: None,
             bytes: 0,
@@ -64,12 +78,15 @@ impl Pool {
         self.len() < self.max_count && size <= self.max_bytes - self.bytes
     }
 
-    pub fn insert(&mut self, tx: Bytes, now: Instant) -> Insert {
+    pub fn insert(&mut self, tx: Bytes, slot: Option<NonceSlot>, now: Instant) -> Insert {
         self.expire(now);
         let can_fit = self.can_fit(tx.len());
         let Entry::Vacant(reverse_entry) = self.positions.entry(tx.clone()) else {
             return Insert::Duplicate;
         };
+        if let Some(position) = slot.as_ref().and_then(|slot| self.slots.get(slot)) {
+            return Insert::Conflict(self.ordered[position].tx.clone());
+        }
         if !can_fit {
             return Insert::Full;
         }
@@ -78,7 +95,17 @@ impl Pool {
         self.next_position += 1;
         self.bytes += tx.len();
         reverse_entry.insert(position);
-        self.ordered.insert(position, Pending { tx, received: now });
+        if let Some(slot) = &slot {
+            self.slots.insert(slot.clone(), position);
+        }
+        self.ordered.insert(
+            position,
+            Pending {
+                tx,
+                received: now,
+                slot,
+            },
+        );
         Insert::Accepted
     }
 
@@ -124,7 +151,14 @@ impl Pool {
     pub fn remove(&mut self, tx: &[u8]) {
         if let Some(position) = self.positions.remove(tx) {
             let removed = self.ordered.remove(&position).expect("indexed queue entry");
-            self.bytes -= removed.tx.len();
+            self.release(removed);
+        }
+    }
+
+    fn release(&mut self, removed: Pending) {
+        self.bytes -= removed.tx.len();
+        if let Some(slot) = removed.slot {
+            self.slots.remove(&slot);
         }
     }
 
@@ -151,7 +185,7 @@ impl Pool {
             }
             let (_, entry) = self.ordered.pop_first().expect("observed queue entry");
             self.positions.remove(entry.tx.as_ref());
-            self.bytes -= entry.tx.len();
+            self.release(entry);
         }
     }
 }
@@ -184,22 +218,25 @@ mod tests {
         let now = Instant::now();
         let mut pool = Pool::new(2, 5, Duration::from_secs(10));
         assert_eq!(
-            pool.insert(Bytes::from_static(b"ab"), now),
+            pool.insert(Bytes::from_static(b"ab"), None, now),
             Insert::Accepted
         );
         assert_eq!(
-            pool.insert(Bytes::from_static(b"ab"), now),
+            pool.insert(Bytes::from_static(b"ab"), None, now),
             Insert::Duplicate
         );
         assert_eq!(
-            pool.insert(Bytes::from_static(b"cde"), now),
+            pool.insert(Bytes::from_static(b"cde"), None, now),
             Insert::Accepted
         );
         assert_eq!(
-            pool.insert(Bytes::from_static(b"cde"), now),
+            pool.insert(Bytes::from_static(b"cde"), None, now),
             Insert::Duplicate
         );
-        assert_eq!(pool.insert(Bytes::from_static(b"f"), now), Insert::Full);
+        assert_eq!(
+            pool.insert(Bytes::from_static(b"f"), None, now),
+            Insert::Full
+        );
         assert_eq!(
             pool.candidates(5),
             [Bytes::from_static(b"ab"), Bytes::from_static(b"cde")]
@@ -208,11 +245,82 @@ mod tests {
         assert_eq!(pool.bytes(), 5);
         finish(&mut pool, &[b"ab".to_vec()]);
         assert!(!pool.contains(b"ab"));
-        assert_eq!(pool.insert(Bytes::from_static(b"f"), now), Insert::Accepted);
+        assert_eq!(
+            pool.insert(Bytes::from_static(b"f"), None, now),
+            Insert::Accepted
+        );
         pool.expire(now + Duration::from_secs(10));
         assert!(pool.candidates(5).is_empty());
         assert_eq!(pool.len(), 0);
         assert_eq!(pool.bytes(), 0);
+    }
+
+    fn slot(sender: &str, nonce: u64) -> Option<NonceSlot> {
+        Some(NonceSlot {
+            sender: sender.into(),
+            nonce,
+        })
+    }
+
+    #[test]
+    fn a_pending_sender_nonce_refuses_other_transactions_until_it_leaves() {
+        let now = Instant::now();
+        let ttl = Duration::from_secs(10);
+        let mut pool = Pool::new(8, 64, ttl);
+        let [a, b, c, d] = [b"a", b"b", b"c", b"d"].map(|tx| Bytes::from_static(tx));
+        assert_eq!(
+            pool.insert(a.clone(), slot("alice", 5), now),
+            Insert::Accepted
+        );
+        assert_eq!(
+            pool.insert(a.clone(), slot("alice", 5), now),
+            Insert::Duplicate
+        );
+        assert_eq!(
+            pool.insert(b.clone(), slot("alice", 5), now),
+            Insert::Conflict(a.clone())
+        );
+        assert!(!pool.contains(&b));
+        // Other nonces, other senders and transactions without an identity pass.
+        assert_eq!(
+            pool.insert(c.clone(), slot("alice", 6), now),
+            Insert::Accepted
+        );
+        assert_eq!(
+            pool.insert(d.clone(), slot("bob", 5), now),
+            Insert::Accepted
+        );
+        assert_eq!(
+            pool.insert(Bytes::from_static(b"e"), None, now),
+            Insert::Accepted
+        );
+        assert_eq!(
+            pool.insert(Bytes::from_static(b"f"), None, now),
+            Insert::Accepted
+        );
+
+        // Commit, recheck removal and expiry each release the slot.
+        finish(&mut pool, &[a.to_vec()]);
+        assert_eq!(
+            pool.insert(b.clone(), slot("alice", 5), now),
+            Insert::Accepted
+        );
+        pool.remove(&b);
+        assert_eq!(
+            pool.insert(a.clone(), slot("alice", 5), now),
+            Insert::Accepted
+        );
+        assert_eq!(
+            pool.insert(b.clone(), slot("alice", 6), now),
+            Insert::Conflict(c.clone())
+        );
+        pool.expire(now + ttl);
+        assert_eq!(pool.len(), 0);
+        assert_eq!(
+            pool.insert(b.clone(), slot("alice", 6), now + ttl),
+            Insert::Accepted
+        );
+        assert_eq!(pool.bytes(), 1);
     }
 
     #[test]
@@ -220,15 +328,27 @@ mod tests {
         let now = Instant::now();
         let mut pool = Pool::new(3, 5, Duration::from_secs(10));
         assert_eq!(
-            pool.insert(Bytes::from_static(b"abcd"), now),
+            pool.insert(Bytes::from_static(b"abcd"), None, now),
             Insert::Accepted
         );
-        assert_eq!(pool.insert(Bytes::from_static(b"ef"), now), Insert::Full);
-        assert_eq!(pool.insert(Bytes::from_static(b"e"), now), Insert::Accepted);
+        assert_eq!(
+            pool.insert(Bytes::from_static(b"ef"), None, now),
+            Insert::Full
+        );
+        assert_eq!(
+            pool.insert(Bytes::from_static(b"e"), None, now),
+            Insert::Accepted
+        );
 
         let mut pool = Pool::new(1, 5, Duration::from_secs(10));
-        assert_eq!(pool.insert(Bytes::from_static(b"a"), now), Insert::Accepted);
-        assert_eq!(pool.insert(Bytes::from_static(b"b"), now), Insert::Full);
+        assert_eq!(
+            pool.insert(Bytes::from_static(b"a"), None, now),
+            Insert::Accepted
+        );
+        assert_eq!(
+            pool.insert(Bytes::from_static(b"b"), None, now),
+            Insert::Full
+        );
     }
 
     #[test]
@@ -236,7 +356,10 @@ mod tests {
         let now = Instant::now();
         let mut pool = Pool::new(4, 16, Duration::from_secs(10));
         for tx in [b"too long".as_slice(), b"a", b"bc", b"d"] {
-            assert_eq!(pool.insert(Bytes::from_static(tx), now), Insert::Accepted);
+            assert_eq!(
+                pool.insert(Bytes::from_static(tx), None, now),
+                Insert::Accepted
+            );
         }
         assert_eq!(
             pool.candidates(3),
@@ -251,13 +374,16 @@ mod tests {
         let now = Instant::now();
         let ttl = Duration::from_secs(10);
         let mut pool = Pool::new(2, 2, ttl);
-        assert_eq!(pool.insert(Bytes::from_static(b"a"), now), Insert::Accepted);
         assert_eq!(
-            pool.insert(Bytes::from_static(b"b"), now + Duration::from_secs(1)),
+            pool.insert(Bytes::from_static(b"a"), None, now),
             Insert::Accepted
         );
         assert_eq!(
-            pool.insert(Bytes::from_static(b"a"), now + ttl),
+            pool.insert(Bytes::from_static(b"b"), None, now + Duration::from_secs(1)),
+            Insert::Accepted
+        );
+        assert_eq!(
+            pool.insert(Bytes::from_static(b"a"), None, now + ttl),
             Insert::Accepted
         );
         finish(&mut pool, &[b"z".to_vec()]);
@@ -274,7 +400,7 @@ mod tests {
         let mut pool = Pool::new(4, 4, Duration::from_secs(10));
         let txs = [b"a", b"b", b"c", b"d"].map(|tx| Bytes::from_static(tx));
         for tx in &txs {
-            assert_eq!(pool.insert(tx.clone(), now), Insert::Accepted);
+            assert_eq!(pool.insert(tx.clone(), None, now), Insert::Accepted);
         }
 
         assert_eq!(pool.recheck_candidates(2), txs[..2]);
@@ -298,18 +424,18 @@ mod tests {
         let mut pool = Pool::new(3, 3, Duration::from_secs(10));
         let [a, b, c, d, e] = [b"a", b"b", b"c", b"d", b"e"].map(|tx| Bytes::from_static(tx));
         for tx in [&a, &b, &c] {
-            assert_eq!(pool.insert(tx.clone(), now), Insert::Accepted);
+            assert_eq!(pool.insert(tx.clone(), None, now), Insert::Accepted);
         }
         assert_eq!(pool.recheck_candidates(2), [a.clone(), b.clone()]);
         finish(&mut pool, &[b.to_vec()]);
-        assert_eq!(pool.insert(d.clone(), now), Insert::Accepted);
-        assert_eq!(pool.insert(e.clone(), now), Insert::Full);
+        assert_eq!(pool.insert(d.clone(), None, now), Insert::Accepted);
+        assert_eq!(pool.insert(e.clone(), None, now), Insert::Full);
         assert_eq!(pool.recheck_candidates(2), [c.clone(), d.clone()]);
         assert_eq!(pool.recheck_candidates(2), [a, c]);
         pool.expire(now + Duration::from_secs(10));
         assert!(pool.recheck_candidates(3).is_empty());
         assert_eq!(
-            pool.insert(e.clone(), now + Duration::from_secs(10)),
+            pool.insert(e.clone(), None, now + Duration::from_secs(10)),
             Insert::Accepted
         );
         assert_eq!(pool.recheck_candidates(3), [e]);

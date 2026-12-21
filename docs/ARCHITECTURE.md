@@ -57,6 +57,10 @@ The Rust node and application negotiate a versioned protobuf protocol over a
 private Unix socket. The node owns consensus and the transaction queue. One
 consensus session drives proposal validation, block execution and rechecks.
 A single separate CheckTx session serves new submissions and peer relays.
+An accepted CheckTx names the transaction's sender and nonce. The queue keeps
+one pending transaction per pair: a different transaction with a taken pair is
+refused (`codespace` `mempool`, code 1) unless the pending one no longer passes
+CheckTx. This is queue policy only; proposals may carry either variant.
 For blocks containing only valid currency transfer entries, a worker runs
 the VM while the event loop checks compact spends against committed LMDB
 with an empty overlay. Mixed and other contract blocks run on the event

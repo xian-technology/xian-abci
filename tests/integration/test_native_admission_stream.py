@@ -59,6 +59,8 @@ async def check_commit(node, consensus, admission):
     tx = signed_tx(FOUNDER, "currency", "transfer", {"amount": 1, "to": validator_key()}, nonce=0)
     expected = wire.Response(check_tx=await node.app.check_tx(tx))
     assert expected.check_tx.code == 0
+    # Both applications name the pair the node's mempool keeps unique.
+    assert (expected.check_tx.sender, expected.check_tx.nonce) == (FOUNDER.public_key, 0)
     check, info = await asyncio.gather(admission(check_tx={"tx": tx}), consensus(info={}))
     assert check == expected
     assert info == wire.Response(info=await node.app.malachite_info(RequestInfo()))

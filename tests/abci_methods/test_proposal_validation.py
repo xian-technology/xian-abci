@@ -682,7 +682,8 @@ class TestProposalValidation(unittest.IsolatedAsyncioTestCase):
         finalized = await self.app._finalize_block(RequestFinalizeBlock(txs=[tx], height=1))
         self.assertIn("con_missing", json.loads(finalized.tx_results[0].data)["result"])
         stats = cache.stats()
-        self.assertEqual((stats["hits"], stats["misses"]), (4, 1))
+        # CheckTx reads the admitted sender and nonce back from the cache.
+        self.assertEqual((stats["hits"], stats["misses"]), (5, 1))
 
     async def test_check_tx_profiling_distinguishes_new_transactions_and_rechecks(self):
         self.app.tx_fee_policy = TxFeePolicy.free_metered()

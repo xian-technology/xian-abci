@@ -240,6 +240,21 @@ class TestCheckTx(unittest.IsolatedAsyncioTestCase):
         self.app.client.raw_driver.commit()
         self.assertEqual((await self.app.check_tx(maximum)).code, 0)
 
+    async def test_admitted_transactions_name_their_sender_and_nonce(self):
+        # The node keeps one pending transaction per sender and nonce.
+        for cache in (self.app.transaction_admission_cache, None):
+            for recheck in (False, True):
+                with (
+                    self.subTest(native=cache is not None, recheck=recheck),
+                    patch.object(self.app, "transaction_admission_cache", cache),
+                ):
+                    response = await self.app.check_tx(VALID_TX_BYTES, recheck=recheck)
+                    self.assertEqual(response.code, self.constants.OkCode, response.log)
+                    self.assertEqual((response.sender, response.nonce), (SENDER, VALID_NONCE))
+        refused = await self.app.check_tx(make_signed_tx_bytes(nonce=VALID_NONCE - 1))
+        self.assertNotEqual(refused.code, self.constants.OkCode)
+        self.assertEqual((refused.sender, refused.nonce), ("", 0))
+
     async def test_check_tx_accepts_identical_retransmission(self):
 
         first_response = await self.app.check_tx(VALID_TX_BYTES)

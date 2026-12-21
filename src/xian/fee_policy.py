@@ -4,7 +4,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from functools import cache
 
-from xian_vm_core import runtime_info, validated_chi_rate
+from xian_vm_core import (
+    required_chi,
+    runtime_info,
+    validated_chi_minimums,
+    validated_chi_rate,
+)
 
 from xian.exceptions import TransactionException
 from xian.execution_policy import VM_EXECUTION_MODE
@@ -98,23 +103,22 @@ class ChiMinimums:
     min_tx_chi: int = 250
     bytes_per_chi: int = 16
 
+    # vm-core owns the record rules and the minimum (`ChiMinimums`), for
+    # this node and the native validator alike.
     def __post_init__(self):
-        _positive_int(self.min_tx_chi, name="min_tx_chi")
-        _positive_int(self.bytes_per_chi, name="bytes_per_chi")
-        if self.min_tx_chi > vm_max_tx_chi() or self.bytes_per_chi > 8 * 1024 * 1024:
-            raise ValueError("chi minimums exceed the VM or block byte ceiling")
+        validated_chi_minimums(self.to_state())
 
     @classmethod
     def from_state(cls, value: object) -> "ChiMinimums":
-        if not isinstance(value, Mapping) or set(value) != {"min_tx_chi", "bytes_per_chi"}:
-            raise ValueError("invalid chain chi minimums (__chi_minimums)")
-        return cls(**value)
+        if isinstance(value, Mapping):
+            value = dict(value)
+        return cls(*validated_chi_minimums(value))
 
     def to_state(self) -> dict[str, int]:
         return {"min_tx_chi": self.min_tx_chi, "bytes_per_chi": self.bytes_per_chi}
 
     def required(self, wire_bytes: int) -> int:
-        return max(self.min_tx_chi, (wire_bytes + self.bytes_per_chi - 1) // self.bytes_per_chi)
+        return required_chi((self.min_tx_chi, self.bytes_per_chi), wire_bytes)
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,8 +137,8 @@ class TxFeePolicy:
     def __post_init__(self) -> None:
         if self.meter_execution:
             _validate_chi_caps(self.max_tx_chi, self.max_block_chi)
-            if self.minimums and self.minimums.min_tx_chi > self.max_tx_chi:
-                raise ValueError("min_tx_chi exceeds max_tx_chi")
+            if self.minimums:
+                validated_chi_minimums(self.minimums.to_state(), max_tx_chi=self.max_tx_chi)
 
     @classmethod
     def from_chain_state(cls, fees: object, minimums: object) -> "TxFeePolicy":

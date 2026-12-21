@@ -579,6 +579,22 @@ def transfer(to: str, amount: int):
             bytes.fromhex(tx["metadata"]["auth"]["signature"]),
         )
 
+    async def test_admitted_account_transactions_name_their_sender_and_nonce(self):
+        from xian.methods.check_tx import check_executing_parent
+
+        self.driver.set(POLICY_KEY, {"version": 2, "transition_chi": 1000})
+        self.driver.set(RECORD_PREFIX + self.sender, self.current.to_dict())
+        self.driver.commit()
+        spend = self.compact_spend(7)
+        # The first check verifies the proof; the second hits the native cache.
+        for _ in range(2):
+            response = await self.app.check_tx(spend)
+            self.assertEqual(response.code, 0, response.log)
+            self.assertEqual((response.sender, response.nonce), (self.sender, 7))
+        storage = self.driver.committed_storage()
+        response = check_executing_parent(self.app, spend, storage)
+        self.assertEqual((response.code, response.sender, response.nonce), (0, self.sender, 7))
+
     async def test_strict_nonce_jump_applies_to_cached_spends_and_recovery(self):
         self.driver.set(POLICY_KEY, {"version": 2, "transition_chi": 1000})
         self.driver.set(RECORD_PREFIX + self.sender, self.current.to_dict())

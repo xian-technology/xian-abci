@@ -29,6 +29,17 @@ def _rejected_check_tx(self, *, error: Exception, raw_tx: bytes) -> ResponseChec
     return ResponseCheckTx(code=c.ErrorCode, log=f"{error_type}: {error}")
 
 
+def _admitted(self, raw_tx, tx=None) -> ResponseCheckTx:
+    """Accept, naming the sender and nonce for the node's one-per-pair mempool."""
+    if tx is None:
+        # Native admission retained the document it just checked.
+        cache = self.transaction_admission_cache
+        compact = raw_tx.startswith(COMPACT_PREFIX)
+        tx = cache.account_document(raw_tx) if compact else cache.decode(raw_tx)
+    payload = tx["payload"]
+    return ResponseCheckTx(code=c.OkCode, sender=payload["sender"], nonce=payload["nonce"])
+
+
 def report_check_tx_rejections(self, *, height: int) -> None:
     """Log the CheckTx rejections since the last report as one record."""
     if not self.check_tx_rejections:
@@ -98,7 +109,7 @@ def check_executing_parent(self, raw_tx, storage):
         return None
     try:
         if _check_compact(self, raw_tx, cache, storage, committed_only=True):
-            return ResponseCheckTx(code=c.OkCode)
+            return _admitted(self, raw_tx)
     except Exception as error:
         if isinstance(error, ValueError):
             error = TransactionException(str(error))
@@ -145,9 +156,8 @@ def _admit_or_decode(self, raw_tx):
 async def check_tx(self, raw_tx) -> ResponseCheckTx:
     try:
         tx = _admit_or_decode(self, raw_tx)
-        if tx is None:
-            return ResponseCheckTx(code=c.OkCode)
-        _validate_live(self, tx, raw_tx)
-        return ResponseCheckTx(code=c.OkCode)
+        if tx is not None:
+            _validate_live(self, tx, raw_tx)
+        return _admitted(self, raw_tx, tx)
     except Exception as e:
         return _rejected_check_tx(self, error=e, raw_tx=raw_tx)
