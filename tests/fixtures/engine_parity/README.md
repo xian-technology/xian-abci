@@ -46,6 +46,10 @@ adds.
 
 ## Approved changes since the corpora were frozen
 
+`xvm-execution-22` and `xian-admission-10` add registered account proof
+verification. Two captures agreed. Only the nine system block application
+hashes and their serialized copies changed with the rooted policy.
+
 The built-in submission contract validates developer reward accounts before
 writing metadata. Three captures with the new source and IR agreed. All
 nine system blocks change only their application roots and the copies in

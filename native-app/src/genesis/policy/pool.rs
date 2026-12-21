@@ -10,7 +10,7 @@ use xian_vm_core::{VmValue, validator::is_truthy};
 
 // Consensus pins shared with xian.matrict.validate_genesis.
 const SOURCE_HASH: &str = "f92ab974221bff95d152f559791b0854d307bc82a6a157f994e7368e127f5bc0";
-const CURRENCY_HASH: &str = "f81adf5a59ce47170ff0d998a6f81e4537b472c7a7c6dd8e5d21065ac329b301";
+const CURRENCY_HASH: &str = "5cbcb7b6586031f202cb257fb42329b120d9b512ab5e1b000412fe5ddfa54cf3";
 
 pub(super) fn validate(entries: &Entries) -> Result<()> {
     match entries.get(FLAG).copied() {

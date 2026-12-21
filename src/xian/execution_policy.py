@@ -12,11 +12,11 @@ from contracting.storage.lmdb_environment import (
 VM_EXECUTION_MODE = "xian_vm_v2"
 VM_BYTECODE_VERSION = "xvm-2"
 VM_GAS_SCHEDULE = "xvm-gas-8"
-VM_EXECUTION_REVISION = "xvm-execution-21"
+VM_EXECUTION_REVISION = "xvm-execution-22"
 SET_CODEC = "xian-set-1"
 # Contract admission (compiler-core) and transaction admission (fastpath-core,
 # linked into vm-core) are consensus rules like execution.
-COMPILER_ADMISSION_REVISION = "xian-admission-9"
+COMPILER_ADMISSION_REVISION = "xian-admission-10"
 TX_ADMISSION_REVISION = "xian-fastpath-admission-6"
 ACCOUNT_AUTHORIZATION_REVISION = "xian-account-authorization-3"
 EXECUTION_POLICY_KEY = "__execution_policy"

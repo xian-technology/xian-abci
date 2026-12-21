@@ -44,9 +44,9 @@ impl Fixture {
         f.put(
             "__execution_policy",
             json!({
-                "execution_revision": "xvm-execution-21", "gas_schedule": "xvm-gas-8",
+                "execution_revision": "xvm-execution-22", "gas_schedule": "xvm-gas-8",
                 "bytecode_version": "xvm-2", "set_codec": "xian-set-1",
-                "compiler_admission_revision": "xian-admission-9",
+                "compiler_admission_revision": "xian-admission-10",
                 "tx_admission_revision": "xian-fastpath-admission-6",
                 "account_authorization_revision": "xian-account-authorization-3"
             }),

@@ -637,16 +637,12 @@ def hidden():
         finally:
             client.flush()
 
-    def test_execute_native_permit_authorizer_consumes_nonce_and_emits_approval(self):
+    def test_execute_native_account_permit_consumes_nonce_and_emits_approval(self):
         contracts_dir = Path(__file__).resolve().parents[3] / "xian-configs" / "contracts"
         client = ContractingClient(vm_profile="xian_vm_v2", environment={"chain_id": "test-chain"})
         self.addCleanup(client.close)
         client.flush()
         try:
-            client.submit(
-                (contracts_dir / "permit_authorizer.s.py").read_text(),
-                name="permit_authorizer",
-            )
             client.submit(
                 (contracts_dir / "currency.s.py").read_text(),
                 name="currency",
@@ -656,35 +652,37 @@ def hidden():
 
             owner = "ddd326fddb5d1677595311f298b744a4e9f415b577ac179a6afbf38483dc0791"
             deadline = str(Datetime(2026, 4, 12, 12, 1))
-            permit_msg = "\n".join(
-                [
-                    "xian-permit-v2",
-                    "chain_id:test-chain",
-                    "authorizer:permit_authorizer",
-                    "token_contract:currency",
-                    f"owner:{owner}",
-                    "spender:some_spender",
-                    "amount:100",
-                    f"deadline:{deadline}",
-                    "nonce:0",
-                ]
+            from nacl.signing import SigningKey
+            from xian_accounts import hybrid
+
+            def pair():
+                ed = SigningKey.generate()
+                pq, secret = hybrid.backend().generate_keypair()
+                return hybrid.PublicKeys(bytes(ed.verify_key), pq), bytes(ed), secret
+
+            keys, seed, secret = pair()
+            record = hybrid.AccountRecord(3, keys, pair()[0])
+            client.raw_driver.set("_accounts.policy", {"version": 2, "transition_chi": 4096})
+            client.raw_driver.set("_accounts.records:" + owner, record.to_dict())
+            client.raw_driver.commit()
+            fields = ["test-chain", "currency", owner, "some_spender", "100", deadline, "0", ""]
+            message = "xian-permit-v3:" + ":".join(
+                hashlib.sha3_256(("s:" + field).encode()).hexdigest() for field in fields
             )
-            permit_hash = hashlib.sha3_256(permit_msg.encode("utf-8")).hexdigest()
+            payload = b"XIAN-CONTRACT-PROOF\0\x01" + bytes.fromhex(owner) + message.encode()
+            proof = hybrid.sign(keys, record.epoch, payload, ed_seed=seed, pq_secret=secret)
             outcome = run_paid(
                 client.raw_driver,
                 sender="sys",
-                contract_name="permit_authorizer",
+                contract_name="currency",
                 function_name="permit",
                 kwargs={
-                    "token_contract": "currency",
                     "owner": owner,
                     "spender": "some_spender",
-                    "value": 100,
+                    "amount": 100,
                     "deadline": deadline,
                     "nonce": 0,
-                    "signature": Ed25519Account(
-                        "ed30796abc4ab47a97bfb37359f50a9c362c7b304a4b4ad1b3f5369ecb6f7fd8"
-                    ).sign_msg(permit_msg),
+                    "signature": proof.hex(),
                 },
                 environment={
                     "now": Datetime(2026, 4, 12, 12, 0),
@@ -693,26 +691,12 @@ def hidden():
                     "chain_id": "test-chain",
                 },
                 chi_budget=15_000,
-                transaction_size_bytes=512,
+                transaction_size_bytes=7500,
             )
 
             self.assertEqual(outcome.output.status_code, 0)
-            self.assertEqual(
-                outcome.output.writes[
-                    "currency.approvals:"
-                    "ddd326fddb5d1677595311f298b744a4e9f415b577ac179a6afbf38483dc0791:"
-                    "some_spender"
-                ],
-                100,
-            )
-            self.assertTrue(outcome.output.writes[f"permit_authorizer.permits:{permit_hash}"])
-            self.assertEqual(
-                outcome.output.writes[
-                    "permit_authorizer.nonces:"
-                    "ddd326fddb5d1677595311f298b744a4e9f415b577ac179a6afbf38483dc0791"
-                ],
-                1,
-            )
+            self.assertEqual(outcome.output.writes[f"currency.approvals:{owner}:some_spender"], 100)
+            self.assertEqual(outcome.output.writes[f"currency.permit_nonces:{owner}"], 1)
             self.assertTrue(
                 any(
                     event.get("contract") == "currency" and event.get("event") == "Approve"
