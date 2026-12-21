@@ -6,7 +6,7 @@ use super::{BLOCKS, ChainState, EvidenceLimits, RetentionPolicy, Store};
 use crate::abci::ReadApplication;
 use crate::backend::Backend;
 use crate::consensus::{BlockValue, MAX_BLOCK_TXS};
-use crate::store::tx_hash;
+use crate::store::{Reader, tx_hash};
 
 // Limit each writer turn by block count, encoded decision bytes and tx keys.
 // One large but valid block must always fit. Leave whole-file compaction to
@@ -50,6 +50,10 @@ async fn maintain_once(backend: Backend, reader: &ReadApplication, keep: u64) ->
 
 impl Store {
     pub(in crate::store) fn prune_batch(&self, keep: u64, policy: RetentionPolicy) -> Result<u64> {
+        Reader::Prune.observe(self.prune_expired(keep, policy))
+    }
+
+    fn prune_expired(&self, keep: u64, policy: RetentionPolicy) -> Result<u64> {
         let (state, floor) = self.state_and_floor()?;
         let state = state.context("store not initialized")?;
         policy.verify(&state)?;

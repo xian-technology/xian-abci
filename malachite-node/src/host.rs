@@ -38,7 +38,7 @@ use crate::consensus::{
 };
 use crate::peer_tls::Transport;
 use crate::signing_fence::SigningFence;
-use crate::store::{ChainState, Store, StoreIdentity};
+use crate::store::{ChainState, Reader, Store, StoreIdentity};
 
 const BLOCK_INTERVAL: Duration = Duration::from_secs(1);
 const MAX_PROPOSAL_BYTES: usize = crate::config::MAX_BLOCK_BYTES + 512 * 1024;
@@ -849,7 +849,7 @@ fn decided_values(store: &Store, start: u64, end: u64) -> Vec<RawDecidedValue<Xi
             })
             .collect()
     };
-    read().unwrap_or_else(|error| {
+    Reader::Sync.observe(read()).unwrap_or_else(|error| {
         tracing::error!(
             height = start,
             error = format!("{error:#}"),
@@ -924,9 +924,7 @@ mod tests {
         store.init(&genesis).unwrap();
         let block = crate::store::decided(1, 20, None, vec![b"tx".to_vec()], validators);
         store.stage(&block, &[b"tx".to_vec()]).unwrap();
-        store
-            .complete(&genesis, &block, &[b"tx".to_vec()], &[])
-            .unwrap();
+        store.complete(&genesis, &block, &[]).unwrap();
         let served = decided_values(&store, 1, 1);
         assert_eq!(served.len(), 1);
         assert_eq!(served[0].value_bytes, block.value);
@@ -940,8 +938,10 @@ mod tests {
             altered.validators.clone(),
         )
         .value;
-        store.put_block_row(1, &postcard::to_allocvec(&altered).unwrap());
+        let failures = Reader::Sync.failures();
+        store.put_block_row(1, &crate::store::sealed(&altered));
         assert!(decided_values(&store, 1, 1).is_empty());
+        assert_eq!(Reader::Sync.failures() - failures, 1);
     }
 
     #[test]

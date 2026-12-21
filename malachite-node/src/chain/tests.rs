@@ -68,7 +68,7 @@ async fn vote_evidence_uses_historical_validator_power_and_time_after_prune_and_
         let mut store = Store::open(dir.path()).unwrap();
         store.init(&prior).unwrap();
         store.stage(&first, &[]).unwrap();
-        let mut state = store.complete(&prior, &first, &[], &[]).unwrap();
+        let mut state = store.complete(&prior, &first, &[]).unwrap();
         let rotated = ValidatorSet::new(vec![Validator::new(
             PrivateKey::from([7; 32]).public_key(),
             4,
@@ -84,7 +84,7 @@ async fn vote_evidence_uses_historical_validator_power_and_time_after_prune_and_
             );
             block.app_hash = vec![height as u8; 32];
             store.stage(&block, &[]).unwrap();
-            state = store.complete(&state, &block, &[], &[]).unwrap();
+            state = store.complete(&state, &block, &[]).unwrap();
         }
         store.record_evidence(std::slice::from_ref(&proof)).unwrap();
         store.prune_before(2, &state, 1, 1).unwrap();
@@ -277,7 +277,7 @@ async fn assert_recovery_rejected(
     change(&mut info, &mut decision);
     store.stage(&decision, &[]).unwrap();
     if !pending {
-        store.complete(&prior, &decision, &[], &[]).unwrap();
+        store.complete(&prior, &decision, &[]).unwrap();
     }
 
     let socket = dir.path().join("abci.sock");

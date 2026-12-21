@@ -3,16 +3,22 @@ use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
-use redb::{Database, ReadTransaction, ReadableTable, TableDefinition, WriteTransaction};
+use redb::{
+    Database, ReadTransaction, ReadableTable, ReadableTableMetadata, TableDefinition,
+    WriteTransaction,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
 use crate::consensus::{Address, BlockId, DuplicateVoteEvidence, ProposalPart, ValidatorSet};
-#[cfg(test)]
-pub(crate) use integrity::decided;
 use integrity::decode_decision;
+pub use integrity::{Reader, integrity_metrics};
+#[cfg(test)]
+pub(crate) use integrity::{decided, sealed};
 
+#[cfg(test)]
+mod bench;
 mod evidence;
 mod inspect;
 mod integrity;
@@ -34,8 +40,11 @@ const CHAIN: &str = "chain";
 const PRUNED_CHAIN: &str = "pruned_chain/1";
 const PENDING: &str = "pending";
 const LOCAL_DRAFT: &str = "local_proposal_draft";
-// Legacy records in this slot start with a nonzero Postcard block height.
+// The staged block's height, hash and application hash follow this prefix.
 const PENDING_BLOCK_PREFIX: &[u8] = b"\0xian-block/1";
+// Format 2 rows carry a checksum. A store without this record predates it.
+const FORMAT: &str = "format";
+const STORE_FORMAT: &[u8] = b"xian-chain-store/2";
 
 #[derive(Serialize, Deserialize)]
 pub struct ChainState {
@@ -91,17 +100,13 @@ impl PendingBlock {
         Ok(bytes)
     }
 
-    fn decode(bytes: &[u8]) -> Result<Option<Self>> {
-        ensure!(!bytes.is_empty(), "empty pending block record");
-        if bytes[0] != 0 {
-            return Ok(None);
-        }
+    fn decode(bytes: &[u8]) -> Result<Self> {
         let payload = bytes
             .strip_prefix(PENDING_BLOCK_PREFIX)
             .context("unsupported pending block format")?;
         let pending: Self = postcard::from_bytes(payload)?;
         ensure!(pending.height > 0, "invalid pending block height");
-        Ok(Some(pending))
+        Ok(pending)
     }
 }
 
@@ -179,6 +184,7 @@ impl StoreIdentity {
 impl Store {
     pub fn open_existing(dir: &Path) -> Result<Self> {
         let database = Database::open(dir.join("chain.redb"))?;
+        require_format(&database.begin_read()?.open_table(STATE)?)?;
         Ok(Self(database, watch::Sender::new(0)))
     }
 
@@ -186,8 +192,13 @@ impl Store {
         std::fs::create_dir_all(dir)?;
         let db = Database::create(dir.join("chain.redb"))?;
         let write = db.begin_write()?;
-        write.open_table(STATE)?;
-        write.open_table(BLOCKS)?;
+        {
+            let mut meta = write.open_table(STATE)?;
+            if meta.is_empty()? && write.open_table(BLOCKS)?.is_empty()? {
+                meta.insert(FORMAT, STORE_FORMAT)?;
+            }
+            require_format(&meta)?;
+        }
         write.open_table(TXS)?;
         write.open_table(PARTS)?;
         write.open_table(LOCAL)?;
@@ -267,9 +278,7 @@ impl Store {
         let Some(record) = meta.get(PENDING)? else {
             return Ok(None);
         };
-        let Some(pending) = PendingBlock::decode(record.value())? else {
-            return Ok(Some(postcard::from_bytes(record.value())?));
-        };
+        let pending = PendingBlock::decode(record.value())?;
         let blocks = read.open_table(BLOCKS)?;
         let bytes = blocks
             .get(pending.height)?
@@ -288,7 +297,7 @@ impl Store {
 
     pub fn stage(&self, decision: &Decision, txs: &[Vec<u8>]) -> Result<TransactionIndex> {
         let pending = PendingBlock::for_decision(decision)?.encode()?;
-        let size = postcard::experimental::serialized_size(decision)?;
+        let size = integrity::row_size(decision)?;
         let indexed = TransactionIndex::new(txs);
         let write = self.0.begin_write()?;
         {
@@ -301,11 +310,12 @@ impl Store {
             );
             // Serialize large decisions straight into the transaction's pages.
             // Any encoding failure aborts the same atomic write as the index.
-            {
-                let mut record = blocks.insert_reserve(decision.height, size.try_into()?)?;
-                let encoded = postcard::to_slice(decision, record.as_mut())?;
-                ensure!(encoded.len() == size, "staged decision size changed");
-            }
+            integrity::seal(
+                decision,
+                blocks
+                    .insert_reserve(decision.height, size.try_into()?)?
+                    .as_mut(),
+            )?;
             indexed.write(&write, decision.height)?;
             meta.insert(PENDING, pending.as_slice())?;
         }
@@ -350,7 +360,6 @@ impl Store {
         &self,
         prior: &ChainState,
         decision: &Decision,
-        txs: &[Vec<u8>],
         included_evidence: &[DuplicateVoteEvidence],
     ) -> Result<ChainState> {
         ensure!(
@@ -382,7 +391,10 @@ impl Store {
                 let pending = meta
                     .remove(PENDING)?
                     .context("pending decision disappeared")?;
-                finish_pending(&write, pending.value(), decision, txs)?;
+                ensure!(
+                    PendingBlock::decode(pending.value())? == PendingBlock::for_decision(decision)?,
+                    "publication does not match staged checkpoint"
+                );
             }
             let key = chain_key(&meta)?;
             if key == PRUNED_CHAIN {
@@ -575,6 +587,19 @@ fn read_chain(
         .transpose()
 }
 
+fn require_format(meta: &impl ReadableTable<&'static str, &'static [u8]>) -> Result<()> {
+    let format = meta.get(FORMAT)?.map(|format| format.value().to_vec());
+    ensure!(
+        format.as_deref() == Some(STORE_FORMAT),
+        "chain store format {} is not supported: this node reads only {} (block rows with \
+         checksums); start from a fresh home or restore a snapshot taken by this version",
+        format.map_or("1".into(), |format| String::from_utf8_lossy(&format)
+            .into_owned()),
+        String::from_utf8_lossy(STORE_FORMAT),
+    );
+    Ok(())
+}
+
 fn history_floor(blocks: &impl ReadableTable<u64, &'static [u8]>) -> Result<u64> {
     Ok(blocks.first()?.map_or(1, |(height, _)| height.value()))
 }
@@ -583,36 +608,10 @@ fn latest_visible_height(read: &ReadTransaction) -> Result<u64> {
     // Use the reader's own snapshot. A concurrent commit must not let it see
     // a staged row through a separate, newer read of the published height.
     let meta = read.open_table(STATE)?;
-    if let Some(record) = meta.get(PENDING)?
-        && let Some(pending) = PendingBlock::decode(record.value())?
-    {
-        return Ok(pending.height - 1);
+    if let Some(record) = meta.get(PENDING)? {
+        return Ok(PendingBlock::decode(record.value())?.height - 1);
     }
     Ok(u64::MAX)
-}
-
-fn finish_pending(
-    write: &WriteTransaction,
-    record: &[u8],
-    decision: &Decision,
-    txs: &[Vec<u8>],
-) -> Result<()> {
-    if let Some(pending) = PendingBlock::decode(record)? {
-        ensure!(
-            pending == PendingBlock::for_decision(decision)?,
-            "publication does not match staged checkpoint"
-        );
-        return Ok(());
-    }
-    // Finish a durable decision left by a node that staged its full record
-    // in the metadata table. Committed rows retain their existing format.
-    let legacy: Decision = postcard::from_bytes(record)?;
-    ensure!(
-        &legacy == decision,
-        "publication does not match legacy journal"
-    );
-    write.open_table(BLOCKS)?.insert(decision.height, record)?;
-    TransactionIndex::new(txs).write(write, decision.height)
 }
 
 fn remove_proposal_inputs(write: &WriteTransaction, height: u64) -> Result<()> {
@@ -634,9 +633,7 @@ pub fn tx_hash(tx: &[u8]) -> [u8; 32] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chain::ExtendedCertificate;
-    use crate::consensus::{PrivateKey, Validator, XianCodec};
-    use malachitebft_app_channel::app::types::codec::Codec;
+    use crate::consensus::{PrivateKey, Validator};
 
     fn validators() -> ValidatorSet {
         let private = PrivateKey::from([5; 32]);
@@ -695,7 +692,7 @@ mod tests {
         assert_eq!(store.state().unwrap().unwrap().earliest, floor);
         let next = decided(5, 60, stale.hash, vec![]);
         store.stage(&next, &[]).unwrap();
-        store.complete(&stale, &next, &[], &[]).unwrap();
+        store.complete(&stale, &next, &[]).unwrap();
         drop(store);
         let restarted = Store::open(dir.path()).unwrap();
         assert_eq!(restarted.state().unwrap().unwrap().earliest, floor);
@@ -721,7 +718,7 @@ mod tests {
             let raw = vec![height as u8];
             let decision = decided(height, 10 + height * 10, state.hash, vec![raw.clone()]);
             store.stage(&decision, std::slice::from_ref(&raw)).unwrap();
-            state = store.complete(&state, &decision, &[raw], &[]).unwrap();
+            state = store.complete(&state, &decision, &[]).unwrap();
         }
 
         (store, state)
@@ -772,7 +769,7 @@ mod tests {
         store.stage(&next, &[]).unwrap();
         assert!(store.prune_batch(2, policy(&state, None, 1)).is_err());
         assert_eq!(store.pending().unwrap().unwrap().height, 5);
-        store.complete(&state, &next, &[], &[]).unwrap();
+        store.complete(&state, &next, &[]).unwrap();
         assert!(store.prune_batch(2, policy(&state, None, 1)).is_err());
         assert_eq!(store.history_floor().unwrap(), 1);
         assert!(store.transaction(&tx_hash(&[1])).unwrap().is_some());
@@ -873,7 +870,7 @@ mod tests {
         for height in 1..=4 {
             let decision = decided(height, 10 + height * 10, state.hash, vec![]);
             store.stage(&decision, &[]).unwrap();
-            state = store.complete(&state, &decision, &[], &[]).unwrap();
+            state = store.complete(&state, &decision, &[]).unwrap();
         }
         store.prune_before(3, &state, 1, 19).unwrap();
         store.validate_snapshot().unwrap();
@@ -939,6 +936,8 @@ mod tests {
         let source = tempfile::tempdir().unwrap();
         let (store, _) = validator_history(source.path(), 3);
         let honest = stored_row(&store, 2);
+        let honest_decision =
+            || -> Decision { postcard::from_bytes(&honest[integrity::CHECKSUM_BYTES..]).unwrap() };
         let parent = store.block(1).unwrap().unwrap().hash;
         let other_parent = Some([7; 32]);
         let tampered: [fn(&mut Decision); 6] = [
@@ -950,19 +949,19 @@ mod tests {
             |row| row.height = 3,
         ];
         for tamper in tampered {
-            let mut row: Decision = postcard::from_bytes(&honest).unwrap();
+            let mut row = honest_decision();
             tamper(&mut row);
-            store.put_block_row(2, &postcard::to_allocvec(&row).unwrap());
+            store.put_block_row(2, &sealed(&row));
             assert_reads_refuse_block_two(&store);
         }
         // A parent commit that names another block cannot certify this one.
         let forged = decided(2, 30, other_parent, vec![vec![2]]);
-        let mut row: Decision = postcard::from_bytes(&honest).unwrap();
+        let mut row = honest_decision();
         row.value = forged.value;
         row.hash = forged.hash;
         row.certificate = forged.certificate;
         assert_eq!(row.previous_hash, Some(parent));
-        store.put_block_row(2, &postcard::to_allocvec(&row).unwrap());
+        store.put_block_row(2, &sealed(&row));
         assert_reads_refuse_block_two(&store);
 
         store.put_block_row(2, &honest);
@@ -971,38 +970,33 @@ mod tests {
     }
 
     #[test]
-    fn flipped_bytes_never_serve_another_block_or_parent() {
+    fn pruning_and_evidence_count_the_integrity_failures_they_refuse() {
+        let source = tempfile::tempdir().unwrap();
+        let (store, state) = validator_history(source.path(), 6);
+        let mut row = stored_row(&store, 2);
+        *row.last_mut().unwrap() ^= 1;
+        store.put_block_row(2, &row);
+        let (prune, evidence) = (Reader::Prune.failures(), Reader::Evidence.failures());
+        assert!(store.prune_batch(1, policy(&state, None, 1)).is_err());
+        assert!(store.evidence_context(2).is_err());
+        assert_eq!(Reader::Prune.failures() - prune, 1);
+        assert_eq!(Reader::Evidence.failures() - evidence, 1);
+        assert_eq!(store.history_floor().unwrap(), 1);
+    }
+
+    #[test]
+    fn no_flipped_byte_in_a_stored_block_is_ever_served() {
         let source = tempfile::tempdir().unwrap();
         let (store, _) = validator_history(source.path(), 3);
-        let honest_row = stored_row(&store, 2);
-        let honest = store.block(2).unwrap().unwrap();
-        for offset in 0..honest_row.len() {
-            let mut row = honest_row.clone();
+        let honest = stored_row(&store, 2);
+        for offset in 0..honest.len() {
+            let mut row = honest.clone();
             row[offset] ^= 0x5a;
             store.put_block_row(2, &row);
-            if let Ok(Some(served)) = store.block(2) {
-                let decided = |decision: &Decision| {
-                    let certificate: ExtendedCertificate =
-                        XianCodec.decode(decision.certificate.clone()).unwrap();
-                    (certificate.height, certificate.value_id)
-                };
-                assert!(
-                    (
-                        served.height,
-                        served.time_nanos,
-                        served.hash,
-                        served.previous_hash
-                    ) == (
-                        honest.height,
-                        honest.time_nanos,
-                        honest.hash,
-                        honest.previous_hash
-                    ) && served.value == honest.value
-                        && decided(&served) == decided(&honest),
-                    "byte {offset} changed a certified field without an error"
-                );
-            }
+            assert!(store.block(2).is_err(), "byte {offset} was served changed");
         }
+        store.put_block_row(2, &honest);
+        assert!(store.block(2).unwrap().is_some());
     }
 
     #[test]
@@ -1020,7 +1014,7 @@ mod tests {
         let blocks = read.open_table(BLOCKS).unwrap();
         assert_eq!(
             blocks.get(decision.height).unwrap().unwrap().value(),
-            postcard::to_allocvec(&decision).unwrap()
+            sealed(&decision)
         );
         let index = read.open_table(TXS).unwrap();
         assert_eq!(index.get(&tx_hash(b"z")).unwrap().unwrap().value(), (1, 0));
@@ -1058,10 +1052,10 @@ mod tests {
         let mut completed = store.committed_heights();
         let mut wrong = sample_decision();
         wrong.app_hash[0] ^= 1;
-        assert!(store.complete(&state, &wrong, &txs, &[]).is_err());
+        assert!(store.complete(&state, &wrong, &[]).is_err());
         assert!(!completed.has_changed().unwrap());
         assert!(store.transaction(&hash).unwrap().is_none());
-        store.complete(&state, &pending, &txs, &[]).unwrap();
+        store.complete(&state, &pending, &[]).unwrap();
         assert!(completed.has_changed().unwrap());
         assert_eq!(*completed.borrow_and_update(), 1);
         assert!(store.transaction(&hash).unwrap().is_some());
@@ -1078,27 +1072,52 @@ mod tests {
     }
 
     #[test]
-    fn publishes_pending_decision_written_by_an_older_node() {
-        let path = tempfile::tempdir().unwrap();
-        let prior = genesis();
-        let decision = sample_decision();
-        {
-            let store = Store::open(path.path()).unwrap();
-            store.init(&prior).unwrap();
-            store.insert_record("pending", &decision).unwrap();
-        }
+    fn opens_only_a_fresh_store_or_one_in_the_current_format() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path();
+        let set_format = |format: Option<&[u8]>| {
+            let database = Database::open(path.join("chain.redb")).unwrap();
+            let write = database.begin_write().unwrap();
+            {
+                let mut meta = write.open_table(STATE).unwrap();
+                match format {
+                    Some(format) => meta.insert(FORMAT, format).unwrap(),
+                    None => meta.remove(FORMAT).unwrap(),
+                };
+            }
+            write.commit().unwrap();
+        };
+        let store = Store::open(path).unwrap();
+        store.init(&genesis()).unwrap();
+        drop(store);
+        assert!(Store::open(path).is_ok());
+        assert!(Store::open_existing(path).is_ok());
+        assert!(Store::inspect_only(path).is_ok());
 
-        let store = Store::open(path.path()).unwrap();
-        assert!(store.block(1).unwrap().is_none());
-        let pending = store.pending().unwrap().unwrap();
-        assert!(pending == decision);
-        store
-            .complete(&prior, &pending, &[b"legacy".to_vec()], &[])
-            .unwrap();
-        let (block, offset) = store.transaction(&tx_hash(b"legacy")).unwrap().unwrap();
-        assert_eq!(offset, 0);
-        assert!(block == decision);
-        assert_eq!(store.published_height(), 1);
+        // A store written before block rows carried checksums has no format.
+        for (format, refused) in [
+            (None, "format 1 "),
+            (
+                Some(&b"xian-chain-store/3"[..]),
+                "format xian-chain-store/3 ",
+            ),
+        ] {
+            set_format(format);
+            let errors = [
+                Store::open(path).err(),
+                Store::open_existing(path).err(),
+                Store::inspect_only(path).err(),
+            ];
+            for error in errors {
+                let error = error
+                    .expect("an old or unknown store format must be refused")
+                    .to_string();
+                assert!(
+                    error.contains(refused) && error.contains("fresh home"),
+                    "{error}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1161,7 +1180,7 @@ mod tests {
         store.init(&parent).unwrap();
         let decided = sample_decision();
         store.stage(&decided, &[]).unwrap();
-        store.complete(&parent, &decided, &[], &[]).unwrap();
+        store.complete(&parent, &decided, &[]).unwrap();
 
         let error = store
             .bind_identity(b"peer", StoreIdentity::LocalSigner(Address([1; 20])), &wal)

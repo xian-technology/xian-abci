@@ -41,6 +41,7 @@ impl Store {
         let db = Database::builder()
             .set_repair_callback(|session| session.abort())
             .create_with_backend(InspectionFile(file))?;
+        super::require_format(&db.begin_read()?.open_table(STATE)?)?;
         Ok(Self(db, watch::channel(0).0))
     }
 }

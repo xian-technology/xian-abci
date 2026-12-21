@@ -146,15 +146,27 @@ and validator updates. If any of these are missing or
 disagree, verify that both processes use the same release and genesis and
 recover the matching stores.
 
-Every stored block row is checked when it is read: its value must hash to
-its block ID, its certificate must decide that ID at its height, and the
-value's height, time and parent commit must match the row. A row that fails
-(for example after disk corruption) is not served. RPC returns an error,
-syncing peers get no value for that height, and checkpoint export, snapshot
-validation and pruning stop. The node logs `stored block failed its integrity
-check` with the height. Restore such a node from a trusted snapshot or
-checkpoint. The check does not cover a row's application hash, execution
-results or validator sets, which have no stored digest of their own.
+Every stored block row starts with the SHA-256 of the rest of the row, and
+every read checks it. The checksum covers the whole row, including the
+application hash, execution results and validator sets that no certificate
+covers. Each read also checks that the value hashes to its block ID, that
+the certificate decides that ID at its height, and that the value's height,
+time and parent commit match the row. A row that fails (for example after
+disk corruption) is not served. RPC returns an error, syncing peers get no
+value for that height, and checkpoint export, snapshot validation and
+pruning stop. The node logs `stored block failed its integrity check` with
+the height and counts the refusal in
+`xian_store_integrity_failures_total{reader="rpc|sync|prune|evidence"}` on
+the `metrics_addr` listener's `/metrics` endpoint. Alert on any increase.
+Checkpoint export and snapshot commands run against a stopped store, so their
+refusals show as the command's error instead. Restore such a node from a
+trusted snapshot or checkpoint.
+
+The checksummed rows are chain store format `xian-chain-store/2`. The node
+writes the format into a fresh store and refuses to open any store without
+it, including every store written before the checksum, with `chain store
+format 1 is not supported`. Start such a node from a fresh home or restore a
+snapshot taken by this version.
 
 Keep the Rust store, consensus WAL, network and validator keys, validator signing journal,
 and Xian application store together when restarting a validator. By default
@@ -177,6 +189,11 @@ process. Restore replays the certified history through Xian and retains its
 blocks and receipts. Start the application again for a repeat import or to
 run the replica after import, since the application shuts down when its
 exclusive native writer disconnects.
+
+RPC requests that read stored blocks (`block`, `block_results`, `tx`,
+`commit` and `committed_blocks`) share 64 slots and read the store on the
+blocking thread pool. A request that finds every slot taken gets a retryable
+`too many pending committed block requests` error instead of waiting.
 
 Public application reads use separate bounded sessions so they can close or
 wait on an indexer independently of consensus. The RPC only returns

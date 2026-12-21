@@ -42,8 +42,9 @@ impl Store {
         let read = self.0.begin_read()?;
         let meta = read.open_table(STATE)?;
         let state = super::read_chain(&meta)?.context("snapshot is missing its chain state")?;
+        // Its store format and chain state, nothing local.
         ensure!(
-            meta.len()? == 1,
+            meta.len()? == 2,
             "snapshot contains local identity or journal records"
         );
         ensure!(

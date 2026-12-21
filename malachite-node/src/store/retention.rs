@@ -7,7 +7,9 @@ use serde::{Deserialize, Deserializer, de::Error};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{BLOCKS, CHAIN, ChainState, Decision, PENDING, PRUNED_CHAIN, STATE, Store, TXS};
+use super::{
+    BLOCKS, CHAIN, ChainState, Decision, PENDING, PRUNED_CHAIN, Reader, STATE, Store, TXS,
+};
 use crate::abci::{Application, ReadApplication, wire};
 use crate::config::{Genesis, Settings};
 use crate::consensus::{Address, ValidatorSet};
@@ -256,7 +258,7 @@ impl Store {
         if height <= super::latest_visible_height(&read)?
             && let Some(row) = blocks.get(height)?
         {
-            let block = super::decode_decision(row.value(), height)?;
+            let block = Reader::Evidence.observe(super::decode_decision(row.value(), height))?;
             return Ok(Some((block.time_nanos, block.validators)));
         }
         if height >= super::history_floor(&blocks)? {

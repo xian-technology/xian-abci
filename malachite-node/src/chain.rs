@@ -387,10 +387,7 @@ impl<'a> BlockCommit<'a> {
                 "application head disagrees with pending Rust decision"
             );
         }
-        block_in_place(|| {
-            self.store
-                .complete(self.state, decision, &value.txs, &value.evidence)
-        })
+        block_in_place(|| self.store.complete(self.state, decision, &value.evidence))
     }
 
     pub async fn replay_checkpoint(
@@ -463,10 +460,7 @@ impl<'a> BlockCommit<'a> {
         tracing::trace!(height = decision.height, elapsed = ?stage_started.elapsed(), "stage application decision");
         commit_application(app, decision).await?;
         let publish_started = Instant::now();
-        let state = block_in_place(|| {
-            self.store
-                .complete(self.state, decision, &value.txs, &value.evidence)
-        })?;
+        let state = block_in_place(|| self.store.complete(self.state, decision, &value.evidence))?;
         tracing::trace!(height = decision.height, elapsed = ?publish_started.elapsed(), "publish application decision");
         Ok((state, indexed))
     }
