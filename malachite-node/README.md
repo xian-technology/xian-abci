@@ -223,13 +223,14 @@ transaction waits for admission. Both bodies count toward the shared
 frame limit. Admission stays ordered on each stream and a failed request
 writer allows an outstanding application exchange to finish.
 
-Before asking the application to prepare a new proposal, the node places
-each sender's candidates in ascending nonce order within that sender's
-existing candidate positions. It uses the sender and nonce the
-application reported when it admitted each transaction, so it never
-parses transactions. The application remains responsible for the final
-selection. Transactions outside the bounded candidate list can still be
-skipped. This preference leaves the FIFO mempool, relay snapshots and
+Before asking the application to prepare a new proposal, the node fills
+each sender's candidate positions, in FIFO order, with that sender's
+pending transactions in ascending nonce order. So a sender's lowest
+pending nonce is always listed before its later ones, even when the later
+ones arrived first. It uses the sender and nonce the application reported
+when it admitted each transaction, so it never parses transactions. The
+application remains responsible for the final selection. Transactions
+outside the bounded candidate list can still be skipped. This preference leaves the FIFO mempool, relay snapshots and
 validation of incoming blocks unchanged.
 
 The node also tells the application which candidates may not skip a

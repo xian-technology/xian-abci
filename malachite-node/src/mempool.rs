@@ -28,6 +28,20 @@ struct Pending {
     slot: Option<NonceSlot>,
 }
 
+impl Pending {
+    /// Whether a proposal may only take this candidate directly after its
+    /// sender's previous nonce: a lower nonce is pending here, or one may
+    /// still be in transit during `grace` after arrival.
+    fn waits(&self, lowest: &HashMap<&str, u64>, now: Instant, grace: Duration) -> bool {
+        self.slot.as_ref().is_some_and(|slot| {
+            lowest
+                .get(slot.sender.as_str())
+                .is_some_and(|&low| slot.nonce > low)
+                || now.duration_since(self.received) < grace
+        })
+    }
+}
+
 /// In-memory queue of admitted transactions, interpreted against the application
 /// state by the caller. The ordered index owns arrival order, and the reverse
 /// index permits immediate removal without scanning or leaving tombstones.
@@ -127,9 +141,11 @@ impl Pool {
     }
 
     /// Candidates for a local proposal and whether each must not skip a
-    /// nonce. Selection is FIFO within `max_bytes`; then each sender's
-    /// transactions fill that sender's positions in nonce order, the order
-    /// the sender signed and block validation requires. A candidate waits
+    /// nonce. Selection is FIFO within `max_bytes`, but each sender's
+    /// positions take that sender's transactions in nonce order, the order
+    /// the sender signed and block validation requires. So later nonces that
+    /// arrived first never crowd out the nonce they wait for, and a sender
+    /// whose next nonce does not fit adds nothing more. A candidate waits
     /// while a lower nonce from its sender is pending here, and for `grace`
     /// after arrival for one that may still be in transit.
     pub fn proposal(
@@ -138,50 +154,62 @@ impl Pool {
         now: Instant,
         grace: Duration,
     ) -> (Vec<Bytes>, Vec<bool>) {
-        let mut remaining = max_bytes;
-        let mut selected = Vec::<&Pending>::new();
+        let mut queues = HashMap::<&str, BTreeMap<u64, &Pending>>::new();
         for entry in self.ordered.values() {
-            if remaining == 0 {
-                break;
-            }
-            if entry.tx.len() <= remaining {
-                remaining -= entry.tx.len();
-                selected.push(entry);
-            }
-        }
-        let mut senders = HashMap::<&str, Vec<usize>>::new();
-        for (at, entry) in selected.iter().enumerate() {
             if let Some(slot) = &entry.slot {
-                senders.entry(&slot.sender).or_default().push(at);
+                queues
+                    .entry(&slot.sender)
+                    .or_default()
+                    .insert(slot.nonce, entry);
             }
         }
-        for positions in senders.into_values() {
-            let mut entries: Vec<_> = positions.iter().map(|&at| selected[at]).collect();
-            entries.sort_by_key(|entry| entry.slot.as_ref().map(|slot| slot.nonce));
-            for (at, entry) in positions.into_iter().zip(entries) {
-                selected[at] = entry;
-            }
-        }
-        let mut lowest = HashMap::<&str, u64>::new();
-        for slot in self.slots.keys() {
-            let nonce = lowest.entry(&slot.sender).or_insert(slot.nonce);
-            *nonce = (*nonce).min(slot.nonce);
-        }
+        let lowest: HashMap<&str, u64> = queues
+            .iter()
+            .filter_map(|(&sender, queue)| Some((sender, *queue.first_key_value()?.0)))
+            .collect();
+        let selected = self.nonce_ordered(max_bytes, queues);
         let hold = selected
             .iter()
-            .map(|entry| {
-                entry.slot.as_ref().is_some_and(|slot| {
-                    lowest
-                        .get(slot.sender.as_str())
-                        .is_some_and(|&low| slot.nonce > low)
-                        || now.duration_since(entry.received) < grace
-                })
-            })
+            .map(|entry| entry.waits(&lowest, now, grace))
             .collect();
         (
             selected.into_iter().map(|entry| entry.tx.clone()).collect(),
             hold,
         )
+    }
+
+    /// FIFO within `max_bytes`, where a sender's position takes the lowest
+    /// nonce left in its queue. A sender whose next nonce does not fit
+    /// gets no further positions.
+    fn nonce_ordered<'a>(
+        &'a self,
+        max_bytes: usize,
+        mut queues: HashMap<&'a str, BTreeMap<u64, &'a Pending>>,
+    ) -> Vec<&'a Pending> {
+        let mut remaining = max_bytes;
+        let mut selected = Vec::new();
+        for entry in self.ordered.values() {
+            if remaining == 0 {
+                break;
+            }
+            let mut queue = entry
+                .slot
+                .as_ref()
+                .and_then(|slot| queues.get_mut(slot.sender.as_str()));
+            let Some(entry) = (match &mut queue {
+                Some(queue) => queue.pop_first().map(|(_, next)| next),
+                None => Some(entry),
+            }) else {
+                continue;
+            };
+            if entry.tx.len() <= remaining {
+                remaining -= entry.tx.len();
+                selected.push(entry);
+            } else if let Some(queue) = queue {
+                queue.clear();
+            }
+        }
+        selected
     }
 
     pub fn first(&self, limit: usize) -> Vec<Bytes> {
@@ -341,11 +369,11 @@ mod tests {
             pool.proposal(64, now + grace, grace),
             (order, vec![false, false, true, false, true])
         );
-        // The byte budget still selects in arrival order before ordering.
+        // Within the byte budget a sender's positions take its lowest nonces.
         assert_eq!(
             pool.proposal(6, now + grace, grace),
             (
-                vec![a5.clone(), b9.clone(), a7.clone()],
+                vec![a5.clone(), b9.clone(), a6.clone()],
                 vec![false, false, true]
             )
         );
@@ -353,6 +381,33 @@ mod tests {
         assert_eq!(
             pool.proposal(64, now + grace, grace),
             (vec![a7, b9, p], vec![false, false, false])
+        );
+    }
+
+    #[test]
+    fn held_later_nonces_never_crowd_a_senders_lowest_nonce_out_of_the_proposal() {
+        // Large later nonces arrive first and fill the byte window; the
+        // missing nonce follows within the grace period. Every windowed
+        // transaction is then held behind a nonce the window left out, so
+        // no proposer could include anything that arrived after them.
+        let now = Instant::now();
+        let grace = Duration::from_secs(3);
+        let mut pool = Pool::new(8, 64, Duration::from_secs(300));
+        let [s1, s2, s0, v0, s3] =
+            [&b"s1---"[..], b"s2---", b"0", b"v", b"3"].map(Bytes::from_static);
+        for (tx, slot) in [
+            (&s1, slot("s", 1)),
+            (&s2, slot("s", 2)),
+            (&s0, slot("s", 0)),
+            (&v0, slot("v", 0)),
+            // Never selected: it could only follow s2, which does not fit.
+            (&s3, slot("s", 3)),
+        ] {
+            assert_eq!(pool.insert(tx.clone(), slot, now), Insert::Accepted);
+        }
+        assert_eq!(
+            pool.proposal(10, now + grace, grace),
+            (vec![s0, s1, v0], vec![false, true, false])
         );
     }
 

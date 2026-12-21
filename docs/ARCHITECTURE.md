@@ -128,12 +128,14 @@ immediate retry on the next announcement, including a reconnect snapshot.
 Compact proposals reference ordered signed transaction IDs. The host checks
 the proposer signature and reconstructs the canonical block before normal
 validation and persistence. The transport cache does not determine validity.
-For local proposals the node takes the usual byte-bounded FIFO candidate
-list. Each sender's transactions then fill that sender's positions in
-ascending nonce order, using the sender and nonce the application reported
-at admission. Other senders and transactions without a nonce keep their
-positions. The pool, peer snapshots and incoming proposals keep their
-original order. The application still applies authorization and budgets,
+For local proposals the node builds a byte-bounded candidate list in FIFO
+order, but each sender's positions take that sender's pending transactions
+in ascending nonce order, using the sender and nonce the application
+reported at admission. A sender's later nonces that arrived first therefore
+never fill the list while its lowest pending nonce is left out, and once a
+sender's next nonce does not fit, its later ones are not listed either.
+Other senders and transactions without a nonce keep their positions. The
+pool, peer snapshots and incoming proposals keep their original order. The application still applies authorization and budgets,
 and can order adjacent compact spends from one sender. ProcessProposal
 still rejects non-increasing sender nonces.
 
