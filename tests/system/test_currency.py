@@ -25,7 +25,14 @@ class TestCurrencyContract(unittest.TestCase):
         currency_path = os.path.join(self.contracts_dir, "currency.s.py")
         with open(currency_path) as f:
             code = f.read()
-            self.client.submit(code, name="currency", constructor_args={"vk": self.deployer_vk})
+            balances = {
+                self.deployer_vk: "11111111.1",
+                "dao": "33333333.3",
+                "team_lock": "66666666.6",
+            }
+            self.client.submit(
+                code, name="currency", constructor_args={"initial_balances": balances}
+            )
 
         self.currency = self.client.get_contract_proxy("currency")
 
@@ -69,35 +76,20 @@ class TestCurrencyContract(unittest.TestCase):
         self.assertEqual(bob_balance, 100)
         self.assertEqual(sys_balance, 5555555.55 + 5555555.55 - 100)
 
-    def test_change_metadata(self):
-        # GIVEN a non-operator trying to change metadata
-        with self.assertRaises(Exception):
-            self.currency.change_metadata(
-                key="token_name", value="NEW TOKEN", signer="bob"
-            )
-        # WHEN the operator changes metadata
-        self.currency.change_metadata(key="token_name", value="NEW TOKEN", signer="team_lock")
-        new_name = self.currency.metadata["token_name"]
-        # THEN the metadata should be updated correctly
-        self.assertEqual(new_name, "NEW TOKEN")
+    def test_only_governance_can_change_display_metadata(self):
+        for caller in ("bob", "team_lock"):
+            with self.assertRaisesRegex(AssertionError, "governance"):
+                self.currency.change_metadata(key="token_name", value="NEW TOKEN", signer=caller)
+        self.currency.change_metadata(key="token_name", value="NEW TOKEN", signer="governance")
+        self.assertEqual(self.currency.metadata["token_name"], "NEW TOKEN")
 
-    def test_change_metadata_cannot_replace_sensitive_authority_keys(self):
+    def test_governance_cannot_set_supply_or_operator(self):
         for key in ("operator", "total_supply"):
             with self.subTest(key=key):
                 original = self.currency.metadata[key]
-                with self.assertRaises(Exception):
-                    self.currency.change_metadata(
-                        key=key,
-                        value="attacker",
-                        signer="team_lock",
-                    )
+                with self.assertRaisesRegex(AssertionError, "display"):
+                    self.currency.change_metadata(key=key, value="attacker", signer="governance")
                 self.assertEqual(self.currency.metadata[key], original)
-
-    def test_governance_controls_currency_operator(self):
-        with self.assertRaises(AssertionError):
-            self.currency.set_operator(new_operator="ops", signer="team_lock")
-        self.currency.set_operator(new_operator="ops", signer="governance")
-        self.assertEqual(self.currency.metadata["operator"], "ops")
 
     def test_approve_and_allowance(self):
         # GIVEN an approval setup

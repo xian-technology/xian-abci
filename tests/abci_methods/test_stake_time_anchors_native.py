@@ -25,7 +25,7 @@ def native_chain(node_fixture, node_constants):
         app = chain["app"]
         directory = resolve_contracts_dir()
         for name, args in [
-            ("currency", {"vk": "founder"}),
+            ("currency", {"initial_balances": {"founder": 100_000, "dao": 1000}}),
             ("dao", {}),
             ("rewards", {}),
             ("chi_cost", {"initial_rate": 20}),

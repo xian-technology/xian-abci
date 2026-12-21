@@ -26,7 +26,9 @@ class TestVaultContract(unittest.TestCase):
         currency_path = os.path.join(self.contracts_dir, "currency.s.py")
         with open(currency_path) as f:
             code = f.read()
-            self.client.submit(code, name="currency", constructor_args={"vk": self.deployer_vk})
+            self.client.submit(
+                code, name="currency", constructor_args={"initial_balances": {self.deployer_vk: 1000}}
+            )
 
         # Deploy vault contract
         vault_path = os.path.join(self.contracts_dir, "vault.s.py")
@@ -105,7 +107,7 @@ class TestVaultContract(unittest.TestCase):
     def test_execute_transaction_with_sufficient_approvals(self):
         # GIVEN a transaction with sufficient approvals
         # Fund the vault first
-        self.currency.transfer(amount=1000, to="vault", signer=self.deployer_vk)
+        self.currency.transfer(amount=1000, to="team_lock", signer=self.deployer_vk)
         
         self.vault.submit_transaction(
             to="receiver",

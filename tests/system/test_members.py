@@ -40,7 +40,7 @@ class TestMembersContract(unittest.TestCase):
 
         # Deploy required contracts first with correct constructor args
         contract_args = {
-            "currency": {"vk": self.deployer_vk},
+            "currency": {"initial_balances": {self.deployer_vk: 100_000, "dao": 1000}},
             "chi_cost": {"initial_rate": 20},
             "rewards": None,
             "dao": None,

@@ -38,7 +38,7 @@ class ValidatorEvidencePenaltyTests(unittest.IsolatedAsyncioTestCase):
         contracts_dir = resolve_contracts_dir()
 
         contract_args = {
-            "currency": {"vk": "xian-deployer"},
+            "currency": {"initial_balances": {"xian-deployer": 100_000, "dao": 1000}},
             "chi_cost": {"initial_rate": 20},
             "rewards": None,
             "dao": None,

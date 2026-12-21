@@ -46,5 +46,6 @@ def test_genesis_installs_current_currency_and_token_factory():
         )
         assert entries[f"{name}.__source__"] == expected["source"]
         assert entries[f"{name}.__xian_ir_v1__"] == expected["vm_ir_json"]
+    assert "currency.metadata:operator" not in entries
     assert "currency.metadata:permit_authorizer" not in entries
     assert not any(key.startswith("permit_authorizer.") for key in entries)

@@ -87,34 +87,10 @@ class MyTestCase(unittest.TestCase):
 
         with open(currency_contract_path) as f:
             contract = f.read()
-        self.c.submit(
-            contract,
-            name="currency",
-            constructor_args={
-                "vk": "7fa496ca2438e487cc45a8a27fd95b2efe373223f7b72868fbab205d686be48e"
-            },
-        )
-        self.d.set(
-            key="currency.balances:7fa496ca2438e487cc45a8a27fd95b2efe373223f7b72868fbab205d686be48e",
-            value=100000,
-        )
-        self.d.set(
-            key="currency.balances:dff5d54d9c3cdb04d279c3c0a123d6a73a94e0725d7eac955fdf87298dbe45a6",
-            value=100000,
-        )
-        self.d.set(
-            key="currency.balances:6d2476cd66fa277b6077c76cdcd92733040dada2e12a28c3ebb08af44e12be76",
-            value=100000,
-        )
-        self.d.set(
-            key="currency.balances:b4d1967e6264bbcd61fd487caf3cafaffdc34be31d0994bf02afdcc2056c053c",
-            value=100000,
-        )
-        self.d.set(
-            key="currency.balances:db21a73137672f075f9a8ee142a1aa4839a5deb28ef03a10f3e7e16c87db8f24",
-            value=100000,
-        )
-        self.d.set(key=f"currency.balances:{NEW_NODE}", value=1000000)
+        balances = {node: 100_000 for node in (node_1, node_2, node_3, node_4, node_5)}
+        balances[NEW_NODE] = 1_000_000
+        balances["dao"] = "33333333.3"
+        self.c.submit(contract, name="currency", constructor_args={"initial_balances": balances})
 
         with open(dao_contract_path) as f:
             contract = f.read()

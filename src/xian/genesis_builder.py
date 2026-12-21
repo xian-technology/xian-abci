@@ -704,6 +704,23 @@ def _local_validator_seed(
     return entries, overrides
 
 
+def _local_currency_args(bundle: dict, founder: str) -> dict:
+    """Redirect only the designated preset allocation on a fresh localnet."""
+    for contract in bundle["contracts"]:
+        if contract["name"] != "currency" or "local_founder_account" not in contract:
+            continue
+        preset = contract["local_founder_account"]
+        balances = contract["constructor_args"]["initial_balances"].copy()
+        if preset not in balances:
+            raise ValueError("Missing local founder allocation in currency.initial_balances")
+        amount = balances.pop(preset)
+        if founder in balances:
+            raise ValueError("Duplicate founder allocation in currency.initial_balances")
+        balances[founder] = amount
+        return {"initial_balances": balances}
+    return {}
+
+
 def build_local_network_genesis(
     *,
     chain_id: str,
@@ -764,7 +781,7 @@ def build_local_network_genesis(
         network=network,
         contracts_dir=contracts_dir,
         constructor_overrides={
-            "currency": {"vk": founder_wallet.public_key},
+            "currency": _local_currency_args(contract_config, founder_wallet.public_key),
             "foundation": {"vk": founder_wallet.public_key},
             "validators": dict(validator_overrides),
         },

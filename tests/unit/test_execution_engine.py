@@ -500,7 +500,7 @@ def hidden():
         client.flush()
         try:
             for name, constructor_args in (
-                ("currency", {"vk": "11" * 32}),
+                ("currency", {"initial_balances": {"11" * 32: 100_000, "dao": 1000}}),
                 ("dao", None),
                 ("rewards", None),
                 ("chi_cost", {"initial_rate": 20}),
@@ -648,9 +648,8 @@ def hidden():
             client.submit(
                 (contracts_dir / "currency.s.py").read_text(),
                 name="currency",
-                constructor_args={"vk": "sys"},
+                constructor_args={"initial_balances": {"sys": 100_000}},
             )
-            client.get_contract_proxy("currency").balances["sys"] = 100_000
 
             owner = "ddd326fddb5d1677595311f298b744a4e9f415b577ac179a6afbf38483dc0791"
             deadline = str(Datetime(2026, 4, 12, 12, 1))
@@ -719,7 +718,7 @@ def hidden():
             client.submit(
                 (contracts_dir / "currency.s.py").read_text(),
                 name="currency",
-                constructor_args={"vk": "sys"},
+                constructor_args={"initial_balances": {"sys": 100_000}},
             )
             client.raw_driver.delete("currency.__owner__")
             client.raw_driver.set(
