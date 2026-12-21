@@ -80,19 +80,52 @@ fn rejected(tx: &Value, current: Option<&VmValue>, policy: &RegistryPolicy, expe
     );
 }
 
+// xian-contracting/tests/fixtures/account_proofs.json: every role, epoch and frame case.
 #[test]
-fn proof_role_must_fit_the_transcript_length_field() {
-    let keys = super::Record::parse(&stored(&record(0, 1))).unwrap();
-    let signature = json!(proof(1, 0, &payload(), "transaction"));
-    let frame = super::signature(&signature).unwrap();
-    let message = canonical_json(&payload()).unwrap();
-    assert!(!super::proof(
-        &keys.active,
-        0,
-        &[b'a'; 256],
-        message.as_bytes(),
-        &frame
-    ));
+fn proofs_match_the_shared_vectors() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../xian-contracting/tests/fixtures/account_proofs.json"
+    );
+    let vectors: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let keys = super::record::Keys {
+        ed: super::decode_hex(vectors["keys"]["ed25519"].as_str().unwrap()).unwrap(),
+        pq: super::decode_hex(vectors["keys"]["ml_dsa_65"].as_str().unwrap()).unwrap(),
+    };
+    for case in vectors["cases"].as_array().unwrap() {
+        let mut frame = hex::decode(
+            vectors["frames"][case["frame"].as_str().unwrap()]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        if let Some(flip) = case["flip"].as_i64() {
+            let index = if flip < 0 {
+                frame.len() as i64 + flip
+            } else {
+                flip
+            };
+            frame[index as usize] ^= 1;
+        }
+        let cut = case["truncate"].as_u64().unwrap_or(0) as usize;
+        frame.truncate(frame.len() - cut);
+        frame.resize(
+            frame.len() + case["extend"].as_u64().unwrap_or(0) as usize,
+            0,
+        );
+        let payload = hex::decode(case["payload"].as_str().unwrap()).unwrap();
+        let epoch = case["epoch"].as_str().unwrap().parse().unwrap();
+        let role =
+            xian_vm_core::validator::AccountRole::parse(case["role"].as_str().unwrap()).unwrap();
+        let verified = super::signature(&json!(hex::encode(&frame)))
+            .is_ok_and(|frame| super::proof(&keys, epoch, role, &payload, &frame));
+        assert_eq!(
+            verified,
+            case["valid"].as_bool().unwrap(),
+            "{}",
+            case["name"]
+        );
+    }
 }
 
 #[test]

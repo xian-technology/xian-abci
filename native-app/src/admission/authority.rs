@@ -13,10 +13,12 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use record::{Keys, Record};
 use serde_json::Value;
 use xian_fastpath_core::canonical_json;
-use xian_vm_core::{VmValue, validator::verify_account_components};
+use xian_vm_core::{
+    VmValue,
+    validator::{AccountRole, verify_account_proof},
+};
 
 const SCHEME: &str = "ed25519_ml_dsa_65_v1";
-const FRAME: &[u8] = b"XIAN-ACCOUNT-AUTH\0\x01\x01";
 const BAD_FIELDS: &str = "unexpected or missing fields";
 const BAD_HEX: &str = "invalid canonical hex or length";
 
@@ -48,7 +50,7 @@ pub(super) fn verify(
             proof(
                 &record.active,
                 record.epoch,
-                b"transaction",
+                AccountRole::Transaction,
                 message,
                 &signature
             ),
@@ -119,14 +121,20 @@ fn transition(
     let recovery = signature(&auth["recovery_proof"])?;
     authority.verify(&payload["sender"], auth, &next, message)?;
     ensure!(
-        proof(&next.active, next.epoch, b"new_active", message, &active),
+        proof(
+            &next.active,
+            next.epoch,
+            AccountRole::NewActive,
+            message,
+            &active
+        ),
         "invalid active possession proof"
     );
     ensure!(
         proof(
             &next.recovery,
             next.epoch,
-            b"new_recovery",
+            AccountRole::NewRecovery,
             message,
             &recovery
         ),
@@ -147,7 +155,13 @@ impl Authority<'_> {
                 ensure!(auth["scheme"] == SCHEME, "invalid authority scheme");
                 let authority = signature(&auth["signature"])?;
                 ensure!(
-                    proof(&old.recovery, old.epoch, b"authority", message, &authority),
+                    proof(
+                        &old.recovery,
+                        old.epoch,
+                        AccountRole::Authority,
+                        message,
+                        &authority
+                    ),
                     "invalid current recovery authority"
                 );
                 old.check_replacement(next)?;
@@ -180,30 +194,8 @@ fn signature(value: &Value) -> Result<Frame> {
     decode_hex(value.as_str().context(BAD_HEX)?)
 }
 
-fn proof(keys: &Keys, epoch: u64, role: &[u8], message: &[u8], frame: &Frame) -> bool {
-    let epoch = epoch.to_be_bytes();
-    let Some(proofs) = frame
-        .strip_prefix(FRAME)
-        .and_then(|f| f.strip_prefix(&epoch))
-    else {
-        return false;
-    };
-    let (Ok(role_len), Ok(message_len)) = (u8::try_from(role.len()), u32::try_from(message.len()))
-    else {
-        return false;
-    };
-    let transcript = [
-        b"XIAN-ACCOUNT-TX\0\x01\x01".as_slice(),
-        &[role_len],
-        role,
-        &epoch,
-        &keys.ed,
-        &keys.pq,
-        &message_len.to_be_bytes(),
-        message,
-    ]
-    .concat();
-    verify_account_components(&keys.ed, &keys.pq, &transcript, proofs)
+fn proof(keys: &Keys, epoch: u64, role: AccountRole, message: &[u8], frame: &Frame) -> bool {
+    verify_account_proof(&keys.ed, &keys.pq, epoch, role, message, frame)
 }
 
 fn enroll(sender: &Value, message: &[u8], auth: &Value, next: &Record) -> Result<()> {

@@ -9,7 +9,7 @@ from nacl.exceptions import BadSignatureError
 from nacl.signing import VerifyKey
 from xian_accounts import hybrid
 from xian_runtime_types.encoding import decode, decode_wire_numbers
-from xian_vm_core import verify_account_components
+from xian_vm_core import verify_account_proof
 
 from xian.evidence_policy import evidence_checkpoint_height
 from xian.exceptions import TransactionException
@@ -295,6 +295,11 @@ def _payload_bytes(payload):
     return message
 
 
+def _verified(keys, epoch, message, signature, role):
+    """The VM's account proof verifier, the one the native application uses."""
+    return verify_account_proof(keys.ed25519, keys.ml_dsa_65, epoch, role, message, signature)
+
+
 def _verify_spend(payload, auth, current, compact_wire):
     hybrid.exact_dict(auth, {"scheme", "signature"})
     if current is None or auth["scheme"] != hybrid.SCHEME:
@@ -312,9 +317,7 @@ def _verify_spend(payload, auth, current, compact_wire):
             if compact_wire.startswith(hybrid.PAY_MAGIC, end)
             else compact_wire[end:]
         )
-    if not hybrid.verify(
-        current.active, current.epoch, message, signature, verifier=verify_account_components
-    ):
+    if not _verified(current.active, current.epoch, message, signature, "transaction"):
         raise ValueError("invalid hybrid transaction signature")
 
 
@@ -346,23 +349,9 @@ def _verify_transition(payload, auth, current, policy):
             raise ValueError("invalid self-certifying account address or scheme")
     else:
         _verify_authority(auth, sender, message, current, candidate)
-    if not hybrid.verify(
-        candidate.active,
-        candidate.epoch,
-        message,
-        active,
-        role="new_active",
-        verifier=verify_account_components,
-    ):
+    if not _verified(candidate.active, candidate.epoch, message, active, "new_active"):
         raise ValueError("invalid active possession proof")
-    if not hybrid.verify(
-        candidate.recovery,
-        candidate.epoch,
-        message,
-        recovery,
-        role="new_recovery",
-        verifier=verify_account_components,
-    ):
+    if not _verified(candidate.recovery, candidate.epoch, message, recovery, "new_recovery"):
         raise ValueError("invalid recovery possession proof")
 
 
@@ -380,14 +369,7 @@ def _verify_authority(auth, sender, message, current, candidate):
         old_ed = {current.active.ed25519, current.recovery.ed25519}
         old_pq = {current.active.ml_dsa_65, current.recovery.ml_dsa_65}
         signature = hybrid.hex_bytes(auth["signature"], hybrid.AUTH_BYTES)
-        if not hybrid.verify(
-            current.recovery,
-            current.epoch,
-            message,
-            signature,
-            role="authority",
-            verifier=verify_account_components,
-        ):
+        if not _verified(current.recovery, current.epoch, message, signature, "authority"):
             raise ValueError("invalid current recovery authority")
     if any(
         keys.ed25519 in old_ed or keys.ml_dsa_65 in old_pq
