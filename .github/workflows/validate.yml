@@ -33,13 +33,6 @@ jobs:
         with:
           path: xian-abci
 
-      - name: Resolve matching branch ref
-        id: branch-ref
-        env:
-          REF_NAME: ${{ github.head_ref || github.ref_name }}
-        run: |
-          echo "ref=${REF_NAME}" >> "$GITHUB_OUTPUT"
-
       - name: Check out node test inputs
         uses: ./xian-abci/.github/actions/checkout-node-inputs
 
@@ -57,20 +50,10 @@ jobs:
           ref: 124ce2b965121428bf10d16059fd4bb72a52acf7
           path: xian-js
 
-      - name: Use matching dependency branches when available
-        if: steps.branch-ref.outputs.ref != github.event.repository.default_branch && github.ref_type != 'tag'
-        shell: bash
-        env:
-          REF_NAME: ${{ steps.branch-ref.outputs.ref }}
-        run: |
-          set -euo pipefail
-          for repo in xian-contracting xian-configs xian-contracts xian-stack xian-py xian-js; do
-            REMOTE="https://github.com/xian-technology/${repo}"
-            if git ls-remote --exit-code --heads "$REMOTE" "$REF_NAME" >/dev/null 2>&1; then
-              git -C "$repo" fetch --depth=1 origin "$REF_NAME"
-              git -C "$repo" checkout -B "$REF_NAME" FETCH_HEAD
-            fi
-          done
+      - name: Use matching dependency branches
+        uses: ./xian-abci/.github/actions/match-dependency-branches
+        with:
+          repos: xian-contracting xian-configs xian-contracts xian-stack xian-py xian-js
 
       - name: Set up Python 3.14
         uses: actions/setup-python@v6
@@ -153,3 +136,39 @@ jobs:
 
       - name: Validate the Rust node
         run: ./scripts/validate-malachite.sh
+
+  validate-replay:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out xian-abci
+        uses: actions/checkout@v7
+        with:
+          path: xian-abci
+
+      - name: Check out node test inputs
+        uses: ./xian-abci/.github/actions/checkout-node-inputs
+
+      - name: Use matching dependency branches
+        uses: ./xian-abci/.github/actions/match-dependency-branches
+        with:
+          repos: xian-contracting xian-configs xian-contracts xian-stack
+
+      - name: Set up Python 3.14
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+
+      - name: Install uv
+        run: python -m pip install uv
+
+      - name: Install Rust validation tools
+        run: rustup component add clippy rustfmt
+
+      - name: Cache native application builds
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: xian-abci/native-app -> target
+
+      - name: Validate the native replay application
+        working-directory: xian-abci
+        run: ./scripts/validate-replay.sh

@@ -45,7 +45,7 @@ def _chain(home, *, currency=None):
         "currency", currency or (ROOT / "xian-configs/contracts/currency.s.py").read_text()
     )
     driver.set_contract_from_source("con_ping", PING, developer="dev")
-    driver.set(f"currency.balances:{ALICE}", ContractingDecimal("10") ** 18)
+    driver.set(f"currency.balances:{ALICE}", ContractingDecimal(10**18))
     driver.set("chi_cost.S:value", 20)
     driver.set("foundation.owner", "foundation")
     driver.set("validators.active_validators", ["validator"])

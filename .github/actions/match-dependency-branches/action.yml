@@ -1,0 +1,24 @@
+name: Use matching dependency branches
+description: On a feature branch, check out each sibling repository's branch of the same name when it exists.
+inputs:
+  repos:
+    description: Space-separated sibling repositories, already checked out at their pins.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Use matching dependency branches when available
+      if: (github.head_ref || github.ref_name) != github.event.repository.default_branch && github.ref_type != 'tag'
+      shell: bash
+      env:
+        REF_NAME: ${{ github.head_ref || github.ref_name }}
+        REPOS: ${{ inputs.repos }}
+      run: |
+        set -euo pipefail
+        for repo in $REPOS; do
+          REMOTE="https://github.com/xian-technology/${repo}"
+          if git ls-remote --exit-code --heads "$REMOTE" "$REF_NAME" >/dev/null 2>&1; then
+            git -C "$repo" fetch --depth=1 origin "$REF_NAME"
+            git -C "$repo" checkout -B "$REF_NAME" FETCH_HEAD
+          fi
+        done
