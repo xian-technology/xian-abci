@@ -431,6 +431,11 @@ def hidden():
         driver.flush_full()
 
     def test_execute_native_token_factory_deploys_child_contract(self):
+        for options in ({}, {"enable_permits": True}):
+            with self.subTest(options=options):
+                self.check_factory_deployment(options)
+
+    def check_factory_deployment(self, options):
         driver = Driver(vm_profile="xian_vm_v2")
         self.addCleanup(driver.close)
         driver.flush_full()
@@ -462,6 +467,7 @@ def hidden():
                 "initial_supply": 42,
                 "initial_holder": "bob",
                 "operator_address": "carol",
+                **options,
             },
             environment={
                 "now": Datetime(2026, 4, 12, 12, 0),
@@ -475,7 +481,10 @@ def hidden():
         )
 
         self.assertEqual(output.status_code, 0)
-        self.assertIn("con_demo_token.__source__", output.writes)
+        self.assertEqual(
+            "def permit(" in output.writes["con_demo_token.__source__"],
+            options.get("enable_permits", False),
+        )
         self.assertIn("con_demo_token.__xian_ir_v1__", output.writes)
         self.assertEqual(output.writes["con_demo_token.balances:bob"], 42)
         self.assertEqual(
