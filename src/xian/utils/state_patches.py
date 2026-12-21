@@ -20,7 +20,7 @@ from xian.account_registry import (
     validate_transition_budget,
 )
 from xian.evidence_policy import EVIDENCE_POLICY_KEY, UNBONDING_PERIOD_KEY, validated_unbonding_days
-from xian.execution_policy import EXECUTION_POLICY_KEY, VM_EXECUTION_MODE
+from xian.execution_policy import EXECUTION_POLICY_KEY, GOVERNANCE_CONTRACT, VM_EXECUTION_MODE
 from xian.fee_policy import (
     CHI_MINIMUMS_KEY,
     CHI_RATE_KEY,
@@ -33,7 +33,7 @@ from xian.runtime_features import require_runtime_feature_support, runtime_featu
 from xian.utils.encoding import hash_bytes
 
 STATE_PATCH_BUNDLE_VERSION = 1
-DEFAULT_GOVERNANCE_CONTRACT = "governance"
+DEFAULT_GOVERNANCE_CONTRACT = GOVERNANCE_CONTRACT
 PATCH_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{2,127}$")
 
 

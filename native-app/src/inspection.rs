@@ -10,8 +10,7 @@ use xian_vm_core::{
 };
 
 use crate::{
-    admission::policy,
-    store,
+    protocol, store,
     system::{evidence, field, get, number},
 };
 
@@ -21,6 +20,8 @@ pub struct Inspection {
     pub app_hash: String,
     pub block_id: String,
     pub time_nanos: i128,
+    /// The protocol the snapshot height ran under.
+    pub protocol: u32,
 }
 
 /// Like Python bytes.fromhex, accept ASCII whitespace *between* byte pairs.
@@ -68,7 +69,8 @@ pub fn inspect(lmdb: &Path) -> Result<Inspection> {
         },
     )?);
     let view = StateView::new(env.clone(), Default::default());
-    policy::validate_execution(&view)?;
+    let schedule = protocol::committed(&view)?;
+    schedule.check_genesis(true)?;
     // Python's inspector accepts extra fields and different key orders.
     // Marker::decode additionally enforces byte identity for live commits.
     let marker = get(&view, store::LATEST_KEY)?;
@@ -80,10 +82,13 @@ pub fn inspect(lmdb: &Path) -> Result<Inspection> {
         root.root_hash() == app_hash.as_slice(),
         "snapshot application root mismatch"
     );
+    // A verified snapshot must still be runnable at its next height, as at startup.
+    protocol::runnable(&schedule, height.try_into()?)?;
     Ok(Inspection {
         height,
         app_hash: hex::encode(root.root_hash()),
         block_id: hex::encode(block_id),
         time_nanos,
+        protocol: schedule.protocol_at(height.try_into()?),
     })
 }

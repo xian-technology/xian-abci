@@ -13,7 +13,7 @@ from uuid import uuid4
 
 import asyncpg
 
-from xian.execution_policy import current_execution_policy
+from schedule_support import genesis_schedule, genesis_schedule_text
 from xian.node_setup import genesis_sha256
 from xian.services.bds import sql
 from xian.services.bds.bds import BDS, BdsHistoryError
@@ -36,7 +36,7 @@ def _chain_genesis(first_height=1):
         "chain_id": "test-chain",
         "initial_height": str(first_height),
         "abci_genesis": {
-            "genesis": [{"key": "__execution_policy", "value": current_execution_policy()}]
+            "genesis": [{"key": "__execution_policy", "value": genesis_schedule()}]
         },
     }
 
@@ -50,6 +50,7 @@ def _block_row(height, block_hash, app_hash, now):
         "tx_count": 1,
         "app_hash": app_hash,
         "created_at": now,
+        "protocol": 1,
     }
 
 
@@ -148,8 +149,11 @@ class _FakeBlockSource:
     async def block(self, height: int) -> dict:
         return self.blocks[height]
 
-    async def execution_policy(self) -> dict:
-        return current_execution_policy()
+    async def execution_schedule(self) -> str:
+        return genesis_schedule_text()
+
+    async def latest_height(self) -> int:
+        return max(self.blocks, default=0)
 
     async def block_results(self, height: int) -> dict:
         return {"height": str(height), "app_hash": base64.b64encode(bytes(range(32))).decode()}
@@ -192,6 +196,7 @@ class BdsSnapshotRecoveryTests(unittest.IsolatedAsyncioTestCase):
         block = BdsBlockPayload(
             block_meta={"height": 1, "hash": "BLOCK-1", "nanos": 1},
             app_hash="APP-1",
+            protocol=1,
             block_time=datetime.now(UTC),
             transactions=transactions,
         )
@@ -222,6 +227,7 @@ class BdsSnapshotRecoveryTests(unittest.IsolatedAsyncioTestCase):
             BdsBlockPayload(
                 block_meta={"height": height, "hash": f"BLOCK-{height}", "nanos": height},
                 app_hash=f"APP-{height}",
+                protocol=1,
                 block_time=datetime.now(UTC),
                 transactions=[BdsTransactionPayload(0, {"payload": payload}, payload, receipt)],
             )
@@ -286,6 +292,7 @@ class BdsSnapshotRecoveryTests(unittest.IsolatedAsyncioTestCase):
         block = BdsBlockPayload(
             block_meta={"height": 1, "hash": "BLOCK-1", "nanos": 1},
             app_hash="APP-1",
+            protocol=1,
             block_time=datetime.now(UTC),
             transactions=[BdsTransactionPayload(0, {"payload": payload}, payload, receipt)],
         )
@@ -341,6 +348,7 @@ def balance_of(address): return balances[address]
         block = BdsBlockPayload(
             block_meta={"height": 1, "hash": "BLOCK-1", "nanos": 1},
             app_hash="APP-1",
+            protocol=1,
             block_time=datetime.now(UTC),
             state_patch_hash="PATCH-1",
             state_patches=[{"changes": [{"key": key, "value": updated}]}],
@@ -465,6 +473,7 @@ def balance_of(address): return balances[address]
         block = BdsBlockPayload(
             block_meta={"height": 1, "hash": "BLOCK-1", "nanos": 1},
             app_hash="APP-1",
+            protocol=1,
             block_time=datetime.now(UTC),
         )
         self.assertTrue(await self.bds.persist_block(block))
@@ -575,11 +584,6 @@ def balance_of(address): return balances[address]
             "bds_meta": [
                 {"key": "genesis_sha256", "value": genesis_sha256(genesis), "updated_at": now},
                 {"key": "schema_version", "value": str(sql.SCHEMA_VERSION), "updated_at": now},
-                {
-                    "key": "execution_policy",
-                    "value": json.dumps(current_execution_policy()),
-                    "updated_at": now,
-                },
             ],
             "blocks": [
                 _block_row(0, "GENESIS", "GENESIS", now),
@@ -635,11 +639,6 @@ class BdsSnapshotTests(unittest.IsolatedAsyncioTestCase):
         rows = {
             "bds_meta": [
                 {"key": "schema_version", "value": str(sql.SCHEMA_VERSION), "updated_at": now},
-                {
-                    "key": "execution_policy",
-                    "value": json.dumps(current_execution_policy()),
-                    "updated_at": now,
-                },
             ],
         }
         bds = _FakeBds(
@@ -664,11 +663,6 @@ class BdsSnapshotTests(unittest.IsolatedAsyncioTestCase):
         rows = {
             "bds_meta": [
                 {"key": "schema_version", "value": str(sql.SCHEMA_VERSION), "updated_at": now},
-                {
-                    "key": "execution_policy",
-                    "value": json.dumps(current_execution_policy()),
-                    "updated_at": now,
-                },
             ],
             "blocks": [
                 _block_row(0, "GENESIS", "GENESIS", now),
@@ -733,11 +727,6 @@ class BdsSnapshotTests(unittest.IsolatedAsyncioTestCase):
         rows_by_table = {
             "bds_meta": [
                 {"key": "genesis_sha256", "value": genesis_sha256(genesis), "updated_at": now},
-                {
-                    "key": "execution_policy",
-                    "value": json.dumps(current_execution_policy()),
-                    "updated_at": datetime(2026, 1, 1, tzinfo=UTC),
-                },
                 {
                     "key": "schema_version",
                     "value": str(sql.SCHEMA_VERSION),
@@ -911,7 +900,6 @@ class BdsSnapshotTests(unittest.IsolatedAsyncioTestCase):
                 json.dumps(
                     {
                         "snapshot_format_version": SNAPSHOT_FORMAT_VERSION,
-                        "execution_policy": current_execution_policy(),
                         "schema_version": sql.SCHEMA_VERSION,
                         "tables": {},
                     }
@@ -956,7 +944,6 @@ class BdsSnapshotTests(unittest.IsolatedAsyncioTestCase):
                 json.dumps(
                     {
                         "snapshot_format_version": SNAPSHOT_FORMAT_VERSION,
-                        "execution_policy": current_execution_policy(),
                         "schema_version": sql.SCHEMA_VERSION,
                         "indexed": status["indexed"],
                         "tables": {},

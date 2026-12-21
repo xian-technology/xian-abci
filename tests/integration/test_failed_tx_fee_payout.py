@@ -77,7 +77,7 @@ def chain(tmp_path):
     driver.set("validators.powers:val2", 3)
     driver.set("rewards.S:value", [ContractingDecimal(part) for part in SPLIT])
     driver.commit()
-    processor = TxProcessor(client=client)
+    processor = TxProcessor(client=client, protocol=1)
 
     def execute(txs, policy):
         responses = processor.process_block(

@@ -41,7 +41,7 @@ class TestStateRollback(unittest.TestCase):
         self.client = ContractingClient(vm_profile="xian_vm_v2", driver=self.driver)
         self.addCleanup(self.client.close)
         self.client.flush()
-        self.txp = TxProcessor(client=self.client)
+        self.txp = TxProcessor(client=self.client, protocol=1)
         base_dir = Path(__file__).resolve().parent / "contracts/rollback"
         with open(f"{base_dir}/con_mutable_map.py") as f:
             code = f.read()

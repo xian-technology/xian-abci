@@ -6,10 +6,11 @@ from nacl.signing import SigningKey
 from xian_compiler_core import CompilerError
 
 from xian.evidence_policy import EVIDENCE_POLICY_KEY, EvidencePolicy
-from xian.execution_policy import EXECUTION_POLICY_KEY, current_execution_policy
+from xian.execution_policy import EXECUTION_POLICY_KEY
 from xian.state_export import build_exported_state, import_state
 from xian.state_root import StateRootCache, compute_exported_state_root
 from xian.validators import CONSENSUS_VALIDATORS_KEY, ValidatorHandler
+from schedule_support import genesis_schedule
 
 INCUMBENT = SigningKey(bytes([1]) * 32).verify_key.encode().hex()
 REPLACEMENT = SigningKey(bytes([2]) * 32).verify_key.encode().hex()
@@ -22,7 +23,7 @@ def handler(driver):
 def test_effective_set_survives_commit_restart_and_state_export_import(tmp_path):
     original = tmp_path / "original"
     with Driver(vm_profile="xian_vm_v2", storage_home=original) as driver:
-        driver.set(EXECUTION_POLICY_KEY, current_execution_policy())
+        driver.set(EXECUTION_POLICY_KEY, genesis_schedule())
         driver.set(EVIDENCE_POLICY_KEY, EvidencePolicy.seed(7, nanos=1).to_state())
         driver.set("validators.active_validators", [INCUMBENT])
         driver.commit()
@@ -113,6 +114,7 @@ def test_foreign_contract_cannot_write_effective_consensus_metadata(tmp_path):
                 "entry": ("con_forgery", "write"),
             },
             meter=False,
+            protocol=1,
         )
         assert result.status_code == 1
         assert result.writes == {}

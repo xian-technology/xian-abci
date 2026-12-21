@@ -178,7 +178,7 @@ def _check_sequence(operations):
     with tempfile.TemporaryDirectory(prefix="xian-vm-processor-model-") as tmpdir:
         with ContractingClient(vm_profile="xian_vm_v2", storage_home=Path(tmpdir)) as client:
             _deploy_probe(client)
-            processor = TxProcessor(client=client)
+            processor = TxProcessor(client=client, protocol=1)
             model = ProcessorProbeModel()
             deployment_state = client.raw_driver.items()
             for offset, (function, kwargs) in enumerate(operations, start=1):

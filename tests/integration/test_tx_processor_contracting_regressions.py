@@ -88,7 +88,7 @@ def test_failed_contract_transaction_does_not_apply_contract_writes(tmp_path, re
     request.addfinalizer(client.close)
     client.flush()
     client.submit(EXCEPTION_SOURCE, name="con_exception")
-    processor = TxProcessor(client=client)
+    processor = TxProcessor(client=client, protocol=1)
 
     prior_balance = client.raw_driver.get("con_exception.balances:stu")
 
@@ -107,7 +107,7 @@ def test_successful_contract_transaction_applies_contract_writes(tmp_path, reque
     request.addfinalizer(client.close)
     client.flush()
     client.submit(CURRENCY_SOURCE, name="con_currency")
-    processor = TxProcessor(client=client)
+    processor = TxProcessor(client=client, protocol=1)
 
     prior_balance = client.raw_driver.get("con_currency.balances:stu")
 

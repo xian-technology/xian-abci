@@ -15,6 +15,7 @@ struct TestChain {
     commits: Option<watch::Sender<u64>>,
     // Block and transaction reads wait for a permit here.
     held_reads: Option<Arc<Semaphore>>,
+    protocol: Option<crate::protocol::ProtocolInfo>,
 }
 
 impl TestChain {
@@ -44,6 +45,11 @@ impl RpcBackend for TestChain {
             }),
             ..NodeStatus::default()
         })
+    }
+
+    async fn protocol_info(&self, height: u64) -> Option<crate::protocol::ProtocolInfo> {
+        assert_eq!(height, 9, "the latest committed height");
+        self.protocol.clone()
     }
 
     async fn readiness(&self) -> Result<Value, RpcError> {
@@ -1126,4 +1132,56 @@ async fn store_integrity_failures_are_one_counter_family_labelled_by_reader() {
         );
     }
     assert_eq!(output.lines().last(), Some("# EOF"));
+}
+
+fn upgrade_pending() -> TestChain {
+    let status = br#"{"committed_height":9,"next_height":10,"next_upgrade":{"from_height":20000,"proposal_id":7,"protocol":2,"supported":false},"protocol":1,"stop":null,"supported":true,"supported_protocols":[1],"upgrade_required":true}"#;
+    TestChain {
+        protocol: Some(crate::protocol::ProtocolInfo::from_query(0, "dict", status).unwrap()),
+        ..TestChain::default()
+    }
+}
+
+async fn read(service: Router, path: &str) -> String {
+    let response = service
+        .oneshot(Request::get(path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), MAX_BODY_BYTES)
+        .await
+        .unwrap();
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+#[tokio::test]
+async fn status_reports_the_application_protocol_schedule() {
+    let output = read(router(Arc::new(upgrade_pending())), "/status").await;
+    let status: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(
+        status["result"]["protocol_info"],
+        json!({"protocol":1,"supported_protocols":[1],
+               "next_upgrade_height":"20000","next_upgrade_protocol":2,
+               "next_upgrade_supported":false,"upgrade_required":true})
+    );
+    let unknown = call(Request::get("/status").body(Body::empty()).unwrap()).await;
+    assert!(unknown["result"]["protocol_info"].is_null());
+    assert!(unknown["result"].get("protocol_info").is_some());
+}
+
+#[tokio::test]
+async fn protocol_gauges_follow_the_application_schedule() {
+    let output = read(metrics_router(Arc::new(upgrade_pending())), "/metrics").await;
+    for line in [
+        "xian_protocol 1",
+        "xian_protocol_upgrade_height 20000",
+        "xian_protocol_upgrade_supported 0",
+        "# TYPE xian_protocol gauge",
+    ] {
+        assert_eq!(output.lines().filter(|l| *l == line).count(), 1, "{line}");
+    }
+    assert_eq!(output.lines().last(), Some("# EOF"));
+    // Without an application answer the gauges are absent, not zero.
+    let output = read(metrics_router(Arc::new(TestChain::default())), "/metrics").await;
+    assert!(!output.contains("xian_protocol"));
 }

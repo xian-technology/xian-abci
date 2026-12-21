@@ -69,8 +69,8 @@ from xian.evidence_policy import (
 from xian.execution_engine import build_vm_runtime
 from xian.execution_policy import (
     VM_EXECUTION_MODE,
-    current_execution_policy,
     initialize_execution_policy,
+    next_protocol,
     validate_genesis_execution_policy,
     validate_persisted_execution_policy,
 )
@@ -146,10 +146,11 @@ class Xian:
         genesis_accounts = validate_genesis_execution_policy(self.genesis)
         self.strict_accounts = genesis_accounts is not None and genesis_accounts.version == 2
         self.genesis_evidence_policy = validate_genesis_evidence_policy(self.genesis)
+        # Refuses state this build cannot run on: exit 86 before the socket opens.
         validate_persisted_execution_policy(constants.STORAGE_HOME)
         self.execution_runtime = build_vm_runtime()
         self.execution_mode = self.execution_runtime.mode
-        initialize_execution_policy(constants.STORAGE_HOME)
+        initialize_execution_policy(constants.STORAGE_HOME, self.genesis)
         self.client = ContractingClient(
             vm_profile=VM_EXECUTION_MODE,
             storage_home=constants.STORAGE_HOME,
@@ -271,7 +272,7 @@ class Xian:
                     "chain_id": self.chain_id,
                     "node_name": constants.NODE_HOME.name,
                     "software_version": software_version,
-                    **current_execution_policy(),
+                    "protocol": self.tx_processor.protocol,
                     "execution_mode": self.execution_mode,
                     "bds_enabled": self.bds_enabled,
                     "tx_fee_mode": self.tx_fee_policy.mode,
@@ -329,7 +330,10 @@ class Xian:
             client=self.client,
             profiler=self.profiler,
             trace_logging=self.transaction_trace_debug_logging,
+            protocol=next_protocol(self.client.raw_driver),
         )
+        # The height of the last warning about an unsupported upcoming protocol.
+        self.upgrade_warned_at = None
 
     @classmethod
     async def create(cls, constants=Constants()):

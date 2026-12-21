@@ -7,7 +7,6 @@ from typing import Any
 
 from xian_runtime_types.encoding import decode_wire_numbers
 
-from xian.execution_policy import current_execution_policy, validate_execution_policy
 from xian.services.bds.serializer import canonical_json_value as _canonical_json_value
 
 
@@ -19,21 +18,33 @@ class BdsTransactionPayload:
     tx_result: dict[str, Any]
 
 
+SPOOL_FORMAT_VERSION = 3
+
+
+def _protocol(value) -> int:
+    if type(value) is not int or value < 1:
+        raise ValueError("BDS block payload requires the protocol the block ran under")
+    return value
+
+
 @dataclass(slots=True, frozen=True)
 class BdsBlockPayload:
     block_meta: dict[str, Any]
     block_time: datetime
     app_hash: str
+    # The protocol the block ran under (``schedule_protocol_at``).
+    protocol: int
     transactions: list[BdsTransactionPayload] = field(default_factory=list)
     state_patches: list[dict[str, Any]] = field(default_factory=list)
     state_patch_hash: str | None = None
-    execution_policy: dict[str, str] = field(default_factory=current_execution_policy)
+
+    def __post_init__(self):
+        _protocol(self.protocol)
 
     def to_spool_dict(self) -> dict[str, Any]:
-        validate_execution_policy(self.execution_policy)
         return {
-            "version": 2,
-            "execution_policy": dict(self.execution_policy),
+            "version": SPOOL_FORMAT_VERSION,
+            "protocol": self.protocol,
             "block_meta": _canonical_json_value(self.block_meta),
             "block_time": self.block_time.astimezone(UTC).isoformat(),
             "app_hash": self.app_hash,
@@ -52,11 +63,10 @@ class BdsBlockPayload:
 
     @classmethod
     def from_spool_dict(cls, data: dict[str, Any]) -> BdsBlockPayload:
-        if data.get("version") != 2:
+        if data.get("version") != SPOOL_FORMAT_VERSION:
             raise ValueError("unsupported BDS spool format version")
-        validate_execution_policy(data.get("execution_policy"))
         return cls(
-            execution_policy=dict(data["execution_policy"]),
+            protocol=_protocol(data.get("protocol")),
             block_meta=decode_wire_numbers(data["block_meta"]),
             block_time=datetime.fromisoformat(data["block_time"]),
             app_hash=data["app_hash"],

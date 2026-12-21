@@ -30,6 +30,9 @@ from contracting.local import ContractingClient
 from fee_probe_support import charged_chi
 from xian_runtime_types.decimal import ContractingDecimal
 
+from schedule_support import genesis_schedule
+
+from xian.execution_policy import EXECUTION_POLICY_KEY
 from xian.fee_policy import TxFeePolicy
 from xian.processor import TxProcessor
 from xian.simulator import TransactionSimulator
@@ -92,9 +95,10 @@ def _setup(home):
     driver.set("foundation.owner", "foundation")
     driver.set("validators.active_validators", ["validator"])
     driver.set("rewards.S:value", [ContractingDecimal("0.7"), 0, 0, ContractingDecimal("0.3")])
+    driver.set(EXECUTION_POLICY_KEY, genesis_schedule())
     driver.commit()
     simulator = TransactionSimulator(client=client, chain_id=CHAIN_ID)
-    return client, TxProcessor(client=client), simulator
+    return client, TxProcessor(client=client, protocol=1), simulator
 
 
 def _block_meta(height):
@@ -301,10 +305,11 @@ def _transfer_chain(home, *, rate, balance):
     driver.set("foundation.owner", "foundation")
     driver.set("validators.active_validators", ["validator"])
     driver.set("rewards.S:value", [ContractingDecimal("0.7"), 0, 0, ContractingDecimal("0.3")])
+    driver.set(EXECUTION_POLICY_KEY, genesis_schedule())
     driver.commit()
     return (
         client,
-        TxProcessor(client=client),
+        TxProcessor(client=client, protocol=1),
         TransactionSimulator(client=client, chain_id=CHAIN_ID),
     )
 

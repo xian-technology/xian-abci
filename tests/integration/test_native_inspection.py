@@ -15,9 +15,10 @@ from xian.evidence_policy import (
     UNBONDING_PERIOD_KEY,
     EvidencePolicy,
 )
-from xian.execution_policy import EXECUTION_POLICY_KEY, current_execution_policy
+from xian.execution_policy import EXECUTION_POLICY_KEY
 from xian.node_store import inspect_malachite_lmdb
 from xian.state_root import HASHED_NODE_KEYS, HASHED_NODE_PREFIXES, StateRootCache, stored_bytes
+from schedule_support import genesis_schedule
 
 BINARY = os.environ.get("XIAN_REPLAY_BIN")
 pytestmark = pytest.mark.skipif(not BINARY, reason="Use scripts/validate-replay.sh")
@@ -28,7 +29,7 @@ POLICY = EvidencePolicy.seed(1, nanos=NANOS).to_state()
 
 def committed_rows(state=None):
     rows = {
-        EXECUTION_POLICY_KEY: current_execution_policy(),
+        EXECUTION_POLICY_KEY: genesis_schedule(),
         EVIDENCE_POLICY_KEY: POLICY,
         UNBONDING_PERIOD_KEY: 1,
         "demo.value": 7,
@@ -106,7 +107,6 @@ def test_native_inspection_normalizes_hex_like_python(tmp_path):
     rows = committed_rows(
         {
             UNBONDING_PERIOD_KEY: None,
-            EXECUTION_POLICY_KEY: dict(reversed(current_execution_policy().items())),
         }
     )
     marker = rows[Constants.LATEST_BLOCK_KEY]
@@ -130,11 +130,16 @@ def test_native_inspection_checkpoint_bounds(tmp_path, nanos):
 @pytest.mark.parametrize(
     ("key", "value", "reason"),
     [
-        (EXECUTION_POLICY_KEY, None, "execution policy"),
+        (EXECUTION_POLICY_KEY, None, "execution schedule"),
         (
             EXECUTION_POLICY_KEY,
-            {**current_execution_policy(), "gas_schedule": "old"},
-            "execution policy",
+            dict(reversed(genesis_schedule().items())),
+            "execution schedule is not in canonical form",
+        ),
+        (
+            EXECUTION_POLICY_KEY,
+            {**genesis_schedule(), "gas_schedule": "old"},
+            "execution schedule",
         ),
         (EVIDENCE_POLICY_KEY, None, "missing its evidence policy"),
         (EVIDENCE_POLICY_KEY, {**POLICY, "version": 1}, "noncanonical evidence policy"),
@@ -220,3 +225,27 @@ def test_native_inspection_rejects_non_lmdb(tmp_path):
     path.mkdir()
     (path / "data.mdb").write_bytes(b"not an LMDB")
     assert_rejected(path, "MDB_INVALID", error=LMDBError)
+
+
+def test_native_inspection_reports_the_protocol_and_refuses_an_unsupported_next_height(tmp_path):
+    schedule = genesis_schedule()
+    entry = {**schedule["entries"][0], "from_height": 124, "protocol": 3, "proposal_id": 1}
+    entry["components"] = {**entry["components"], "gas_schedule": "xvm-gas-8-test-3"}
+    rows = committed_rows(
+        {EXECUTION_POLICY_KEY: {**schedule, "entries": [*schedule["entries"], entry]}}
+    )
+    path = write_copy(tmp_path, rows)
+    with pytest.raises(SystemExit) as stopped:
+        inspect_malachite_lmdb(path)
+    assert stopped.value.code == 86
+    result = inspect_native(path)
+    assert result.returncode == 86
+    assert result.stdout == ""
+    assert f"protocol stop: {stopped.value.message}" in result.stderr
+    entry["from_height"] = 125
+    rows = committed_rows(
+        {EXECUTION_POLICY_KEY: {**schedule, "entries": [*schedule["entries"], entry]}}
+    )
+    (tmp_path / "later").mkdir()
+    assert_matches(write_copy(tmp_path / "later", rows))
+    assert json.loads(inspect_native(tmp_path / "later/copied lmdb").stdout)["protocol"] == 1

@@ -1,9 +1,29 @@
 use anyhow::{Result, bail};
 use std::path::Path;
+use xian_vm_core::protocols::PROTOCOL_STOP_EXIT_CODE;
 
 fn main() -> Result<()> {
+    let result = run();
+    // A height this build cannot run ends every command the same way, so
+    // supervisors and operators can tell an upgrade stop from a failure.
+    if let Some(stop) = result
+        .as_ref()
+        .err()
+        .and_then(xian_replay::protocol::stop_of)
+    {
+        eprintln!("ERROR {stop}");
+        std::process::exit(PROTOCOL_STOP_EXIT_CODE);
+    }
+    result
+}
+
+fn run() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match args.as_slice() {
+        [command] if command == "--version" => {
+            print!("{}", xian_replay::version());
+            Ok(())
+        }
         [command, home] if command == "serve" => xian_replay::serve(Path::new(home)),
         [home] => xian_replay::run(Path::new(home)),
         [command, genesis, home] if command == "init" => {
@@ -20,7 +40,8 @@ fn main() -> Result<()> {
         }
         _ => bail!(
             "usage: xian-replay (init|init-snapshot) GENESIS HOME | \
-             xian-replay [serve|check-home] HOME | xian-replay --inspect-malachite-lmdb PATH"
+             xian-replay [serve|check-home] HOME | xian-replay --inspect-malachite-lmdb PATH | \
+             xian-replay --version"
         ),
     }
 }

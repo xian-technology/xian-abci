@@ -61,7 +61,7 @@ def test_the_transaction_seed_reaches_the_random_syscalls(tmp_path, policy):
     with Driver(vm_profile="xian_vm_v2", storage_home=tmp_path) as driver:
         driver.set_contract_from_source("con_rng", SOURCE, owner=None)
         driver.commit()
-        processor = TxProcessor(SimpleNamespace(raw_driver=driver))
+        processor = TxProcessor(SimpleNamespace(raw_driver=driver), protocol=1)
         draws = []
         for signature in ("signature-one", "signature-two"):
             tx = _tx(signature)

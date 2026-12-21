@@ -4,7 +4,7 @@ import pytest
 from contracting.storage.driver import Driver
 
 from xian.evidence_policy import DAY_NS, EVIDENCE_POLICY_KEY, EvidencePolicy, stage_evidence_policy
-from xian.execution_policy import current_execution_policy
+from schedule_support import genesis_schedule
 from xian.state_root import compute_driver_state_root
 
 
@@ -121,7 +121,7 @@ def _pending_export_fixture():
         "nanos": point,
         "genesis": [
             {"key": EVIDENCE_POLICY_KEY, "value": policy.to_state()},
-            {"key": "__execution_policy", "value": current_execution_policy()},
+            {"key": "__execution_policy", "value": genesis_schedule()},
             {"key": "validators.active_validators", "value": [validator]},
             {"key": "validators.__consensus__", "value": {validator: 10}},
         ],

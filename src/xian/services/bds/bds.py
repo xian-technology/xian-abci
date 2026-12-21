@@ -16,12 +16,9 @@ from typing import Any, NamedTuple
 
 from loguru import logger
 from xian_runtime_types.encoding import decode_wire_numbers
+from xian_vm_core import schedule_protocol_at
 
-from xian.execution_policy import (
-    current_execution_policy,
-    validate_execution_policy,
-    validate_genesis_execution_policy,
-)
+from xian.execution_policy import genesis_schedule_text, validate_genesis_execution_policy
 from xian.node_setup import genesis_sha256
 from xian.perf import NoopPerfTracker
 from xian.services.bds import market_sql, sql
@@ -491,7 +488,6 @@ class BDS:
                     height,
                     self._genesis_sha256,
                     str(sql.SCHEMA_VERSION),
-                    json.dumps(current_execution_policy(), sort_keys=True),
                     *identity,
                 ),
             )
@@ -890,8 +886,6 @@ class BDS:
                 "a compatible BDS snapshot before starting the current runtime"
             )
 
-        if has_meta:
-            await self.validate_storage_policy()
         async with self.db.acquire() as connection, connection.transaction():
             await self._create_schema(connection)
 
@@ -901,19 +895,6 @@ class BDS:
             await connection.execute(statement)
         now = utc_datetime(datetime.now())
         await connection.execute(sql.upsert_schema_version(), str(sql.SCHEMA_VERSION), now)
-        await connection.execute(
-            sql.upsert_execution_policy(),
-            json.dumps(current_execution_policy(), sort_keys=True),
-            now,
-        )
-
-    async def validate_storage_policy(self) -> None:
-        raw = await self.db.fetchval(sql.select_execution_policy())
-        try:
-            policy = json.loads(raw) if raw is not None else None
-        except (TypeError, ValueError) as exc:
-            raise ValueError("invalid BDS execution policy") from exc
-        validate_execution_policy(policy)
 
     @staticmethod
     def _schema_statements() -> tuple[str, ...]:
@@ -957,7 +938,6 @@ class BDS:
 
     async def process_genesis_block(self, genesis: dict):
         validate_genesis_execution_policy(genesis)
-        await self.validate_storage_policy()
         start_time = timer()
         block = genesis["abci_genesis"]
         # Match stage_genesis_state: reward entries are the final writes.
@@ -975,6 +955,7 @@ class BDS:
                     1,
                     GENESIS_BLOCK_HASH,
                     block_time,
+                    schedule_protocol_at(genesis_schedule_text(genesis), 0),
                 )
                 if inserted_height is None:
                     await _verify_indexed_genesis(connection, genesis)
@@ -1040,8 +1021,6 @@ class BDS:
         logger.debug(f"Saved genesis block to BDS in {timer() - start_time:.3f} seconds")
 
     async def persist_block(self, payload: BdsBlockPayload) -> bool:
-        validate_execution_policy(payload.execution_policy)
-        await self.validate_storage_policy()
         start_time = timer()
         created_at = utc_datetime(payload.block_time)
         height = payload.block_meta["height"]
@@ -1074,6 +1053,7 @@ class BDS:
                         len(payload.transactions),
                         payload.app_hash,
                         created_at,
+                        payload.protocol,
                     )
                     if inserted_height is None:
                         return await self._matches_indexed_block(

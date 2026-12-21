@@ -19,7 +19,7 @@ from xian.account_registry import COMPACT_PREFIX
 from xian.constants import Constants
 from xian.execution_policy import (
     VM_EXECUTION_MODE,
-    validate_execution_policy,
+    canonical_schedule_text,
     validate_genesis_execution_policy,
 )
 from xian.node_defaults import DEFAULT_RPC_URL
@@ -37,7 +37,7 @@ from xian.utils.state_patches import StatePatchManager, resolve_state_patch_dir
 
 
 class RpcBlockSource(Protocol):
-    async def execution_policy(self) -> dict[str, Any]: ...
+    async def execution_schedule(self) -> str: ...
 
     async def latest_height(self) -> int: ...
 
@@ -53,9 +53,9 @@ class RpcBlockSource(Protocol):
 async def _validate_source_policies(
     block_source: RpcBlockSource, trusted_block_source: RpcBlockSource | None
 ) -> None:
-    validate_execution_policy(await block_source.execution_policy())
+    await block_source.execution_schedule()
     if trusted_block_source is not None:
-        validate_execution_policy(await trusted_block_source.execution_policy())
+        await trusted_block_source.execution_schedule()
 
 
 def _rpc_timestamp(value: str) -> Timestamp:
@@ -108,17 +108,18 @@ class MalachiteRpcClient:
             raise ValueError(f"Malachite {path} {params or {}}: {payload['error']}")
         return payload["result"]
 
-    async def execution_policy(self) -> dict[str, Any]:
-        result = await self._get("abci_query", {"path": '"/get/__execution_policy"'})
+    async def execution_schedule(self) -> str:
+        """The node's committed execution schedule, as its stored text."""
+        result = await self._get("abci_query", {"path": '"/execution_schedule"'})
         response = result.get("response")
         if not isinstance(response, dict) or response.get("code") != 0:
-            raise ValueError("RPC execution policy query failed")
+            raise ValueError("RPC execution schedule query failed")
         value = response.get("value")
         if not isinstance(value, str) or not value:
-            raise ValueError("RPC execution policy is missing")
-        policy = json.loads(base64.b64decode(value, validate=True))
-        validate_execution_policy(policy)
-        return policy
+            raise ValueError("RPC execution schedule is missing")
+        text = canonical_schedule_text(json.loads(base64.b64decode(value, validate=True)))
+        xian_vm_core.schedule_check_genesis(text, checkpoint=True)
+        return text
 
     async def latest_height(self) -> int:
         status = await self._get("status")
@@ -255,7 +256,22 @@ class BdsReindexer:
         self._read_committed_block = read_committed_block or self._read_block_and_results
         self.archive_checkpoint_height = archive_checkpoint_height
         self._policy_validated = False
+        # The source's schedule and the last height it answers for.
+        self._schedule: tuple[str, int] | None = None
         self.profiler = profiler or NoopPerfTracker()
+
+    async def _block_protocol(self, height: int) -> int:
+        """The protocol block ``height`` ran under, from the source's schedule.
+
+        A schedule committed at height ``c`` is final up to ``c`` plus the
+        cancel cutoff (lead and cutoff keep every later change beyond it), so
+        it is read again only past that height.
+        """
+        if self._schedule is None or height > self._schedule[1]:
+            committed = await self.block_source.latest_height()
+            text = await self.block_source.execution_schedule()
+            self._schedule = (text, committed + json.loads(text)["cancel_cutoff_blocks"])
+        return xian_vm_core.schedule_protocol_at(self._schedule[0], height)
 
     async def _validate_source_policy(self) -> None:
         if not self._policy_validated:
@@ -347,11 +363,12 @@ class BdsReindexer:
                 block_response=block_response,
                 block_results=block_results,
             )
+            protocol = await self._block_protocol(height)
         with self.profiler.scope("bds_decode"):
-            return self._decode_block_payload(height, block_response, block_results)
+            return self._decode_block_payload(height, block_response, block_results, protocol)
 
     def _decode_block_payload(
-        self, height: int, block_response: dict, block_results: dict
+        self, height: int, block_response: dict, block_results: dict, protocol: int
     ) -> BdsBlockPayload:
         block = block_response["block"]
         header = block["header"]
@@ -391,6 +408,7 @@ class BdsReindexer:
             },
             block_time=block_time,
             app_hash=finalized_app_hash(block_results),
+            protocol=protocol,
             transactions=transactions,
             state_patches=applied_patches,
             state_patch_hash=patch_hash,

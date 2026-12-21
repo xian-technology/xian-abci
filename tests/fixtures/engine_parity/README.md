@@ -431,3 +431,13 @@ responses matched revision 19.
 The separate block executor scan fixture has the same rounding case at
 entry 21. The con_scan record gains one unit at 30 decimal places. Together
 with the con_probe record it accounts for the unchanged 3.98 XIAN credit.
+
+- Height-indexed protocols (Phase A, launch protocol 1): `__execution_policy`
+  holds the execution schedule instead of the flat seven-field policy, so
+  the node fixture genesis that the system corpus starts from has another
+  root. In `system_blocks.json` only the nine `app_hash` values and their
+  copies inside the serialized FinalizeBlock responses changed; every
+  receipt, validator update and consensus parameter is byte-identical. The
+  eight block files, `simulations.json` and `contract_views.json` are
+  unchanged (readonly calls now run under the protocol of a committed
+  schedule, which the corpus installs before simulating).

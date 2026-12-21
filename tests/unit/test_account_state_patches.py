@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 from xian.utils.state_patches import _validate_patch_key
+from schedule_support import genesis_schedule
 
 
 @pytest.mark.parametrize("key", ["_accounts.records:" + "ab" * 32, "_accounts.__source__"])
@@ -12,9 +13,9 @@ def test_governed_patches_cannot_replace_account_authority(key):
 
 
 def test_genesis_records_require_policy_and_strict_genesis_disables_zk():
-    from xian.execution_policy import current_execution_policy, validate_genesis_execution_policy
+    from xian.execution_policy import validate_genesis_execution_policy
 
-    execution = {"key": "__execution_policy", "value": current_execution_policy()}
+    execution = {"key": "__execution_policy", "value": genesis_schedule()}
     other = {"key": "_accounts.records:" + "ab" * 32, "value": {}}
     with pytest.raises(ValueError):
         validate_genesis_execution_policy({"genesis": [execution, other]})
@@ -93,11 +94,11 @@ def test_strict_account_restart_requires_its_committed_policy(node_constants):
 
 
 def test_transition_must_fit_the_genesis_transaction_budget():
-    from xian.execution_policy import current_execution_policy, validate_genesis_execution_policy
+    from xian.execution_policy import validate_genesis_execution_policy
 
     state = {
         "genesis": [
-            {"key": "__execution_policy", "value": current_execution_policy()},
+            {"key": "__execution_policy", "value": genesis_schedule()},
             {
                 "key": "__fee_policy",
                 "value": {"tx_fee_mode": "paid_metered", "max_tx_chi": 2, "max_block_chi": 50},
@@ -145,12 +146,12 @@ def test_strict_builder_requires_custody_before_staging_records(node_constants, 
 @pytest.mark.parametrize("section", ["genesis", "rewards"])
 def test_imported_strict_genesis_requires_custody_for_funded_accounts(section, custody_record):
     from xian.account_registry import validate_account_genesis
-    from xian.execution_policy import current_execution_policy, validate_genesis_execution_policy
+    from xian.execution_policy import validate_genesis_execution_policy
 
     account = "ab" * 32
     state = {
         "genesis": [
-            {"key": "__execution_policy", "value": current_execution_policy()},
+            {"key": "__execution_policy", "value": genesis_schedule()},
             {"key": "_accounts.policy", "value": {"version": 2, "transition_chi": 1000}},
             {"key": "currency.balances:dao", "value": 20},
             {"key": "currency.balances:" + "cd" * 32, "value": {"__fixed__": "0"}},

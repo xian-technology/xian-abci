@@ -10,7 +10,7 @@ from unittest import mock
 from contracting.storage.driver import Driver
 
 from xian.constants import Constants
-from xian.execution_policy import current_execution_policy
+from schedule_support import genesis_schedule, genesis_schedule_text
 from xian.services.bds.bds import BDS
 from xian.services.bds.payloads import BdsBlockPayload
 from xian.services.bds.reindex import (
@@ -37,8 +37,8 @@ class _FakeBlockSource:
         self.blocks = {}
         self.block_results_map = {}
 
-    async def execution_policy(self):
-        return current_execution_policy()
+    async def execution_schedule(self) -> str:
+        return genesis_schedule_text()
 
     async def latest_height(self) -> int:
         return self._latest_height
@@ -190,6 +190,7 @@ class BdsReindexerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload.block_meta["hash"], "BLOCK-12")
         self.assertEqual(payload.app_hash, bytes(range(32)).hex().upper())
         self.assertEqual(payload.state_patch_hash, "PATCH-12")
+        self.assertEqual(payload.protocol, 1)
         self.assertEqual(payload.transactions[0].payload["sender"], "alice")
         self.assertEqual(payload.transactions[0].tx_result["status"], 0)
         self.assertIn("hash", payload.transactions[0].tx_result)
@@ -611,7 +612,7 @@ class RunBdsReindexTests(unittest.IsolatedAsyncioTestCase):
         genesis = {
             "chain_id": chain_id,
             "abci_genesis": {
-                "genesis": [{"key": "__execution_policy", "value": current_execution_policy()}]
+                "genesis": [{"key": "__execution_policy", "value": genesis_schedule()}]
             },
         }
         home = Path(self.enterContext(TemporaryDirectory()))
@@ -697,7 +698,7 @@ class RunBdsReindexTests(unittest.IsolatedAsyncioTestCase):
         genesis = {
             "chain_id": chain_id,
             "abci_genesis": {
-                "genesis": [{"key": "__execution_policy", "value": current_execution_policy()}]
+                "genesis": [{"key": "__execution_policy", "value": genesis_schedule()}]
             },
         }
         bds = mock.AsyncMock(spec=BDS)
@@ -726,7 +727,7 @@ class RunBdsReindexTests(unittest.IsolatedAsyncioTestCase):
         bds = mock.AsyncMock()
         block_source = mock.AsyncMock()
         block_source.rpc_url = "http://127.0.0.1:26657"
-        block_source.execution_policy.return_value = current_execution_policy()
+        block_source.execution_schedule.return_value = genesis_schedule_text()
         plan = ReindexPlan(
             latest_height=10,
             indexed_height=10,
@@ -742,7 +743,7 @@ class RunBdsReindexTests(unittest.IsolatedAsyncioTestCase):
                 return_value={
                     "abci_genesis": {
                         "genesis": [
-                            {"key": "__execution_policy", "value": current_execution_policy()}
+                            {"key": "__execution_policy", "value": genesis_schedule()}
                         ]
                     }
                 },
@@ -783,10 +784,10 @@ class RunBdsReindexTests(unittest.IsolatedAsyncioTestCase):
         bds = mock.AsyncMock()
         source_client = mock.AsyncMock()
         source_client.rpc_url = "http://remote:26657"
-        source_client.execution_policy.return_value = current_execution_policy()
+        source_client.execution_schedule.return_value = genesis_schedule_text()
         trusted_client = mock.AsyncMock()
         trusted_client.rpc_url = "http://127.0.0.1:26657"
-        trusted_client.execution_policy.return_value = current_execution_policy()
+        trusted_client.execution_schedule.return_value = genesis_schedule_text()
         plan = ReindexPlan(
             latest_height=10,
             indexed_height=2,
@@ -802,7 +803,7 @@ class RunBdsReindexTests(unittest.IsolatedAsyncioTestCase):
                 return_value={
                     "abci_genesis": {
                         "genesis": [
-                            {"key": "__execution_policy", "value": current_execution_policy()}
+                            {"key": "__execution_policy", "value": genesis_schedule()}
                         ]
                     }
                 },

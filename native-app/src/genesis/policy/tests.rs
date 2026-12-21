@@ -1,6 +1,7 @@
 use super::validate;
 use crate::system::{tests::fixture, write};
 use serde_json::{Value, json};
+use xian_vm_core::protocols::Schedule;
 use xian_vm_core::validator::decode_stored_value;
 
 const ADDRESS: &str = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
@@ -11,7 +12,7 @@ fn row(key: &str, value: Value) -> Value {
 
 fn genesis() -> Value {
     json!({"genesis":[
-        row("__execution_policy", crate::admission::policy::expected_execution().unwrap()),
+        row("__execution_policy", json!(crate::protocol::tests::genesis_text())),
         row("__evidence_policy", json!({
             "version":2, "max_age_num_blocks":100, "base_max_age_duration":86400000000000_i64,
             "max_bytes":10, "target_max_age_duration":86400000000000_i64,
@@ -29,11 +30,29 @@ fn check(block: &Value) -> anyhow::Result<()> {
     let v = fixture();
     for section in ["genesis", "rewards"] {
         for entry in block[section].as_array().unwrap() {
-            let value = decode_stored_value(entry["value"].to_string().as_bytes()).unwrap();
+            // serde_json::Value sorts keys, so a schedule row holds its
+            // stored text as a string here (the file keeps its own order).
+            let text = match &entry["value"] {
+                Value::String(text) if entry["key"] == "__execution_policy" => text.clone(),
+                other => other.to_string(),
+            };
+            let value = decode_stored_value(text.as_bytes()).unwrap();
             write(&v, entry["key"].as_str().unwrap(), value)?;
         }
     }
-    validate(block, &v)
+    let schedule = block["genesis"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["key"] == "__execution_policy")
+        .map(|entry| {
+            let text = entry["value"]
+                .as_str()
+                .map_or(entry["value"].to_string(), str::to_owned);
+            Schedule::from_value(&decode_stored_value(text.as_bytes()).unwrap())
+        })
+        .transpose()?;
+    validate(block, &v, schedule.as_ref())
 }
 
 #[test]
@@ -55,6 +74,45 @@ fn execution_and_evidence_must_be_declared_and_preserved() {
         block["rewards"][0]["value"] = json!({});
         assert!(check(&block).is_err());
     }
+}
+
+#[test]
+fn a_new_chain_starts_with_one_canonical_entry_this_build_implements() {
+    let refused = |text: String| {
+        let mut block = genesis();
+        block["genesis"][0]["value"] = json!(text);
+        check(&block).unwrap_err().to_string()
+    };
+    let canonical = crate::protocol::tests::genesis_text();
+    let reordered = canonical.replacen(
+        r#""min_lead_blocks":20,"cancel_cutoff_blocks":5"#,
+        r#""cancel_cutoff_blocks":5,"min_lead_blocks":20"#,
+        1,
+    );
+    assert_ne!(reordered, canonical);
+    assert_eq!(
+        refused(reordered),
+        "execution schedule is not in canonical form"
+    );
+    assert_eq!(
+        refused(crate::protocol::tests::upgraded(50).encode()),
+        "a new chain's execution schedule must have exactly one entry"
+    );
+    assert_eq!(
+        refused(canonical.replacen("xvm-gas-8", "xvm-gas-9", 1)),
+        format!(
+            "the chain runs protocol 1 from height 1 with components this build does not \
+             implement; this build supports protocols {}; install a release that supports \
+             protocol 1",
+            crate::protocol::tests::supported()
+        )
+    );
+    let mut block = genesis();
+    block["genesis"].as_array_mut().unwrap().remove(0);
+    assert_eq!(
+        check(&block).unwrap_err().to_string(),
+        "missing genesis execution schedule"
+    );
 }
 
 #[test]

@@ -2,8 +2,9 @@
 
 import unittest
 
-from xian.execution_policy import EXECUTION_POLICY_KEY, current_execution_policy
+from xian.execution_policy import EXECUTION_POLICY_KEY
 from xian.state_export import build_exported_state
+from schedule_support import genesis_schedule
 
 
 class BuildExportedStateRules(unittest.TestCase):
@@ -11,7 +12,7 @@ class BuildExportedStateRules(unittest.TestCase):
         return build_exported_state(
             founder_private_key=None,
             contract_state={"con_a.value": 1},
-            run_state={EXECUTION_POLICY_KEY: current_execution_policy()},
+            run_state={EXECUTION_POLICY_KEY: genesis_schedule()},
             latest_block_hash=latest_block_hash,
             latest_block_height=3,
             latest_block_nanos=5,

@@ -2,6 +2,8 @@
 
 from collections.abc import Sequence
 
+from xian_vm_core import schedule_check_genesis
+
 from abci.malachite.v1 import application_pb2 as wire
 from abci.malachite.v1.types_pb2 import RequestInitChain, ValidatorUpdate
 from xian.constants import Constants
@@ -11,7 +13,7 @@ from xian.evidence_policy import (
     evidence_checkpoint_height,
     genesis_time_nanos,
 )
-from xian.execution_policy import EXECUTION_POLICY_KEY, validate_execution_policy
+from xian.execution_policy import EXECUTION_POLICY_KEY, schedule_text
 from xian.fee_policy import CHI_RATE_KEY, validated_chi_rate
 from xian.utils.block import (
     get_committed_latest_block,
@@ -175,7 +177,7 @@ def _commit_genesis(
         stage_genesis_state(driver, app.genesis["abci_genesis"])
         # Rewards apply last. Check the effective settings before making a
         # genesis durable that could fail on restart or the first paid call.
-        validate_execution_policy(driver.get(EXECUTION_POLICY_KEY))
+        schedule_check_genesis(schedule_text(driver.get(EXECUTION_POLICY_KEY)))
         validated_chi_rate(driver.get(CHI_RATE_KEY))
         evidence = EvidencePolicy.from_state(driver.get(EVIDENCE_POLICY_KEY))
         if evidence != app.genesis_evidence_policy:

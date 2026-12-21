@@ -6,6 +6,9 @@ from types import SimpleNamespace
 
 from contracting.storage.driver import Driver
 
+from schedule_support import genesis_schedule
+
+from xian.execution_policy import EXECUTION_POLICY_KEY
 from xian.fee_policy import TxFeePolicy
 from xian.processor import TxProcessor
 from xian.utils.tx import transaction_bytes
@@ -63,9 +66,10 @@ def make_processor(home, *, balance=100, rate=100):
     driver.set("foundation.owner", "foundation")
     driver.set("validators.active_validators", ["validator"])
     driver.set("rewards.S:value", [1, 0, 0, 0])
+    driver.set(EXECUTION_POLICY_KEY, genesis_schedule())
     driver.commit()
     client = SimpleNamespace(raw_driver=driver, get_var=driver.get_var)
-    return TxProcessor(client=client)
+    return TxProcessor(client=client, protocol=1)
 
 
 def tx(*, sender="alice", contract="con_probe", function="record", kwargs=None, budget=1000):

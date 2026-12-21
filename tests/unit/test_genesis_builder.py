@@ -244,6 +244,7 @@ class GenesisBuilderTests(unittest.TestCase):
                 **call,
                 context=vm_call_context(**call, environment=environment),
                 meter=False,
+                protocol=1,
             )
             self.assertEqual(native_output.status_code, 0)
             native_driver.commit()

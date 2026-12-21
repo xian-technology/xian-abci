@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use xian_vm_core::{
     VmValue,
+    protocols::Schedule,
     validator::{
         CHI_RATE_KEY, POLICY_KEY, StateView, decode_stored_value, is_truthy, record_key,
         valid_chi_rate,
@@ -16,7 +17,7 @@ use xian_vm_core::{
 
 use crate::{
     admission::{
-        policy::{EXECUTION, FEES, MINIMUMS, expected_execution, staged_policy},
+        policy::{EXECUTION, FEES, MINIMUMS, staged_policy},
         strict, validate_record,
     },
     system::{
@@ -30,16 +31,18 @@ const ZK: &str = "__runtime_features.zk";
 
 type Entries<'a> = HashMap<&'a str, &'a Value>;
 
-pub(super) fn validate(block: &Value, view: &StateView) -> Result<()> {
+/// `schedule` is the declared genesis schedule, read from the file's text.
+pub(super) fn validate(block: &Value, view: &StateView, schedule: Option<&Schedule>) -> Result<()> {
     let rows = block["genesis"]
         .as_array()
         .context("missing genesis rows")?;
     let rewards = block["rewards"].as_array().map_or(&[][..], Vec::as_slice);
     let entries = declarations(rows, rewards)?;
-    ensure!(
-        entries.get(EXECUTION).copied() == Some(&expected_execution()?),
-        "missing or incompatible genesis execution policy"
-    );
+    // Both the declared and the effective (after rewards) schedule must
+    // start a new chain this build can run.
+    schedule
+        .context("missing genesis execution schedule")?
+        .check_genesis(false)?;
     staged_policy(view)?;
     valid_chi_rate(get(view, CHI_RATE_KEY)?).context("invalid genesis chi rate")?;
     evidence(&entries, rewards)?;

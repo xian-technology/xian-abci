@@ -273,6 +273,7 @@ def test_canonical_chi_rate_export_rejects_fractional_rate_before_writing_state(
             **call,
             context=vm_call_context(**call, environment={}),
             meter=False,
+            protocol=1,
         )
         assert outcome.status_code == 1
         assert "int" in str(outcome.result)

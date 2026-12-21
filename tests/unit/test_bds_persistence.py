@@ -9,7 +9,7 @@ from uuid import uuid4
 import asyncpg
 from xian_runtime_types.time import Datetime
 
-from xian.execution_policy import current_execution_policy
+from schedule_support import genesis_schedule
 from xian.services.bds import sql
 from xian.services.bds.bds import BDS
 from xian.services.bds.config import BdsConfig
@@ -45,8 +45,6 @@ class _FakeConnection:
             await self.execute(query, *row)
 
     async def fetchval(self, query: str, *args):
-        if query == sql.select_execution_policy():
-            return json.dumps(current_execution_policy())
         if query == sql.next_event_id():
             return 1
         if query == sql.insert_block():
@@ -99,6 +97,7 @@ async def _persist_transaction_block(bds, connection, tx, block_time):
             block_meta={"height": 12, "hash": "BLOCK-12", "nanos": 12},
             block_time=block_time,
             app_hash="APP-12",
+            protocol=1,
             transactions=[tx],
         )
     )
@@ -153,10 +152,9 @@ class BdsConcurrentPersistenceTests(unittest.IsolatedAsyncioTestCase):
             ):
                 await connection.execute(create_table())
             now = datetime.now(UTC)
-            await connection.execute(
-                sql.upsert_execution_policy(), json.dumps(current_execution_policy()), now
+            await connection.fetchval(
+                sql.insert_block(), 0, "GENESIS", 0, now, 0, "GENESIS", now, 1
             )
-            await connection.fetchval(sql.insert_block(), 0, "GENESIS", 0, now, 0, "GENESIS", now)
 
         key = "con_settings.enabled"
         other_key = "con_settings.limit"
@@ -181,6 +179,7 @@ class BdsConcurrentPersistenceTests(unittest.IsolatedAsyncioTestCase):
             block_meta={"height": 12, "hash": "BLOCK-12", "nanos": 12},
             block_time=now,
             app_hash="APP-12",
+            protocol=1,
             transactions=[tx],
             state_patches=[{"changes": [{"key": key, "value": True}]}],
             state_patch_hash="PATCH-12",
@@ -243,7 +242,7 @@ class BdsConcurrentPersistenceTests(unittest.IsolatedAsyncioTestCase):
             "SELECT previous_change_id, previous_tx_hash FROM state_changes WHERE block_height = 13"
         )
         self.assertEqual(tuple(previous), (patch, "PATCH-12"))
-        await bds.db.fetchval(sql.insert_block(), [15, "BLOCK-15", 15, now, 0, "APP-15", now])
+        await bds.db.fetchval(sql.insert_block(), [15, "BLOCK-15", 15, now, 0, "APP-15", now, 1])
         status = await bds.get_status(current_block_height=15)
         self.assertIsNone(status["indexed"]["indexed_height"])
         self.assertFalse(await bds.persist_block(ahead))
@@ -282,6 +281,7 @@ class BdsPersistenceTests(unittest.IsolatedAsyncioTestCase):
             block_meta={"height": 12, "hash": "BLOCK-12", "nanos": 12},
             block_time=block_time,
             app_hash="APP-12",
+            protocol=1,
             transactions=transactions,
             state_patches=[{"changes": [{"key": key, "value": True}]}],
             state_patch_hash="PATCH-12",
@@ -322,6 +322,7 @@ class BdsPersistenceTests(unittest.IsolatedAsyncioTestCase):
             block_meta={"height": 12, "hash": "BLOCK-12", "nanos": 12},
             block_time=datetime(2026, 1, 1, tzinfo=UTC),
             app_hash="APP-12",
+            protocol=1,
             transactions=[tx],
             state_patches=[{"changes": [{"key": "con_settings.enabled", "value": True}]}],
             state_patch_hash="PATCH-12",
@@ -465,7 +466,7 @@ def balance_of(address: str):
                             "key": "currency.balances:alice",
                             "value": {"nested": True, "amount": "10"},
                         },
-                        {"key": "__execution_policy", "value": current_execution_policy()},
+                        {"key": "__execution_policy", "value": genesis_schedule()},
                     ]
                 }
             }
@@ -590,6 +591,7 @@ def balance_of(address: str):
             block_meta={"height": 12, "hash": "BLOCK-12", "nanos": 12},
             block_time=datetime(2026, 1, 1, tzinfo=UTC),
             app_hash="APP-12",
+            protocol=1,
             transactions=[],
         )
         bds = BDS(BdsConfig())
@@ -612,6 +614,7 @@ def balance_of(address: str):
             block_meta={"height": 12, "hash": "BLOCK-12", "nanos": 12},
             block_time=datetime(2026, 1, 1, tzinfo=UTC),
             app_hash="APP-12",
+            protocol=1,
             transactions=[],
         )
         for indexed_identity in (
@@ -799,7 +802,7 @@ def balance_of(address: str):
                             "key": "con_token.__submitted__",
                             "value": {"__time__": [2026, 1, 2, 3, 4, 5]},
                         },
-                        {"key": "__execution_policy", "value": current_execution_policy()},
+                        {"key": "__execution_policy", "value": genesis_schedule()},
                     ]
                 }
             }

@@ -15,7 +15,7 @@ from xian_runtime_types.decimal import ContractingDecimal
 from xian_runtime_types.encoding import encode
 
 from xian.evidence_policy import EVIDENCE_POLICY_KEY, EvidencePolicy
-from xian.execution_policy import EXECUTION_POLICY_KEY, current_execution_policy
+from xian.execution_policy import EXECUTION_POLICY_KEY
 from xian.services.state_snapshot import (
     SNAPSHOT_FORMAT_VERSION,
     StateSnapshotManager,
@@ -30,6 +30,7 @@ from xian.utils.block import (
     set_latest_block_height,
     stage_latest_block,
 )
+from schedule_support import genesis_schedule
 
 CONTRACT_SOURCE = """
 value = Variable()
@@ -162,7 +163,7 @@ class StateSnapshotTests(unittest.TestCase):
                 record = source.list_snapshot_records()[0]
                 target = StateSnapshotManager(storage_home=target_home, chain_id="local")
                 with Driver(vm_profile="xian_vm_v2", storage_home=target_home) as driver:
-                    driver.set(EXECUTION_POLICY_KEY, current_execution_policy())
+                    driver.set(EXECUTION_POLICY_KEY, genesis_schedule())
                     driver.set("local.value", "preserve me")
                     stage_latest_block(
                         driver, block_hash=compute_driver_state_root(driver), height=3, nanos=1
@@ -213,7 +214,7 @@ class StateSnapshotTests(unittest.TestCase):
 
             target = StateSnapshotManager(storage_home=target_home, chain_id="local")
             with Driver(vm_profile="xian_vm_v2", storage_home=target_home) as driver:
-                driver.set(EXECUTION_POLICY_KEY, current_execution_policy())
+                driver.set(EXECUTION_POLICY_KEY, genesis_schedule())
                 driver.set("local.value", "preserve me")
                 stage_latest_block(
                     driver, block_hash=compute_driver_state_root(driver), height=3, nanos=1
@@ -256,7 +257,7 @@ class StateSnapshotTests(unittest.TestCase):
 
             target = StateSnapshotManager(storage_home=target_home, chain_id="local")
             with Driver(vm_profile="xian_vm_v2", storage_home=target_home) as driver:
-                driver.set(EXECUTION_POLICY_KEY, current_execution_policy())
+                driver.set(EXECUTION_POLICY_KEY, genesis_schedule())
                 driver.set("local.value", "preserve me")
                 driver.commit()
                 with self.assertRaises(ValueError):
@@ -279,7 +280,7 @@ class StateSnapshotTests(unittest.TestCase):
             snapshot = source.export_snapshot()
             target = StateSnapshotManager(storage_home=target_home, chain_id="local")
             with Driver(vm_profile="xian_vm_v2", storage_home=target_home) as driver:
-                driver.set(EXECUTION_POLICY_KEY, current_execution_policy())
+                driver.set(EXECUTION_POLICY_KEY, genesis_schedule())
                 driver.set("local.value", "replace me")
                 driver.commit()
             with patch.object(
@@ -311,6 +312,11 @@ class StateSnapshotTests(unittest.TestCase):
 
             self.assertEqual(result["height"], 42)
             self.assertGreaterEqual(result["chunks"], 1)
+            self.assertEqual(result["protocol"], 1)
+            with tarfile.open(snapshot_path, "r:gz") as archive:
+                metadata = json.load(archive.extractfile("metadata.json"))
+            self.assertNotIn("execution_policy", metadata)
+            self.assertEqual(metadata["execution_schedule"], genesis_schedule())
 
             target_manager = StateSnapshotManager(
                 storage_home=target_home,
@@ -321,6 +327,7 @@ class StateSnapshotTests(unittest.TestCase):
 
             self.assertEqual(import_result["height"], 42)
             self.assertEqual(import_result["app_hash"], result["app_hash"])
+            self.assertEqual(import_result["protocol"], 1)
             self.assertTrue(Path(import_result["stored_snapshot_path"]).exists())
 
             target_driver = Driver(vm_profile="xian_vm_v2", storage_home=target_home)
@@ -458,7 +465,7 @@ class StateSnapshotTests(unittest.TestCase):
     @staticmethod
     def _seed_state(storage_home: Path) -> None:
         driver = Driver(vm_profile="xian_vm_v2", storage_home=storage_home)
-        driver.set(EXECUTION_POLICY_KEY, current_execution_policy())
+        driver.set(EXECUTION_POLICY_KEY, genesis_schedule())
         driver.set(EVIDENCE_POLICY_KEY, EvidencePolicy.seed(7, nanos=0).to_state())
         driver.set_contract_from_source("demo", CONTRACT_SOURCE, owner="alice")
         driver.set("demo.set", ContractingSet([(1, "a"), ContractingFrozenSet([b"x"])]))

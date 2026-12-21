@@ -4,6 +4,7 @@ mod genesis;
 pub mod inspection;
 mod matrict;
 mod patches;
+pub mod protocol;
 mod query;
 mod receipt;
 mod store;
@@ -25,6 +26,24 @@ use xian_vm_core::{
         BlockExecutor, BlockMeta, BlockPolicy, StateView, Stop, encode_stored_value, nonce_key,
     },
 };
+
+/// `xian-replay --version`: the build and the protocols it implements. A
+/// release build lists `supported_protocols: [1]` and no test protocols.
+pub fn version() -> String {
+    use xian_vm_core::protocols::{PROTOCOL_STOP_EXIT_CODE, newest_release, protocol_ids};
+    let list = |ids: Vec<u32>| {
+        let ids: Vec<_> = ids.iter().map(u32::to_string).collect();
+        format!("[{}]", ids.join(", "))
+    };
+    format!(
+        "xian-replay {}\nsupported_protocols: {}\ntest_protocols: {}\n\
+         newest_release_protocol: {}\nprotocol_stop_exit_code: {PROTOCOL_STOP_EXIT_CODE}\n",
+        env!("XIAN_ABCI_VERSION"),
+        list(protocol_ids(|_| true)),
+        list(protocol_ids(|protocol| protocol.test)),
+        newest_release().id,
+    )
+}
 
 fn valid_ed25519(raw: [u8; 32]) -> bool {
     use curve25519_dalek_ng::{edwards::CompressedEdwardsY, traits::IsIdentity};
@@ -91,23 +110,28 @@ struct Replica {
     patches: patches::Inventory,
     genesis: Genesis,
     store: Store,
+    notice: protocol::Notice,
 }
 
 impl Replica {
     fn open(home: &Path) -> Result<Self> {
         let mut genesis = Genesis::read(home)?;
         let store = Store::open(&home.join("xian/lmdb"))?;
+        // Refuse a height this build cannot run before opening any socket.
         if store.initialized() {
             let view = store.view();
             genesis.check_identity(&view)?;
             genesis.check(store.committed(), admission::strict(&view)?)?;
-            admission::policy(&view)?;
+            admission::policy(&view, store.committed().checkpoint.height + 1)?;
+        } else if let Some(schedule) = genesis.schedule()? {
+            protocol::runnable(&schedule, 0)?;
         }
         Ok(Self {
             simulations: Default::default(),
             genesis,
             patches: patches::Inventory::load(&home.join("config/state-patches"))?,
             store,
+            notice: Default::default(),
         })
     }
 
@@ -125,7 +149,7 @@ impl Replica {
                 .initialize(&mut self.store, &req)
                 .map(Reply::InitChain),
             Request::FinalizeBlock(req) => self.finalize(req).map(Reply::FinalizeBlock),
-            Request::CommitBlock(req) => self.store.commit(&req).map(Reply::CommitBlock),
+            Request::CommitBlock(req) => self.commit(&req).map(Reply::CommitBlock),
             other => self.read(other),
         }
     }
@@ -149,6 +173,18 @@ impl Replica {
             Request::ProcessProposal(req) => Ok(Reply::ProcessProposal(self.process(req))),
             _ => bail!("unsupported request during offline replay"),
         }
+    }
+
+    /// Persist the block, then stop when this build cannot run the next
+    /// height. The stop replaces the reply; a restart refuses the same way.
+    fn commit(&mut self, req: &wire::CommitBlock) -> Result<wire::Checkpoint> {
+        let checkpoint = self.store.commit(req)?;
+        let schedule = protocol::committed(&self.store.view())?;
+        let status = protocol::runnable(&schedule, checkpoint.height)?;
+        if let Some(warning) = self.notice.due(&status) {
+            eprintln!("WARNING {warning}");
+        }
+        Ok(checkpoint)
     }
 
     fn recheck(&self, req: wire::RecheckBatch) -> Result<Reply> {
@@ -220,9 +256,11 @@ impl Replica {
 
     fn process(&self, req: wire::RequestProcessProposal) -> wire::ResponseProcessProposal {
         use wire::response_process_proposal::ProposalStatus;
-        let result = self
-            .meta(req.height, &req.hash, req.time)
-            .and_then(|meta| admission::process(&self.store.view(), &meta, &req.txs));
+        let result = self.meta(req.height, &req.hash, req.time).and_then(|meta| {
+            let view = self.store.view();
+            protocol::protocol_for(&protocol::committed(&view)?, req.height.try_into()?)?;
+            admission::process(&view, &meta, &req.txs)
+        });
         let status = match result {
             Ok(()) => ProposalStatus::Accept,
             Err(error) => {
@@ -244,7 +282,8 @@ impl Replica {
         let block = request.block.context("missing block")?;
         let meta = self.meta(block.height, &block.hash, block.time)?;
         let view = self.store.view();
-        let policy = admission::policy(&view)?;
+        // A height this build cannot run stops before executing anything.
+        let policy = admission::policy(&view, block.height.try_into()?)?;
         let mut result = self.execute(&view, &meta, &block, &policy)?;
         let point = self
             .store
@@ -318,4 +357,23 @@ fn stage_nonces(view: &StateView, batch: Vec<admission::Entry>) -> Result<()> {
         overlay.write(&key, Some(value.into()));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod version_tests {
+    #[test]
+    fn version_lists_the_protocols_of_this_build() {
+        let text = super::version();
+        assert!(text.starts_with("xian-replay "), "{text}");
+        let lines: Vec<_> = text.lines().skip(1).collect();
+        #[cfg(not(feature = "test-protocols"))]
+        let expected = ["supported_protocols: [1]", "test_protocols: []"];
+        #[cfg(feature = "test-protocols")]
+        let expected = ["supported_protocols: [1, 2]", "test_protocols: [2]"];
+        assert_eq!(lines[..2], expected);
+        assert_eq!(
+            lines[2..],
+            ["newest_release_protocol: 1", "protocol_stop_exit_code: 86"]
+        );
+    }
 }

@@ -5,10 +5,12 @@ mod contracts;
 mod digits;
 mod keys;
 mod policy;
+#[cfg(test)]
+mod protocol_tests;
 mod simulation;
 mod validators;
 use crate::{
-    Replica, receipt,
+    Replica, protocol, receipt,
     wire::{RequestQuery, ResponseQuery},
 };
 use crate::{transport::Dispatch, wire::response::Value as Reply};
@@ -16,7 +18,8 @@ pub(crate) use simulation::Workers;
 use std::collections::HashMap;
 use xian_vm_core::{
     VmValue as V,
-    validator::{CommittedStore, StateView, nonce_key, write_abci_json},
+    protocols::{EXECUTION_POLICY_KEY, Protocol},
+    validator::{CommittedStore, StateView, decode_stored_value, nonce_key, write_abci_json},
 };
 
 struct Context<'a> {
@@ -109,6 +112,23 @@ impl<'a> Context<'a> {
         )
     }
 
+    /// The protocol a read runs under: the next height's, on the committed
+    /// schedule. A height this build cannot run fails with the stop message.
+    fn next_protocol(&self) -> Result<&'static Protocol, String> {
+        let next = self.app.store.committed().checkpoint.height + 1;
+        protocol::committed(&self.view)
+            .and_then(|schedule| protocol::protocol_for(&schedule, next))
+            .map_err(|error| protocol::query_error(&error))
+    }
+
+    fn protocol_status(&self) -> Result<V, String> {
+        let committed = self.app.store.committed().checkpoint.height;
+        let schedule = protocol::committed(&self.view).map_err(|e| e.to_string())?;
+        let status =
+            serde_json::to_string(&schedule.status(committed)).map_err(|e| e.to_string())?;
+        decode_stored_value(status.as_bytes()).map_err(|e| e.to_string())
+    }
+
     fn next_nonce(&self) -> Result<V, String> {
         match self.get(&nonce_key(self.key))? {
             V::None => Ok(int(0)),
@@ -124,6 +144,8 @@ impl<'a> Context<'a> {
             "get" => self.get(self.key),
             "get_next_nonce" => self.next_nonce(),
             "keys" => keys::query(self),
+            "protocol_status" => self.protocol_status(),
+            "execution_schedule" => self.get(EXECUTION_POLICY_KEY),
             _ => return self.module_query(),
         })
     }
@@ -167,7 +189,11 @@ impl<'a> Context<'a> {
         if self.route == "get" && self.key.starts_with("_accounts.") && response.info.is_empty() {
             response.value.push(0);
         }
-        if matches!(self.route, "evidence_policy" | "retention_policy") {
+        // Routes without a storage key answer with their own name.
+        if matches!(
+            self.route,
+            "evidence_policy" | "retention_policy" | "protocol_status" | "execution_schedule"
+        ) {
             response.key = self.route.as_bytes().to_vec();
         }
         response

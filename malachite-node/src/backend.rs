@@ -85,6 +85,7 @@ struct Inner {
     outbound: broadcast::Sender<RelayTx>,
     read_slots: Arc<Semaphore>,
     catching_up: AtomicBool,
+    protocol: crate::protocol::Cache,
 }
 
 impl Backend {
@@ -114,6 +115,7 @@ impl Backend {
             pool: RwLock::new(Pool::new(MAX_BLOCK_TXS, MAX_PENDING_BYTES, MAX_PENDING_AGE)),
             read_slots: Arc::new(Semaphore::new(MAX_PENDING_READS)),
             catching_up: AtomicBool::new(true),
+            protocol: Default::default(),
         }))
     }
 
@@ -413,6 +415,7 @@ impl Backend {
                 .as_ref()
                 .map(|signer| signer.status(eligible_at))
                 .unwrap_or_default(),
+            protocol_info: None,
         })
     }
 }
@@ -424,6 +427,30 @@ impl RpcBackend for Backend {
 
     async fn status(&self) -> Result<NodeStatus, RpcError> {
         self.get_status().map_err(internal)
+    }
+
+    async fn protocol_info(&self, height: u64) -> Option<crate::protocol::ProtocolInfo> {
+        if let Some(info) = self.0.protocol.get(height) {
+            return Some(info);
+        }
+        let _permit = request_slot(&self.0.read_slots).ok()?;
+        let request = wire::RequestQuery {
+            path: crate::protocol::STATUS_QUERY.into(),
+            ..Default::default()
+        };
+        let reply = tokio::time::timeout(READINESS_TIMEOUT, self.0.reader.query(request))
+            .await
+            .ok()?
+            .ok()?;
+        let info = crate::protocol::ProtocolInfo::from_query(reply.code, &reply.info, &reply.value)
+            .inspect_err(|error| tracing::debug!(%error, "application protocol status"))
+            .ok()?;
+        // Keyed by the application's committed height, which leads the
+        // published height only between commit and publication.
+        self.0
+            .protocol
+            .put(u64::try_from(reply.height).ok()?, info.clone());
+        Some(info)
     }
 
     async fn readiness(&self) -> Result<Value, RpcError> {

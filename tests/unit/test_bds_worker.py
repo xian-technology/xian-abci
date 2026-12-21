@@ -18,6 +18,7 @@ def _payload(height: int, block_hash: str) -> BdsBlockPayload:
         block_meta={"height": height, "hash": block_hash, "nanos": height},
         block_time=datetime(2026, 1, height, tzinfo=UTC),
         app_hash=f"APP-{height}",
+        protocol=1,
     )
 
 

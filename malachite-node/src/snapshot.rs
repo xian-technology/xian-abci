@@ -33,6 +33,14 @@ struct ApplicationPoint {
     app_hash: String,
     block_id: String,
     time_nanos: u64,
+    /// The protocol the snapshot height ran under, from its schedule.
+    protocol: u32,
+}
+
+/// What verifying a staged snapshot establishes for its report.
+struct Verified {
+    floor: u64,
+    protocol: u32,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -112,7 +120,7 @@ impl From<Decision> for CertifiedValue {
 }
 
 impl Header {
-    fn report(&self, genesis: &Genesis, digest: [u8; 32], floor: u64) -> Value {
+    fn report(&self, genesis: &Genesis, digest: [u8; 32], verified: &Verified) -> Value {
         json!({
             "schema_version": 1,
             "kind": "certified_state_snapshot",
@@ -121,8 +129,9 @@ impl Header {
             "height": self.height,
             "block_hash": hex::encode(self.block_id),
             "app_hash": hex::encode(self.app_hash),
-            "earliest_height": floor,
+            "earliest_height": verified.floor,
             "sha256": hex::encode(digest),
+            "protocol": verified.protocol,
         })
     }
 
@@ -180,14 +189,14 @@ pub async fn export(
         stores.application.path().join(LMDB),
     )
     .context("copying the stopped application LMDB")?;
-    let floor = stores.verify(&genesis, &header, app_bin).await?;
+    let verified = stores.verify(&genesis, &header, app_bin).await?;
 
     let mut temporary = NamedTempFile::new_in(output_directory(output))?;
     let digest = write_archive(BufWriter::new(temporary.as_file_mut()), &header, &stores)?;
     temporary.as_file_mut().sync_all()?;
     temporary.persist_noclobber(output)?;
     File::open(output_directory(output))?.sync_all()?;
-    Ok(header.report(&genesis, digest, floor))
+    Ok(header.report(&genesis, digest, &verified))
 }
 
 pub async fn restore(
@@ -217,7 +226,7 @@ pub async fn restore(
     let stores = Staged::new(&settings.data_dir, &lmdb)?;
     let header = read_archive(archive, &stores, trust.sha256)?;
     header.authenticate(&genesis, &trust)?;
-    let floor = stores.verify(&genesis, &header, app_bin).await?;
+    let verified = stores.verify(&genesis, &header, app_bin).await?;
     let proof = stores.chain.path().join(RECOVERY_PROOF);
     let mut file = File::create_new(&proof)?;
     file.write_all(&postcard::to_allocvec(&header)?)?;
@@ -231,7 +240,7 @@ pub async fn restore(
         File::open(directory)?.sync_all()?;
     }
     stores.publish(&settings.data_dir, &lmdb)?;
-    Ok(header.report(&genesis, trust.sha256, floor))
+    Ok(header.report(&genesis, trust.sha256, &verified))
 }
 
 fn matching_genesis(settings: &Settings, app_home: &Path) -> Result<Genesis> {
@@ -306,7 +315,7 @@ impl Staged {
         Ok(())
     }
 
-    async fn verify(&self, genesis: &Genesis, header: &Header, app_bin: &Path) -> Result<u64> {
+    async fn verify(&self, genesis: &Genesis, header: &Header, app_bin: &Path) -> Result<Verified> {
         let store = Store::open_existing(self.chain.path())?;
         store.validate_snapshot()?;
         let state = store.state()?.context("snapshot has no chain state")?;
@@ -320,7 +329,10 @@ impl Staged {
                 && hex::decode(point.block_id)? == header.block_id,
             "snapshot application database disagrees with the certified checkpoint"
         );
-        store.history_floor()
+        Ok(Verified {
+            floor: store.history_floor()?,
+            protocol: point.protocol,
+        })
     }
 }
 
@@ -734,6 +746,40 @@ mod tests {
         assert!(!settings.data_dir.exists());
         assert!(!app_home.join("xian").exists());
         assert!(!archive.exists());
+    }
+
+    #[test]
+    fn the_report_names_the_protocol_the_snapshot_height_ran_under() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = TempDir::new().unwrap();
+        let inspector = root.path().join("inspector");
+        let point = |protocol: &str| {
+            format!(
+                "#!/bin/sh\necho '{{\"height\":7,\"app_hash\":\"03\",\"block_id\":\"02\",\"time_nanos\":9{protocol}}}'\n"
+            )
+        };
+        let install = |script: String| {
+            fs::write(&inspector, script).unwrap();
+            fs::set_permissions(&inspector, fs::Permissions::from_mode(0o700)).unwrap();
+        };
+        install(point(",\"protocol\":2"));
+        let inspected = inspect_app(&inspector, root.path()).unwrap();
+        assert_eq!(inspected.protocol, 2);
+        install(point(""));
+        assert!(inspect_app(&inspector, root.path()).is_err());
+
+        let path = root.path().join("genesis.json");
+        fs::write(&path, crate::config::test_genesis_document().to_string()).unwrap();
+        let genesis = Genesis::read(&path).unwrap();
+        let (_, header) = fixture(&root);
+        let verified = Verified {
+            floor: 3,
+            protocol: 2,
+        };
+        let report = header.report(&genesis, [4; 32], &verified);
+        assert_eq!(report["protocol"], 2);
+        assert_eq!(report["earliest_height"], 3);
+        assert_eq!(report["height"], 7);
     }
 
     fn fixture(directory: &TempDir) -> (Staged, Header) {

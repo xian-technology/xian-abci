@@ -3,24 +3,16 @@
 from pathlib import Path
 
 from contracting.storage.lmdb_environment import standalone_environment
-from xian_runtime_types.encoding import decode
-from xian_vm_core import StateRootTree
+from xian_vm_core import StateRootTree, schedule_check_genesis, schedule_protocol_at
 
 from xian.evidence_policy import validate_committed_evidence_policy
-from xian.execution_policy import EXECUTION_POLICY_KEY, validate_execution_policy
+from xian.execution_policy import CommittedReader, committed_schedule_text, require_runnable
 from xian.malachite_application import committed_block_id
 from xian.state_root import HASHED_NODE_KEYS, HASHED_NODE_PREFIXES
 from xian.utils.block import get_committed_latest_block
 
 
-class _ReadonlyState:
-    def __init__(self, environment):
-        self.environment = environment
-
-    def value_from_disk(self, key):
-        raw = self.environment.get(key.encode())
-        return None if raw is None else decode(raw, vm_profile="xian_vm_v2")
-
+class _ReadonlyState(CommittedReader):
     def keys(self, prefix):
         raw_prefix = prefix.encode()
         after = None
@@ -38,7 +30,8 @@ def inspect_malachite_lmdb(lmdb: Path) -> dict:
         raise ValueError("snapshot is missing its Xian LMDB")
     with standalone_environment(lmdb, readonly=True, lock=False) as environment:
         state = _ReadonlyState(environment)
-        validate_execution_policy(state.value_from_disk(EXECUTION_POLICY_KEY))
+        schedule = committed_schedule_text(state)
+        schedule_check_genesis(schedule, checkpoint=True)
         validate_committed_evidence_policy(state)
         checkpoint = get_committed_latest_block(state)
         block_id = committed_block_id(state)
@@ -49,9 +42,12 @@ def inspect_malachite_lmdb(lmdb: Path) -> dict:
         ).root_hash
         if root != bytes.fromhex(checkpoint["hash"]):
             raise ValueError("snapshot application root mismatch")
+        # A snapshot this build cannot run on is refused like a restart (exit 86).
+        require_runnable(schedule, checkpoint["height"])
         return {
             "height": checkpoint["height"],
             "app_hash": root.hex(),
             "block_id": block_id.hex(),
             "time_nanos": checkpoint["nanos"],
+            "protocol": schedule_protocol_at(schedule, checkpoint["height"]),
         }

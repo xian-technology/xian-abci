@@ -12,7 +12,10 @@ from contracting.local import ContractingClient
 from xian_runtime_types.decimal import ContractingDecimal
 from xian_vm_core import TxRun
 
+from schedule_support import genesis_schedule
+
 from xian.execution_engine import build_vm_runtime
+from xian.execution_policy import EXECUTION_POLICY_KEY
 from xian.fee_policy import TxFeePolicy
 from xian.processor import TxProcessor
 from xian.simulator import (
@@ -59,6 +62,8 @@ def chain():
     """A local chain with the submission contract and a chi rate."""
     client = ContractingClient(vm_profile="xian_vm_v2", environment={"chain_id": "test-chain"})
     client.flush()
+    client.raw_driver.set(EXECUTION_POLICY_KEY, genesis_schedule())
+    client.raw_driver.commit()
     client.raw_driver.set("chi_cost.S:value", 20)
     client.raw_driver.set("currency.balances:alice", ContractingDecimal("100"))
     try:
@@ -329,7 +334,7 @@ def test_simulation_iterates_nested_arguments_in_the_signed_wire_order(chain):
         "payload": dict(payload, chain_id="test-chain", nonce=0, chi_supplied=estimate["chi_used"]),
         "b_meta": {"nanos": 1, "height": 1, "hash": "ab", "chain_id": "test-chain"},
     }
-    [response] = TxProcessor(chain).process_block(
+    [response] = TxProcessor(chain, protocol=1).process_block(
         [transaction], [transaction_bytes(transaction)], fee_policy=TxFeePolicy.free_metered()
     )
     assert estimate["result"] == response["tx_result"]["result"] == ["a", "z"]
@@ -359,7 +364,7 @@ def test_a_large_deployment_estimate_funds_the_actual_transaction_bytes(chain):
         "b_meta": {"nanos": 1, "height": 1, "hash": "ab", "chain_id": "test-chain"},
     }
     # The block executor runs it with exactly the estimate (metered, no fees).
-    [response] = TxProcessor(chain).process_block(
+    [response] = TxProcessor(chain, protocol=1).process_block(
         [transaction], [transaction_bytes(transaction)], fee_policy=TxFeePolicy.free_metered()
     )
     result = response["tx_result"]

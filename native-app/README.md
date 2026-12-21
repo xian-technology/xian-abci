@@ -75,10 +75,12 @@ valid calls in the same batch, fees, nonces and recovery on both stores.
 
 Use `xian-replay --inspect-malachite-lmdb PATH` on a stopped copy of the
 LMDB directory. It opens the database read-only without a lock file,
-checks execution and evidence policy and recomputes the state root. It
-prints the committed height, application hash, consensus block ID and
-nanosecond timestamp as JSON. This check alone does not authenticate a
-chain or a snapshot archive.
+checks the execution schedule and evidence policy and recomputes the state
+root. It prints the committed height, application hash, consensus block ID,
+nanosecond timestamp and the protocol that height ran under as JSON. A
+snapshot whose next height needs a protocol this build lacks is refused with
+exit status 86. This check alone does not authenticate a chain or a snapshot
+archive.
 
 For [certified snapshots](../malachite-node/README.md#certified-snapshots-and-retention),
 pass `--app-bin /absolute/path/to/xian-replay` to both `xian-malachite
@@ -215,6 +217,27 @@ resolves all approvals before applying changes in patch ID order. Each policy
 check sees earlier writes. Evidence retention covers the longest unbonding
 period observed during the block. New code and fee limits govern calls from
 the next block. Only CommitBlock persists the changes and execution hashes.
+
+## Protocol schedule
+
+`__execution_policy` holds the chain's execution schedule: the protocol each
+height runs under. vm-core owns its format and rules; both applications read
+the stored text as it is and refuse a schedule that is not in canonical form.
+`xian-replay --version` lists `supported_protocols`, `test_protocols`,
+`newest_release_protocol` and `protocol_stop_exit_code`.
+
+When the next height needs a protocol this build does not implement, the
+application logs `ERROR protocol stop: …` and exits with status 86: at startup
+before it listens, and after the CommitBlock of the last height it can run. The
+block is durable; the Commit reply is replaced by the stop. While an
+unsupported upgrade is scheduled, it warns at most every 1,000 blocks.
+
+After state patches and before evidence retention, each block applies the
+protocol proposals governance approved in it: those with a `True`
+`governance.protocol_changes:{height}:{id}` marker. Refusal reasons are only
+logged. The `protocol_status` and `execution_schedule` queries report the
+schedule. Build with `--features test-protocols` to add vm-core's test-only
+protocol 2 for upgrade tests; never release such a build.
 
 ## Supported boundary
 

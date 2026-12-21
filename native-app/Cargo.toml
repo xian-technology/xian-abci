@@ -23,6 +23,11 @@ xian-compiler-core = { path = "../../xian-contracting/packages/xian-compiler-cor
 xian-fastpath-core = { path = "../../xian-contracting/packages/xian-fastpath-core" }
 xian-vm-core = { path = "../../xian-contracting/packages/xian-vm-core", features = ["validator"] }
 
+[features]
+# Adds vm-core's test-only protocols (protocol 2) for upgrade tests. Never
+# enable it in a release build.
+test-protocols = ["xian-vm-core/test-protocols"]
+
 [build-dependencies]
 prost-build = "0.13"
 protoc-bin-vendored = "3"

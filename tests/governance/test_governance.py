@@ -74,7 +74,7 @@ class MyTestCase(unittest.TestCase):
     def setUp(self):
         self.c = ContractingClient(vm_profile="xian_vm_v2", storage_home=self.constants.STORAGE_HOME)
         self.addCleanup(self.c.close)
-        self.tx_processor = TxProcessor(client=self.c)
+        self.tx_processor = TxProcessor(client=self.c, protocol=1)
         self.c.flush()
         self.d = self.c.raw_driver
 

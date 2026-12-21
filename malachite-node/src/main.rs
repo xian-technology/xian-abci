@@ -8,6 +8,7 @@ mod gossip;
 mod host;
 mod mempool;
 mod peer_tls;
+mod protocol;
 mod recovery;
 mod rpc;
 mod signing_fence;
@@ -136,7 +137,17 @@ async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
-    let args = Args::parse();
+    let result = run(Args::parse()).await;
+    // The application cannot run the next height: exit like it does, so a
+    // supervisor sees the upgrade stop whichever process ends first.
+    if let Some(stop) = result.as_ref().err().and_then(protocol::stop_of) {
+        tracing::error!("{stop}; install a release that supports the scheduled protocol");
+        std::process::exit(protocol::PROTOCOL_STOP_EXIT_CODE);
+    }
+    result
+}
+
+async fn run(args: Args) -> Result<()> {
     match &args.command {
         Some(Command::Keygen { output, suite }) => {
             println!("{}", config::generate_seed(output, *suite)?);

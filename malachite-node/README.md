@@ -201,6 +201,22 @@ application checkpoints that have been published by the Rust node. A read that
 lands in the publication window waits up to 500 ms for Rust to publish that
 checkpoint, then returns a retryable RPC error if it remains unpublished.
 
+### Protocol schedule
+
+`GET /status` returns `result.protocol_info`, read from the application's
+`/protocol_status` query at most once per committed block: the protocol of
+the next height, the supported protocols and the next scheduled upgrade.
+Heights are strings; `next_upgrade_*` fields are null when none is scheduled.
+The `metrics_addr` listener exports `xian_protocol`,
+`xian_protocol_upgrade_height` (0 if none) and
+`xian_protocol_upgrade_supported` (1 if none or supported). Alert when the
+last one is 0: the node stops after the height before the upgrade.
+
+When the application stops because this release cannot run the next height,
+it answers with or logs `protocol stop: …` and exits with status 86. The node
+then exits with status 86 too. Install a release that supports the scheduled
+protocol and restart.
+
 ### Signing observations
 
 `GET /status` returns `result.signing` on every node. The same observations
@@ -287,7 +303,8 @@ the stopped stores and a signed successor obtained with `snapshot-witness`.
 `snapshot-restore` requires independently trusted archive and checkpoint
 commitments. It recomputes the LMDB root, verifies both the head and successor
 certificates, and installs the public stores into a fresh verifier-only home.
-The successor commits the restored application root. The archive digest also
+The successor commits the restored application root. Reports name the
+`protocol` the snapshot height ran under. The archive digest also
 authenticates historical validator context and receipts. Validation checks that
 each compact historical evidence record resolves to a retained validator roster
 and verifies the digest and encoding of each roster.

@@ -1,4 +1,5 @@
-//! Governed patches run after validator selection and before evidence retention.
+//! Governed patches run after validator selection and before protocol changes
+//! and evidence retention.
 mod inventory;
 mod rules;
 pub(crate) use inventory::{Inventory, wire_json};

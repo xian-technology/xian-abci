@@ -231,6 +231,7 @@ def process_pending_slashes():
         charge_fees: true,
         distribute_fee_rewards: true,
         protected_keys: vec![],
+        rules: &xian_vm_core::protocols::P1.rules,
     };
     let req = RequestFinalizeBlock {
         height: 1,

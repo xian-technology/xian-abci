@@ -110,6 +110,7 @@ fn view(ctx: &Context<'_>, function: &str, kwargs: Vec<(String, V)>) -> Answer {
         charge_fees: false,
         distribute_fee_rewards: false,
         protected_keys: vec![EXECUTION.into()],
+        rules: &ctx.next_protocol()?.rules,
     };
     let run = call
         .execute(&ctx.view, &meta, policy, None)

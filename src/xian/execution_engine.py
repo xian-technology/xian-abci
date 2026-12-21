@@ -9,16 +9,11 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any
 
-from xian.execution_policy import (
-    COMPILER_ADMISSION_REVISION,
-    SET_CODEC,
-    TX_ADMISSION_REVISION,
-    VM_BYTECODE_VERSION,
-    VM_EXECUTION_MODE,
-    VM_EXECUTION_REVISION,
-    VM_GAS_SCHEDULE,
-    VM_HOST_API_REVISION,
-)
+from xian.execution_policy import VM_EXECUTION_MODE, VM_HOST_API_REVISION
+
+# The launch protocol. This node release replays chains from genesis, so the
+# VM must implement it; every later height's protocol comes from the schedule.
+LAUNCH_PROTOCOL = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,25 +44,15 @@ def _load_vm_runtime_bindings():
 def build_vm_runtime() -> VmRuntime:
     bindings = _load_vm_runtime_bindings()
     runtime_info = bindings.runtime_info(VM_EXECUTION_MODE)
-    if (
-        runtime_info.get("execution_revision") != VM_EXECUTION_REVISION
-        or runtime_info.get("set_codec") != SET_CODEC
-    ):
-        raise ValueError("native runtime execution policy does not match the node")
     if runtime_info.get("vm_profile") != VM_EXECUTION_MODE:
         raise ValueError(
             "xian_vm_v2 native runtime reported an unexpected vm_profile: "
             f"{runtime_info.get('vm_profile')!r}"
         )
-    if not bindings.supports_execution_policy(
-        VM_BYTECODE_VERSION,
-        VM_GAS_SCHEDULE,
-        VM_EXECUTION_MODE,
-    ):
+    if LAUNCH_PROTOCOL not in runtime_info.get("supported_protocols", ()):
         raise ValueError(
-            "xian_vm_v2 native runtime does not support execution policy "
-            f"bytecode_version={VM_BYTECODE_VERSION!r} "
-            f"gas_schedule={VM_GAS_SCHEDULE!r}"
+            f"native runtime does not support protocol {LAUNCH_PROTOCOL}: "
+            f"it supports {runtime_info.get('supported_protocols')!r}"
         )
 
     validate_admission_runtimes(runtime_info)
@@ -90,24 +75,15 @@ _LOADED = object()
 
 
 def validate_admission_runtimes(runtime_info: dict, *, compiler=_LOADED) -> None:
-    """Check the standalone compiler and both sets of admission rules in the VM."""
+    """Check that the standalone compiler admits contracts as the VM does."""
     if compiler is _LOADED:
         import xian_compiler_core as compiler
     revisions = compiler.compiler_version().get("admission_revisions") or {}
-    if revisions.get(VM_EXECUTION_MODE) != COMPILER_ADMISSION_REVISION:
+    expected = runtime_info.get("compiler_admission_revision")
+    if revisions.get(VM_EXECUTION_MODE) != expected:
         raise ValueError(
-            "native compiler admission revision does not match the node: "
-            f"{revisions.get(VM_EXECUTION_MODE)!r} != {COMPILER_ADMISSION_REVISION!r}"
-        )
-    if runtime_info.get("compiler_admission_revision") != COMPILER_ADMISSION_REVISION:
-        raise ValueError(
-            "native VM compiler admission revision does not match the node: "
-            f"{runtime_info.get('compiler_admission_revision')!r} != {COMPILER_ADMISSION_REVISION!r}"
-        )
-    if runtime_info.get("tx_admission_revision") != TX_ADMISSION_REVISION:
-        raise ValueError(
-            "native transaction admission revision does not match the node: "
-            f"{runtime_info.get('tx_admission_revision')!r} != {TX_ADMISSION_REVISION!r}"
+            "native compiler admission revision does not match the VM: "
+            f"{revisions.get(VM_EXECUTION_MODE)!r} != {expected!r}"
         )
 
 

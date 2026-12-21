@@ -17,7 +17,10 @@ use crate::system;
 use crate::wire::{
     Checkpoint, ConsensusParams, RequestInitChain, ResponseInitChain, ValidatorUpdate,
 };
-use xian_vm_core::validator::{StateView, parse_wire_json};
+use xian_vm_core::{
+    protocols::{EXECUTION_POLICY_KEY, Schedule},
+    validator::{StateView, decode_stored_value, parse_wire_json},
+};
 
 /// Prepare a new private home without committing any application state.
 /// Write the identity marker last so an interrupted setup cannot be opened.
@@ -76,6 +79,8 @@ struct Profile {
     flag: serde_json::Value,
     pool_id: serde_json::Value,
     strict_accounts: bool,
+    /// The declared schedule exactly as written; key order is significant.
+    schedule: Option<Box<serde_json::value::RawValue>>,
 }
 
 // Keep the policy floor across restarts after the root has advanced.
@@ -83,7 +88,7 @@ fn profile<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Profile, D::Err
     #[derive(Deserialize)]
     struct Entry {
         key: String,
-        value: serde_json::Value,
+        value: Box<serde_json::value::RawValue>,
     }
     // A genesis with many balances should not require a second in-memory
     // copy of the complete state just to read three entries.
@@ -97,13 +102,18 @@ fn profile<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Profile, D::Err
 
         fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Profile, A::Error> {
             let mut profile = Profile::default();
+            let value = |entry: &Entry| {
+                serde_json::from_str::<serde_json::Value>(entry.value.get())
+                    .map_err(serde::de::Error::custom)
+            };
             while let Some(entry) = seq.next_element::<Entry>()? {
                 match entry.key.as_str() {
                     xian_vm_core::validator::POLICY_KEY => {
-                        profile.strict_accounts = entry.value["version"] == 2
+                        profile.strict_accounts = value(&entry)?["version"] == 2
                     }
-                    FLAG => profile.flag = entry.value,
-                    ID => profile.pool_id = entry.value,
+                    FLAG => profile.flag = value(&entry)?,
+                    ID => profile.pool_id = value(&entry)?,
+                    EXECUTION_POLICY_KEY => profile.schedule = Some(entry.value),
                     _ => {}
                 }
             }
@@ -116,6 +126,16 @@ fn profile<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Profile, D::Err
 impl Genesis {
     pub fn strict_accounts(&self) -> bool {
         self.abci_genesis.profile.strict_accounts
+    }
+
+    /// The schedule the genesis file declares, read from its raw text.
+    pub fn schedule(&self) -> Result<Option<Schedule>> {
+        let Some(raw) = &self.abci_genesis.profile.schedule else {
+            return Ok(None);
+        };
+        let value = decode_stored_value(raw.get().as_bytes())
+            .map_err(|error| anyhow::anyhow!("invalid genesis execution schedule: {error}"))?;
+        Ok(Some(Schedule::from_value(&value)?))
     }
 
     // Match persisted_profile on every reopen. An absent flag is distinct
@@ -188,7 +208,7 @@ impl Genesis {
         }
 
         let marker = self.marker()?;
-        let document = stage(&self.source, &view)?;
+        let document = stage(&self.source, &view, self.schedule()?.as_ref())?;
         let reply = self.response(request, &marker, &view, Some(&document))?;
         drop(document);
         store.initialize(view, marker)?;
@@ -225,7 +245,11 @@ impl Genesis {
     }
 }
 
-fn stage(source: &[u8], view: &StateView) -> Result<serde_json::Value> {
+fn stage(
+    source: &[u8],
+    view: &StateView,
+    schedule: Option<&Schedule>,
+) -> Result<serde_json::Value> {
     #[derive(Deserialize)]
     struct File<'a> {
         #[serde(borrow)]
@@ -238,7 +262,7 @@ fn stage(source: &[u8], view: &StateView) -> Result<serde_json::Value> {
     let block = &document["abci_genesis"];
     let file: File = serde_json::from_slice(source)?;
     rows::stage(file.abci_genesis.get().as_bytes(), view)?;
-    policy::validate(block, view)?;
+    policy::validate(block, view, schedule)?;
     Ok(document)
 }
 
@@ -545,6 +569,53 @@ mod fresh_tests {
     }
 
     #[test]
+    fn a_fresh_home_stops_before_listening_when_genesis_needs_another_protocol() -> Result<()> {
+        let dir = tempdir()?;
+        let source = dir.path().join("genesis.json");
+        let schedule = crate::protocol::tests::genesis_text();
+        let document = |schedule: &str| {
+            format!(
+                r#"{{"chain_id":"local","genesis_time":"1970-01-01T00:00:00Z","abci_genesis":{{"hash":"{}","genesis":[{{"key":"__execution_policy","value":{schedule}}}]}}}}"#,
+                "01".repeat(32)
+            )
+        };
+        let home = dir.path().join("runs");
+        fs::write(&source, document(&schedule))?;
+        create(&source, &home)?;
+        Replica::open(&home)?;
+
+        let home = dir.path().join("stops");
+        let unknown = schedule.replacen(r#""protocol":1"#, r#""protocol":7"#, 1);
+        fs::write(&source, document(&unknown))?;
+        create(&source, &home)?;
+        let error = crate::run(&home).unwrap_err();
+        assert_eq!(
+            crate::protocol::stop_of(&error).unwrap().to_string(),
+            format!(
+                "protocol stop: the chain runs protocol 7 from height 1; this build supports \
+                 protocols {}; install a release that supports protocol 7",
+                crate::protocol::tests::supported()
+            )
+        );
+        assert!(!home.join("replay.sock").exists());
+
+        let home = dir.path().join("reordered");
+        let reordered =
+            schedule
+                .replacen(r#"{"version":1,"#, "{", 1)
+                .replacen("]}", r#"],"version":1}"#, 1);
+        fs::write(&source, document(&reordered))?;
+        create(&source, &home)?;
+        let error = Replica::open(&home).err().unwrap();
+        assert!(crate::protocol::stop_of(&error).is_none());
+        assert_eq!(
+            error.to_string(),
+            "execution schedule is not in canonical form"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn fresh_height_is_checked_before_staging_rows() -> Result<()> {
         let dir = tempdir()?;
         Store::create(dir.path())?;
@@ -556,7 +627,7 @@ mod fresh_tests {
         for (initial, number) in [(2, 0), (1, 1), (1, -1)] {
             let document = json!({"initial_height":initial,"abci_genesis":{"number":number}});
             let view = store.view();
-            let error = stage(&serde_json::to_vec(&document)?, &view).unwrap_err();
+            let error = stage(&serde_json::to_vec(&document)?, &view, None).unwrap_err();
             assert!(error.to_string().contains("height"), "{error}");
         }
         Ok(())

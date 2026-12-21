@@ -13,8 +13,9 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 from loguru import logger
+from xian_vm_core import schedule_protocol_at
 
-from xian.execution_policy import current_execution_policy, validate_execution_policy
+from xian.execution_policy import genesis_schedule_text
 from xian.log_safety import error_fields
 from xian.matrict import validate_checkpoint_identity
 from xian.services.snapshot_limits import SnapshotArchiveReader, SnapshotLimits
@@ -81,8 +82,21 @@ def _validate_expected_checkpoint(
         raise ValueError("snapshot app hash does not match expected checkpoint")
 
 
+def _snapshot_schedule(exported_state: dict) -> dict:
+    """The execution schedule object of an exported state."""
+    return json.loads(genesis_schedule_text(exported_state))
+
+
+def _snapshot_protocol(exported_state: dict) -> int:
+    """The protocol the snapshot's height ran under."""
+    return schedule_protocol_at(
+        genesis_schedule_text(exported_state), int(exported_state["number"])
+    )
+
+
 def _validate_archive_metadata(metadata: dict, exported_state: dict, chain_id: str) -> None:
-    validate_execution_policy(metadata.get("execution_policy"))
+    if metadata.get("execution_schedule") != _snapshot_schedule(exported_state):
+        raise ValueError("snapshot execution schedule metadata mismatch")
     if int(metadata["snapshot_format_version"]) != SNAPSHOT_FORMAT_VERSION:
         raise ValueError("unsupported snapshot format version")
     if str(metadata["chain_id"]) != chain_id:
@@ -175,11 +189,13 @@ class StateSnapshotManager:
         app_hash_hex: str,
         exported_state_sha256: str,
         archive_sha256: str,
+        exported_state: dict,
     ) -> bytes:
         return _json_bytes(
             {
                 "snapshot_format_version": SNAPSHOT_FORMAT_VERSION,
-                "execution_policy": current_execution_policy(),
+                "execution_schedule": _snapshot_schedule(exported_state),
+                "protocol": _snapshot_protocol(exported_state),
                 "chain_id": self.chain_id,
                 "height": height,
                 "app_hash": app_hash_hex,
@@ -197,6 +213,7 @@ class StateSnapshotManager:
         app_hash_hex: str,
         archive_sha256: str,
         exported_state_sha256: str,
+        exported_state: dict,
     ) -> SnapshotRecord:
         archive_size = archive_path.stat().st_size
         chunks = max(1, math.ceil(archive_size / self.chunk_size))
@@ -205,6 +222,7 @@ class StateSnapshotManager:
             app_hash_hex=app_hash_hex,
             exported_state_sha256=exported_state_sha256,
             archive_sha256=archive_sha256,
+            exported_state=exported_state,
         )
         created_at = datetime.now(UTC).isoformat()
         manifest_payload = {
@@ -317,7 +335,7 @@ class StateSnapshotManager:
                 _json_bytes(
                     {
                         "snapshot_format_version": SNAPSHOT_FORMAT_VERSION,
-                        "execution_policy": current_execution_policy(),
+                        "execution_schedule": _snapshot_schedule(exported_state),
                         "chain_id": self.chain_id,
                         "height": height,
                         "app_hash": app_hash_hex,
@@ -348,6 +366,7 @@ class StateSnapshotManager:
             app_hash_hex=app_hash_hex,
             archive_sha256=archive_sha256,
             exported_state_sha256=exported_state_sha256,
+            exported_state=exported_state,
         )
         self._cleanup_existing_height(
             height=height, format_version=SNAPSHOT_FORMAT_VERSION, keep_path=record.path
@@ -358,6 +377,7 @@ class StateSnapshotManager:
             "app_hash": record.app_hash_hex,
             "format": record.format,
             "chunks": record.chunks,
+            "protocol": _snapshot_protocol(exported_state),
         }
 
     def import_snapshot_archive(
@@ -419,6 +439,7 @@ class StateSnapshotManager:
                 app_hash_hex=imported_app_hash,
                 archive_sha256=archive_sha256,
                 exported_state_sha256=exported_state_sha256,
+                exported_state=exported_state,
             )
 
         # Artifact publication and staging cleanup finish before the durable
@@ -442,5 +463,6 @@ class StateSnapshotManager:
             "stored_snapshot_path": str(stored_snapshot_path),
             "height": imported_height,
             "app_hash": imported_app_hash,
+            "protocol": _snapshot_protocol(exported_state),
             **result,
         }

@@ -7,6 +7,9 @@ from pathlib import Path
 from contracting.local import ContractingClient
 from xian_runtime_types.encoding import decode_wire_numbers
 
+from schedule_support import genesis_schedule
+
+from xian.execution_policy import EXECUTION_POLICY_KEY
 from xian.matrict import FLAG, ID, POOL
 from xian.simulator import TransactionSimulator
 
@@ -29,6 +32,7 @@ def test_real_two_note_deposit_checks_openings_and_rolls_back_invalid_note(tmp_p
         driver.set(f"currency.approvals:{sender}:{POOL}", 1000)
         driver.set("chi_cost.S:value", 20)
         driver.set(ID, POOL_ID)
+        driver.set(EXECUTION_POLICY_KEY, genesis_schedule())
         driver.commit()
         simulator = TransactionSimulator(client=client, chain_id=CHAIN)
 
@@ -66,11 +70,7 @@ def test_real_two_note_deposit_checks_openings_and_rolls_back_invalid_note(tmp_p
 
         # Same verified writes as the paid deposit. The checkpoint path must
         # restore a populated ledger while fresh genesis still requires zero.
-        from xian.execution_policy import (
-            EXECUTION_POLICY_KEY,
-            current_execution_policy,
-            validate_genesis_execution_policy,
-        )
+        from xian.execution_policy import validate_genesis_execution_policy
         from xian.evidence_policy import EVIDENCE_POLICY_KEY, EvidencePolicy
         from xian.state_export import export_state, load_exported_state, import_state
         from xian.state_root import compute_driver_state_root
@@ -79,7 +79,7 @@ def test_real_two_note_deposit_checks_openings_and_rolls_back_invalid_note(tmp_p
 
         for k, v in writes.items():
             driver.set(k, decode_wire_numbers(v))
-        driver.set(EXECUTION_POLICY_KEY, current_execution_policy())
+        driver.set(EXECUTION_POLICY_KEY, genesis_schedule())
         driver.set(EVIDENCE_POLICY_KEY, EvidencePolicy.seed(7, nanos=9).to_state())
         driver.set(
             "__fee_policy",

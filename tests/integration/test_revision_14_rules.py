@@ -51,7 +51,7 @@ def _chain(home, *, currency=None):
     driver.set("validators.active_validators", ["validator"])
     driver.set("rewards.S:value", [ContractingDecimal("0.7"), 0, 0, ContractingDecimal("0.3")])
     driver.commit()
-    return client, TxProcessor(client=client)
+    return client, TxProcessor(client=client, protocol=1)
 
 
 def _run(chain, contract, function, *, chi=5_000, kwargs=None):

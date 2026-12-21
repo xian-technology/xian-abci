@@ -73,8 +73,8 @@ def node_fixture(node_home, node_constants, request):
     from xian.evidence_policy import EVIDENCE_POLICY_KEY, genesis_evidence_policy
     from xian.execution_policy import initialize_execution_policy
 
-    initialize_execution_policy(node_constants.STORAGE_HOME)
     genesis = json.loads(node_constants.GENESIS.read_text())
+    initialize_execution_policy(node_constants.STORAGE_HOME, genesis)
     policy = replace(
         genesis_evidence_policy(genesis), growth_start_nanos=0, security_checkpoint_nanos=0
     )

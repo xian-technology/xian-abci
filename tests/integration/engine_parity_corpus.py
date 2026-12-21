@@ -199,7 +199,20 @@ def open_chain(home: Path):
     _fund_accounts(driver)
     _configure_chain(driver)
     driver.commit()
-    return client, TxProcessor(client=client)
+    return client, TxProcessor(client=client, protocol=1)
+
+
+def open_queried_chain(home: Path):
+    """The chain with a committed execution schedule: readonly calls run under
+    the protocol it gives the next height."""
+    from schedule_support import genesis_schedule
+
+    from xian.execution_policy import EXECUTION_POLICY_KEY
+
+    client, processor = open_chain(home)
+    client.raw_driver.set(EXECUTION_POLICY_KEY, genesis_schedule())
+    client.raw_driver.commit()
+    return client, processor
 
 
 # --- the corpora -------------------------------------------------------------
@@ -1007,7 +1020,7 @@ def _simulate(client, simulation: Simulation, raw_hex: str) -> Any:
 
 def run_simulations(home: Path) -> dict:
     """Each simulation's query response."""
-    client, _processor = open_chain(home)
+    client, _processor = open_queried_chain(home)
     results = {}
     try:
         for simulation in simulations():
@@ -1046,7 +1059,7 @@ def run_contract_views(home: Path) -> dict:
     query)."""
     from xian.methods.query import QueryContext, _call_contract_view
 
-    client, _processor = open_chain(home)
+    client, _processor = open_queried_chain(home)
     app = SimpleNamespace(
         client=client,
         current_block_meta=block_meta(SIMULATION_HEIGHT),

@@ -5,13 +5,14 @@ from pathlib import Path
 from unittest.mock import patch
 
 from xian.evidence_policy import EVIDENCE_POLICY_KEY, EvidencePolicy
-from xian.execution_policy import EXECUTION_POLICY_KEY, current_execution_policy
+from xian.execution_policy import EXECUTION_POLICY_KEY
 from xian.state_export import (
     build_exported_state,
     export_state,
     hash_state_changes,
 )
 from xian.state_root import compute_exported_state_root
+from schedule_support import genesis_schedule, schedule_genesis
 
 
 class StateExportTests(unittest.TestCase):
@@ -28,7 +29,7 @@ class StateExportTests(unittest.TestCase):
             "con_none.value": None,
         }
         run_state = {
-            EXECUTION_POLICY_KEY: current_execution_policy(),
+            EXECUTION_POLICY_KEY: genesis_schedule(),
             "__n.alice": 7,
             "other": 9,
         }
@@ -62,7 +63,7 @@ class StateExportTests(unittest.TestCase):
             output_dir = Path(tmp_dir)
             expected_state = {
                 "genesis": [
-                    {"key": EXECUTION_POLICY_KEY, "value": current_execution_policy()},
+                    {"key": EXECUTION_POLICY_KEY, "value": genesis_schedule()},
                     {"key": "con_a.value", "value": 1},
                 ],
                 "nonces": [{"key": "alice", "value": 7}],
@@ -74,7 +75,7 @@ class StateExportTests(unittest.TestCase):
                     {"con_a.value": 1},
                     {
                         "__n.alice": 7,
-                        EXECUTION_POLICY_KEY: current_execution_policy(),
+                        EXECUTION_POLICY_KEY: genesis_schedule(),
                         "__latest_block": {"hash": expected_hash.hex(), "height": 9, "nanos": 0},
                     },
                 ),
@@ -96,7 +97,7 @@ class StateExportTests(unittest.TestCase):
             self.assertEqual(
                 payload["genesis"],
                 [
-                    {"key": EXECUTION_POLICY_KEY, "value": current_execution_policy()},
+                    {"key": EXECUTION_POLICY_KEY, "value": genesis_schedule()},
                     {"key": "con_a.value", "value": 1},
                 ],
             )
@@ -118,7 +119,7 @@ def test_export_import_preserves_canonical_set_storage_bytes(tmp_path):
 
     source = tmp_path / "source"
     destination = tmp_path / "destination"
-    initialize_execution_policy(source)
+    initialize_execution_policy(source, schedule_genesis())
     driver = Driver(vm_profile="xian_vm_v2", storage_home=source)
     value = ContractingSet(
         [
@@ -158,7 +159,7 @@ def _valid_import_payload():
         "number": 42,
         "nanos": 123,
         "genesis": [
-            {"key": EXECUTION_POLICY_KEY, "value": current_execution_policy()},
+            {"key": EXECUTION_POLICY_KEY, "value": genesis_schedule()},
             {"key": EVIDENCE_POLICY_KEY, "value": EvidencePolicy.seed(7, nanos=123).to_state()},
             {"key": "con_import.value", "value": 7},
         ],
@@ -175,7 +176,7 @@ def test_import_rejects_uncommitted_runtime_metadata_before_replacing_state(tmp_
 
     driver = Driver(vm_profile="xian_vm_v2", storage_home=tmp_path)
     try:
-        driver.set(EXECUTION_POLICY_KEY, current_execution_policy())
+        driver.set(EXECUTION_POLICY_KEY, genesis_schedule())
         driver.set("local.value", "preserve me")
         driver.commit()
         exported = _valid_import_payload()
@@ -203,7 +204,7 @@ def test_import_commit_failure_preserves_original_durable_state(tmp_path):
 
     driver = Driver(vm_profile="xian_vm_v2", storage_home=tmp_path)
     try:
-        driver.set(EXECUTION_POLICY_KEY, current_execution_policy())
+        driver.set(EXECUTION_POLICY_KEY, genesis_schedule())
         driver.set("local.value", "preserve me")
         stage_latest_block(driver, block_hash=bytes.fromhex("ab" * 32), height=5, nanos=10)
         driver.commit()
@@ -227,7 +228,7 @@ def test_import_invalid_block_metadata_preserves_original_durable_state(tmp_path
 
     driver = Driver(vm_profile="xian_vm_v2", storage_home=tmp_path)
     try:
-        driver.set(EXECUTION_POLICY_KEY, current_execution_policy())
+        driver.set(EXECUTION_POLICY_KEY, genesis_schedule())
         driver.set("local.value", "preserve me")
         driver.commit()
         exported = _valid_import_payload()
@@ -247,7 +248,7 @@ def test_import_replaces_old_keys_and_commits_matching_block_metadata(tmp_path):
 
     driver = Driver(vm_profile="xian_vm_v2", storage_home=tmp_path)
     try:
-        driver.set(EXECUTION_POLICY_KEY, current_execution_policy())
+        driver.set(EXECUTION_POLICY_KEY, genesis_schedule())
         driver.set("local.value", "remove me")
         driver.set("__n.old:", 3)
         driver.commit()
@@ -271,7 +272,7 @@ def test_export_uses_durable_block_marker_when_json_mirror_is_stale(tmp_path):
     from xian.utils.block import set_latest_block, stage_latest_block
 
     with Driver(vm_profile="xian_vm_v2", storage_home=tmp_path) as driver:
-        driver.set(EXECUTION_POLICY_KEY, current_execution_policy())
+        driver.set(EXECUTION_POLICY_KEY, genesis_schedule())
         driver.set("con_export.value", 7)
         root = compute_driver_state_root(driver)
         stage_latest_block(driver, block_hash=root, height=42, nanos=123)
@@ -334,7 +335,7 @@ def test_runtime_features_are_hashed_exported_and_imported(tmp_path):
     zk_key = runtime_feature_state_key("matrict")
     source = tmp_path / "source"
     with Driver(vm_profile="xian_vm_v2", storage_home=source) as driver:
-        driver.set(EXECUTION_POLICY_KEY, current_execution_policy())
+        driver.set(EXECUTION_POLICY_KEY, genesis_schedule())
         driver.set(EVIDENCE_POLICY_KEY, EvidencePolicy.seed(7, nanos=9).to_state())
         driver.set("con_import.value", 7)
         driver.commit()

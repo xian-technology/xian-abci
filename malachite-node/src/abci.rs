@@ -214,10 +214,13 @@ impl Connection {
         );
         // A canceled exchange can leave an unread reply on the stream.
         self.failed = true;
-        let envelope = self.exchange(request).await?;
+        let envelope = self.exchange(request).await.map_err(closed)?;
         self.failed = false;
         match envelope.value {
             Some(response::Value::Error(error)) => {
+                if let Some(stop) = crate::protocol::ApplicationStop::from_reply(&error) {
+                    return Err(stop.into());
+                }
                 bail!("application rejected request: {error}")
             }
             Some(value) => Ok(value),
@@ -264,6 +267,27 @@ impl Connection {
             }
         }
         bail!("invalid application response length");
+    }
+}
+
+/// An application that exits (for example with the protocol stop exit
+/// code, after logging why) leaves the node a closed connection.
+fn closed(error: anyhow::Error) -> anyhow::Error {
+    let gone = error.downcast_ref::<io::Error>().is_some_and(|error| {
+        matches!(
+            error.kind(),
+            io::ErrorKind::UnexpectedEof
+                | io::ErrorKind::BrokenPipe
+                | io::ErrorKind::ConnectionReset
+        )
+    });
+    if gone {
+        error.context(
+            "the application closed its connection; a `protocol stop:` line in its log \
+             means this release cannot run the next height",
+        )
+    } else {
+        error
     }
 }
 
@@ -383,6 +407,54 @@ mod tests {
                 .unwrap_err()
                 .to_string()
                 .contains("transport failed earlier")
+        );
+    }
+
+    async fn error_reply(error: &str) -> anyhow::Error {
+        let (stream, mut server) = UnixStream::pair().unwrap();
+        let mut connection = Connection {
+            stream,
+            failed: false,
+        };
+        let reply = wire::Response {
+            value: Some(response::Value::Error(error.into())),
+        };
+        server
+            .write_all(&reply.encode_length_delimited_to_vec())
+            .await
+            .unwrap();
+        let request = request::Value::CommitBlock(wire::CommitBlock::default());
+        connection.call(request).await.unwrap_err()
+    }
+
+    #[tokio::test]
+    async fn an_application_protocol_stop_is_typed_and_other_refusals_are_not() {
+        let stop = error_reply("protocol stop: the chain runs protocol 2 from height 9").await;
+        assert_eq!(
+            crate::protocol::stop_of(&stop).unwrap().0,
+            "protocol stop: the chain runs protocol 2 from height 9"
+        );
+        let other = error_reply("wrong parent checkpoint").await;
+        assert!(crate::protocol::stop_of(&other).is_none());
+        assert_eq!(
+            other.to_string(),
+            "application rejected request: wrong parent checkpoint"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_closed_application_connection_says_where_to_look() {
+        let (stream, server) = UnixStream::pair().unwrap();
+        drop(server);
+        let mut connection = Connection {
+            stream,
+            failed: false,
+        };
+        let request = request::Value::CommitBlock(wire::CommitBlock::default());
+        let error = connection.call(request).await.unwrap_err();
+        assert!(
+            format!("{error:#}").starts_with("the application closed its connection"),
+            "{error:#}"
         );
     }
 

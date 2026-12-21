@@ -14,12 +14,7 @@ from typing import Any
 from xian_runtime_types.encoding import decode_wire_numbers, loads_wire_json
 
 from xian.checkpoint_validation import canonical_hex
-from xian.execution_policy import (
-    EXECUTION_POLICY_KEY,
-    current_execution_policy,
-    validate_execution_policy,
-    validate_genesis_execution_policy,
-)
+from xian.execution_policy import validate_genesis_execution_policy
 from xian.node_setup import genesis_sha256
 from xian.services.bds import sql
 from xian.services.bds.bds import BDS, GENESIS_BLOCK_HASH, initial_block_height
@@ -79,6 +74,7 @@ TABLE_SPECS = (
             "tx_count",
             "app_hash",
             "created_at",
+            "protocol",
         ),
         order_by="height ASC",
         datetime_columns=frozenset({"block_time_iso", "created_at"}),
@@ -283,8 +279,6 @@ def _validate_snapshot_value(spec: TableSpec, row: dict[str, Any]) -> None:
         wire = loads_wire_json(value) if isinstance(value, str) else value
         typed = decode_wire_numbers(wire)
         canonical_json_text(typed)
-        if spec.name in {"state", "state_changes"} and row["key"] == EXECUTION_POLICY_KEY:
-            validate_execution_policy(typed)
 
 
 def _snapshot_integer(token: str) -> int:
@@ -358,7 +352,6 @@ def _validate_snapshot_history(path: Path, metadata: dict[str, Any], first_heigh
 
 
 def _preflight_snapshot(root: Path, metadata: dict[str, Any], first_height: int) -> None:
-    validate_execution_policy(metadata.get("execution_policy"))
     for spec in TABLE_SPECS:
         count = 0
         for row in _snapshot_rows(root / f"{spec.name}.jsonl"):
@@ -375,8 +368,6 @@ def _preflight_snapshot(root: Path, metadata: dict[str, Any], first_height: int)
         and meta_rows.get("genesis_sha256") != metadata["chain"]["genesis_sha256"]
     ):
         raise ValueError("BDS snapshot genesis does not match the indexed database")
-    raw = meta_rows.get("execution_policy")
-    validate_execution_policy(json.loads(raw) if raw is not None else None)
     _validate_snapshot_history(root / "blocks.jsonl", metadata, first_height)
 
 
@@ -406,7 +397,6 @@ async def export_bds_snapshot(
         metadata: dict[str, Any] = {
             "snapshot_format_version": SNAPSHOT_FORMAT_VERSION,
             "schema_version": sql.SCHEMA_VERSION,
-            "execution_policy": current_execution_policy(),
             "exported_at": datetime.now(UTC).isoformat(),
             "spool_pending_count": status["spool_pending_count"],
             "tables": {},
@@ -519,7 +509,6 @@ def _unpack_snapshot(path: Path, destination: Path, expected_sha256: str | None)
         raise ValueError("unsupported BDS snapshot format version")
     if metadata.get("schema_version") != sql.SCHEMA_VERSION:
         raise ValueError("BDS snapshot schema version mismatch")
-    validate_execution_policy(metadata.get("execution_policy"))
     return metadata
 
 
@@ -568,7 +557,7 @@ async def _verify_snapshot_indexed_chain_state(
         raise ValueError(
             "BDS snapshot requires a trusted SHA-256 or a locally verifiable checkpoint"
         )
-    validate_execution_policy(await trusted_block_source.execution_policy())
+    await trusted_block_source.execution_schedule()
     trusted_block_hash, trusted_app_hash = await read_finalized_checkpoint(
         trusted_block_source, height, chain_id
     )

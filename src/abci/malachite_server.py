@@ -180,7 +180,17 @@ class MalachiteApplicationServer:
     async def _serve_stream(self, reader, writer, methods, role, limit):
         while True:
             request = await read_message(reader, wire.Request, max_bytes=limit)
-            await _send(writer, await self._dispatch(request, methods, role))
+            try:
+                response = await self._dispatch(request, methods, role)
+            except SystemExit as stop:
+                # A protocol stop (exit 86) answers with its message instead of
+                # the reply, so the node can tell it from a crash.
+                message = getattr(stop, "message", None)
+                if message is not None:
+                    with suppress(ConnectionError):
+                        await _send(writer, wire.Response(error=f"protocol stop: {message}"))
+                raise
+            await _send(writer, response)
 
     async def _dispatch(self, request, methods, role):
         kind = request.WhichOneof("value")

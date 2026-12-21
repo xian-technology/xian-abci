@@ -145,7 +145,7 @@ def test_wrong_consensus_request_leaves_genesis_uninitialized(tmp_path):
     [
         ("chi_cost.S:value", 0, "chi rate"),
         ("chi_cost.S:value", None, "chi rate"),
-        ("__execution_policy", {}, "execution policy"),
+        ("__execution_policy", {}, "execution schedule"),
         ("__evidence_policy", {}, "evidence policy"),
         ("__evidence_policy", "changed", "evidence policy"),
     ],

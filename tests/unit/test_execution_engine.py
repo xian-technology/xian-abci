@@ -19,10 +19,7 @@ from xian.execution_engine import (
     vm_call_context,
 )
 from xian.execution_policy import (
-    COMPILER_ADMISSION_REVISION,
     EXECUTION_POLICY_KEY,
-    TX_ADMISSION_REVISION,
-    VM_EXECUTION_REVISION,
     VM_HOST_API_REVISION,
 )
 from xian.fee_policy import TxFeePolicy
@@ -71,6 +68,7 @@ def run_call(
         chi_budget=chi_budget,
         transaction_size_bytes=transaction_size_bytes,
         protected_keys=(EXECUTION_POLICY_KEY,),
+        protocol=1,
     )
 
 
@@ -155,7 +153,7 @@ def hidden():
                         "height": 1,
                         "chain_id": "xian-local",
                     }
-                    [result] = TxProcessor(client=client).process_block(
+                    [result] = TxProcessor(client=client, protocol=1).process_block(
                         [tx], [transaction_bytes(tx)], fee_policy=policy
                     )
                     self.assertIsNotNone(result["tx_result"])
@@ -174,12 +172,8 @@ def hidden():
         fake_bindings = types.SimpleNamespace(
             runtime_info=lambda _profile: {
                 "vm_profile": "xian_vm_v2",
-                "execution_revision": VM_EXECUTION_REVISION,
-                "set_codec": "xian-set-1",
-                "compiler_admission_revision": COMPILER_ADMISSION_REVISION,
-                "tx_admission_revision": TX_ADMISSION_REVISION,
+                "supported_protocols": [2],
             },
-            supports_execution_policy=lambda *_args: False,
         )
 
         with mock.patch(
@@ -493,7 +487,7 @@ def hidden():
                 },
             )
 
-            processor = TxProcessor(client=client)
+            processor = TxProcessor(client=client, protocol=1)
 
             def tx(sender, contract, function, kwargs, nonce, height):
                 return {

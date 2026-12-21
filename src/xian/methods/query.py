@@ -14,7 +14,7 @@ from loguru import logger
 from xian_runtime_types.decimal import ContractingDecimal, canonical_fixed
 from xian_runtime_types.encoding import decode, is_wrapper_set
 from xian_runtime_types.time import Datetime, to_contract_time
-from xian_vm_core import MAX_STORAGE_KEY_BYTES, execute_tx
+from xian_vm_core import MAX_STORAGE_KEY_BYTES, execute_tx, schedule_status
 
 from abci.malachite.v1.types_pb2 import ResponseQuery
 from xian.constants import Constants as c
@@ -23,7 +23,12 @@ from xian.execution_engine import (
     ContractPreparationError,
     vm_call_context,
 )
-from xian.execution_policy import EXECUTION_POLICY_KEY
+from xian.execution_policy import (
+    EXECUTION_POLICY_KEY,
+    committed_height,
+    committed_schedule_text,
+    next_protocol,
+)
 from xian.log_safety import error_fields
 from xian.methods._query_pages import (
     MAX_ARCHIVE_SCAN,
@@ -356,6 +361,10 @@ def _run_contract_view(driver, call: dict[str, Any]):
     """A view in Rust: unmetered, without fees, on a fork of the pending
     state that is dropped afterwards."""
     environment, overlay = driver.committed_storage()
+    try:
+        protocol = next_protocol(driver)
+    except ValueError as exc:
+        raise QueryContractFailure(str(exc)) from exc
     return execute_tx(
         environment,
         overlay.snapshot(),
@@ -366,6 +375,7 @@ def _run_contract_view(driver, call: dict[str, Any]):
         context=vm_call_context(**call),
         meter=False,
         protected_keys=(EXECUTION_POLICY_KEY,),
+        protocol=protocol,
     )
 
 
@@ -664,6 +674,16 @@ async def _handle_evidence_policy(ctx: QueryContext) -> QueryResult:
         return {**result, "indexed_height": indexed}
 
     return QueryResult(result=None, key=ctx.route, deferred=include_index_watermark)
+
+
+async def _handle_protocol_status(ctx: QueryContext) -> QueryResult:
+    driver = ctx.raw_driver
+    status = schedule_status(committed_schedule_text(driver), committed_height(driver))
+    return QueryResult(result=status, key=ctx.route)
+
+
+async def _handle_execution_schedule(ctx: QueryContext) -> QueryResult:
+    return QueryResult(result=ctx.raw_driver.value_from_disk(EXECUTION_POLICY_KEY), key=ctx.route)
 
 
 async def _handle_get_next_nonce(ctx: QueryContext) -> QueryResult:
@@ -1158,6 +1178,8 @@ CORE_QUERY_HANDLERS = {
     "evidence_policy": _handle_evidence_policy,
     "retention_policy": _handle_evidence_policy,
     "health": _handle_health,
+    "protocol_status": _handle_protocol_status,
+    "execution_schedule": _handle_execution_schedule,
     "get_next_nonce": _handle_get_next_nonce,
     "contract_source": _handle_contract_source,
     "contract_ir": _handle_contract_ir,

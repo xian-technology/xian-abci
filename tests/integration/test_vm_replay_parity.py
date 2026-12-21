@@ -192,7 +192,7 @@ class TestNativeReplayDeterminism(unittest.TestCase):
         replays = []
         for home in self.homes:
             with self.make_client(home) as client:
-                processor = TxProcessor(client=client)
+                processor = TxProcessor(client=client, protocol=1)
                 expected_state = client.raw_driver.items()
                 receipts = []
                 for offset, ((function, kwargs), receipt) in enumerate(
@@ -290,7 +290,7 @@ class TestNativeReplayDeterminism(unittest.TestCase):
         replays = []
         for home in self.homes:
             with self.make_client(home) as client:
-                processor = TxProcessor(client=client)
+                processor = TxProcessor(client=client, protocol=1)
                 initial = client.raw_driver.items()
                 deployed = process_tx(processor, deployment)["tx_result"]
                 self.assert_deployment(deployed)

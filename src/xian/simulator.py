@@ -23,7 +23,7 @@ from xian.execution_engine import (
     VmRuntime,
     vm_call_context,
 )
-from xian.execution_policy import EXECUTION_POLICY_KEY
+from xian.execution_policy import EXECUTION_POLICY_KEY, CommittedReader, next_protocol
 from xian.fee_policy import CHI_MINIMUMS_KEY, ChiMinimums
 from xian.node_defaults import RUNTIME_DEFAULTS
 from xian.utils.block import (
@@ -310,6 +310,7 @@ class TransactionSimulator:
         if storage is None:
             environment, _overlay = driver.committed_storage()
             storage = environment.snapshot()
+        protocol = next_protocol(CommittedReader(storage))
         # A signed transaction sorts JSON keys recursively. Contracts can
         # observe that order when iterating over a dictionary argument.
         kwargs = decode_wire_numbers(format_dictionary(payload.get("kwargs", {})))
@@ -333,6 +334,7 @@ class TransactionSimulator:
                 chi_supplied=chi_supplied,
                 envelope=envelope,
                 minimums=minimums,
+                protocol=protocol,
             ),
             lambda run: run.chi_used,
         )
@@ -353,6 +355,7 @@ class TransactionSimulator:
         chi_supplied,
         envelope,
         minimums,
+        protocol,
     ):
         """A dry run of the transaction supplying ``chi_supplied`` (its
         envelope size and fee reservation), metered up to the simulation cap."""
@@ -384,6 +387,7 @@ class TransactionSimulator:
             minimum_chi=minimums.required(wire_bytes) if minimums else 0,
             protected_keys=(EXECUTION_POLICY_KEY, CHI_MINIMUMS_KEY),
             estimate_chi_supplied=chi_supplied,
+            protocol=protocol,
         )
 
     @staticmethod

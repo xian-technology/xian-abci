@@ -40,7 +40,7 @@ def test_processor_stores_and_returns_wire_values_but_rejects_unencodable_state(
         client.raw_driver.set("currency.balances:alice", 100_000)
         client.raw_driver.set("chi_cost.S:value", 1)
         client.raw_driver.commit()
-        processor = TxProcessor(client)
+        processor = TxProcessor(client, protocol=1)
         tx = {
             "payload": {
                 "sender": "alice",

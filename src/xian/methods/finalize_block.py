@@ -9,6 +9,7 @@ from abci.malachite.v1.types_pb2 import Event, EventAttribute, ExecTxResult, Res
 from xian.app_logging import build_log_fields
 from xian.constants import Constants as c
 from xian.evidence_policy import stage_evidence_policy, validate_finalized_time
+from xian.execution_policy import apply_protocol_changes, block_protocol, stop_for_protocol
 from xian.log_safety import error_fields
 from xian.methods._evidence import maybe_apply_evidence_penalties
 from xian.methods._penalties import maybe_process_pending_slashes
@@ -409,6 +410,8 @@ def _prepare_commit_boundary(
                         )
                     ).info("Applied state patch before state-root calculation")
 
+            apply_protocol_changes(self.client.raw_driver, height)
+
             consensus_updates = stage_evidence_policy(
                 self.client.raw_driver,
                 nanos=nanos,
@@ -517,7 +520,16 @@ class _BlockHost:
         response.app_hash = self.app.merkle_root_hash
 
 
+def _require_block_protocol(self, height: int) -> None:
+    """Run the block under its protocol, or exit 86 without executing it."""
+    try:
+        self.tx_processor.protocol = block_protocol(self.client.raw_driver, height)
+    except ValueError as exc:
+        stop_for_protocol(str(exc))
+
+
 async def finalize_block(self, req) -> ResponseFinalizeBlock:
+    _require_block_protocol(self, req.height)
     host = _BlockHost(self, req)
     session = self._block_session
     entries = session.begin(host)

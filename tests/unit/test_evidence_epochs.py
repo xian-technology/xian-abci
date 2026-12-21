@@ -131,7 +131,7 @@ def test_serialized_large_checkpoint_cannot_be_a_fresh_genesis():
 
     from xian_runtime_types.encoding import encode_wire
 
-    from xian.execution_policy import current_execution_policy
+    from schedule_support import genesis_schedule
     from xian.genesis_builder import build_network_genesis
 
     height = 2**53 + 1
@@ -142,7 +142,7 @@ def test_serialized_large_checkpoint_cannot_be_a_fresh_genesis():
         "hash": "a" * 64,
         "genesis": [
             {"key": "__evidence_policy", "value": policy.to_state()},
-            {"key": "__execution_policy", "value": current_execution_policy()},
+            {"key": "__execution_policy", "value": genesis_schedule()},
         ],
     }
     serialized = json.loads(encode_wire(export, vm_profile="xian_vm_v2"))

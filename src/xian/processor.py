@@ -21,8 +21,11 @@ class TxProcessor:
     response: the receipt FinalizeBlock returns, with the per-transaction
     log records."""
 
-    def __init__(self, client, profiler=None, trace_logging: bool = False):
+    def __init__(self, client, profiler=None, trace_logging: bool = False, *, protocol: int):
         self.client = client
+        # The protocol of the block being run (``schedule_protocol_for``):
+        # FinalizeBlock sets it before the block's first transaction.
+        self.protocol = protocol
         # `tx_process_total`: the time a block's transactions take to run
         # and to become receipts (the node's perf summary subtracts it from
         # `finalize_block`).
@@ -103,6 +106,7 @@ class TxProcessor:
             distribute_fee_rewards=fee_policy.distribute_fee_rewards,
             protected_keys=[EXECUTION_POLICY_KEY, CHI_MINIMUMS_KEY],
             block_meta=txs[0]["b_meta"],
+            protocol=self.protocol,
         )
         admitted = zip(txs, raw_txs, strict=True)
         minimums = fee_policy.minimums if fee_policy.meter_execution else None

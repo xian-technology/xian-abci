@@ -170,6 +170,9 @@ pub struct NodeStatus {
     pub catching_up: bool,
     pub validator_info: Option<Value>,
     pub signing: crate::consensus::telemetry::SigningStatus,
+    /// Filled by `/status` from the application, at most once per block.
+    #[serde(default)]
+    pub protocol_info: Option<crate::protocol::ProtocolInfo>,
 }
 
 impl NodeStatus {
@@ -194,6 +197,7 @@ impl NodeStatus {
             },
             "validator_info": self.validator_info,
             "signing": self.signing,
+            "protocol_info": self.protocol_info.as_ref().map(crate::protocol::ProtocolInfo::rpc_value),
         })
     }
 }

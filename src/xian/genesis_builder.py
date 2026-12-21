@@ -17,7 +17,7 @@ from google.protobuf.timestamp_pb2 import Timestamp
 from xian_accounts import Ed25519Account
 from xian_runtime_types.encoding import decode_wire_numbers, encode, encode_wire, loads_wire_json
 from xian_runtime_types.time import Datetime
-from xian_vm_core import execute_tx
+from xian_vm_core import execute_tx, schedule_check_genesis, schedule_protocol_for
 
 from xian.account_registry import POLICY_KEY, RegistryPolicy, require_custody, stage_account_genesis
 from xian.config_paths import (
@@ -41,9 +41,12 @@ from xian.execution_engine import (
 )
 from xian.execution_policy import (
     EXECUTION_POLICY_KEY,
+    PUBLIC_SCHEDULE_LIMITS,
     VM_EXECUTION_MODE,
-    current_execution_policy,
-    validate_execution_policy,
+    ScheduleLimits,
+    initial_schedule_text,
+    schedule_text,
+    write_schedule,
 )
 from xian.fee_policy import (
     CHI_MINIMUMS_KEY,
@@ -178,7 +181,8 @@ def _deploy_native_genesis_contract(
         "environment": {"now": submission_time},
     }
     # A system call in Rust, unmetered and without fees, staged into the
-    # driver's pending state as a block stages it.
+    # driver's pending state as a block stages it, under the protocol of the
+    # staged genesis schedule.
     environment, overlay = driver.committed_storage()
     output = execute_tx(
         environment,
@@ -187,6 +191,7 @@ def _deploy_native_genesis_contract(
         context=vm_call_context(**call),
         meter=False,
         protected_keys=(EXECUTION_POLICY_KEY,),
+        protocol=schedule_protocol_for(schedule_text(driver.get(EXECUTION_POLICY_KEY)), 1),
     )
     if output.status_code != 0:
         raise ValueError(f"Failed to deploy genesis contract {contract_name}: {output.result}")
@@ -287,6 +292,7 @@ def deploy_bundle_contracts(
     )
 
     policy, records = _bundle_accounts(contract_config, account_policy, account_records)
+    write_schedule(driver, initial_schedule_text(bundle_schedule_limits(contract_config)))
     _deploy_bundle_sources(
         driver,
         contract_config,
@@ -304,6 +310,22 @@ def deploy_bundle_contracts(
     driver.set(CHI_MINIMUMS_KEY, minimums)
     _require_chi_rate(driver)
     stage_account_genesis(driver, policy, records)
+
+
+def bundle_schedule_limits(bundle: dict) -> ScheduleLimits:
+    """The schedule limits a bundle pins (``execution_schedule``), else the public ones."""
+    if "execution_schedule" not in bundle:
+        return PUBLIC_SCHEDULE_LIMITS
+    limits = bundle["execution_schedule"]
+    if (
+        not isinstance(limits, dict)
+        or limits.keys() != {"min_lead_blocks", "cancel_cutoff_blocks"}
+        or any(type(value) is not int for value in limits.values())
+    ):
+        raise ValueError(
+            "bundle execution_schedule requires integer min_lead_blocks and cancel_cutoff_blocks"
+        )
+    return ScheduleLimits(**limits)
 
 
 def _deploy_bundle_sources(
@@ -400,10 +422,12 @@ def finalize_genesis_block(
         driver, nanos=nanos, height=evidence_checkpoint_height({"number": number})
     )
     checkpoint_nanos = EvidencePolicy.from_state(driver.get(EVIDENCE_POLICY_KEY)).growth_start_nanos
-    previous_policy = driver.get(EXECUTION_POLICY_KEY)
-    if previous_policy is not None:
-        validate_execution_policy(previous_policy)
-    driver.set(EXECUTION_POLICY_KEY, current_execution_policy())
+    # A bundle staged its schedule; other staged state gets the public one.
+    staged_schedule = driver.get(EXECUTION_POLICY_KEY)
+    if staged_schedule is None:
+        write_schedule(driver, initial_schedule_text())
+    else:
+        schedule_check_genesis(schedule_text(staged_schedule))
     genesis_block = {
         "hash": "",
         "number": str(number),

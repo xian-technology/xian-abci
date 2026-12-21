@@ -1,3 +1,4 @@
+from xian.execution_policy import after_commit
 from xian.methods.check_tx import report_check_tx_rejections
 from xian.utils.block import stage_latest_block, try_write_latest_block
 
@@ -13,6 +14,10 @@ async def commit(self, *, consensus_block_id: str | None = None) -> None:
         )
 
     latest_block = self._block_session.commit(self.state_root_cache, stage_marker)
+    # Exit 86 after the last height this build can run (the block is durable).
+    self.upgrade_warned_at = after_commit(
+        self.client.raw_driver, latest_block["height"], self.upgrade_warned_at
+    )
     # The next block runs under the fee policy and runtime features this block committed.
     self.refresh_tx_fee_policy()
     self.refresh_runtime_features()

@@ -151,6 +151,37 @@ class AbciServerHandlerTests(unittest.IsolatedAsyncioTestCase):
         await server._stopping
         stop.assert_awaited_once()
 
+    async def test_a_protocol_stop_answers_with_its_message_then_exits_86(self):
+        """Like the native app, the stop replaces the reply, so the node can
+        tell it from a crash and exit 86 itself."""
+        from xian.execution_policy import ProtocolStop
+
+        app = AsyncMock()
+        app.commit_decided_block.side_effect = ProtocolStop("the chain runs protocol 2")
+        server = MalachiteApplicationServer(app, "unused")
+        reader = asyncio.StreamReader()
+        request = Request()
+        request.commit_block.SetInParent()
+        hello = Request(open=native.Open(version=1, role=native.ROLE_CONSENSUS))
+        reader.feed_data(write_message(hello) + write_message(request))
+        reader.feed_eof()
+        writer = MagicMock()
+        writer.drain = AsyncMock()
+        writer.wait_closed = AsyncMock()
+
+        with patch("abci.malachite_server._stop", new_callable=AsyncMock):
+            with self.assertRaises(SystemExit) as stopped:
+                await server._handler(reader, writer)
+
+        self.assertEqual(stopped.exception.code, 86)
+        sent = asyncio.StreamReader()
+        sent.feed_data(b"".join(call.args[0] for call in writer.write.call_args_list))
+        sent.feed_eof()
+        self.assertTrue((await read_message(sent, native.Response)).HasField("open"))
+        reply = await read_message(sent, native.Response)
+        self.assertEqual(reply.error, "protocol stop: the chain runs protocol 2")
+        writer.close.assert_called_once()
+
     async def test_truncated_request_closes_connection_without_dispatch(self):
         request = Request()
         request.info.SetInParent()

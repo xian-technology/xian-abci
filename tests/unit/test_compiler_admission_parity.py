@@ -57,6 +57,7 @@ def _deploy(
         **call,
         context=vm_call_context(**call, environment=environment),
         meter=False,
+        protocol=1,
     )
     return driver, output
 

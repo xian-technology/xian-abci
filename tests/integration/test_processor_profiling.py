@@ -21,7 +21,7 @@ def profiler(tmp_path):
 
 def test_block_execution_reports_phase_timings_without_changing_receipts(receipt_chain, profiler):
     client, unprofiled = receipt_chain
-    processor = TxProcessor(client=client, profiler=profiler)
+    processor = TxProcessor(client=client, profiler=profiler, protocol=1)
     expected = receipts._receipt_bytes((client, unprofiled), "members")
     expected_writes = client.raw_driver.pending_stored_items()
     client.raw_driver.rollback()

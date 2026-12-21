@@ -48,7 +48,7 @@ def _run(home):
     client = ContractingClient(vm_profile="xian_vm_v2", storage_home=home)
     driver = client.raw_driver
     try:
-        processor = TxProcessor(client)
+        processor = TxProcessor(client, protocol=1)
         policy = replace(TxFeePolicy.paid_metered(), minimums=ChiMinimums(200, 8))
         transition = _transaction(
             "ab" * 32,

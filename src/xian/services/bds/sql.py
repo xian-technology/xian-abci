@@ -1,4 +1,4 @@
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 
 def _name_prefix(column: str) -> str:
@@ -93,7 +93,8 @@ def create_blocks():
         block_time_iso TIMESTAMPTZ NOT NULL,
         tx_count INTEGER NOT NULL,
         app_hash TEXT NOT NULL,
-        created_at TIMESTAMPTZ NOT NULL
+        created_at TIMESTAMPTZ NOT NULL,
+        protocol INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_blocks_time_iso ON blocks(block_time_iso DESC);
     """
@@ -291,9 +292,9 @@ def create_state_patches():
 def insert_block():
     return """
     INSERT INTO blocks(
-        height, block_hash, block_time, block_time_iso, tx_count, app_hash, created_at
+        height, block_hash, block_time, block_time_iso, tx_count, app_hash, created_at, protocol
     )
-    VALUES ($1, $2, $3, $4, $5, $6, $7)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
     ON CONFLICT DO NOTHING
     RETURNING height;
     """
@@ -662,13 +663,12 @@ def _verified_database(condition: str):
     return f"""
     SELECT {condition}
     AND (SELECT value FROM bds_meta WHERE key = 'genesis_sha256') = $2
-    AND (SELECT value FROM bds_meta WHERE key = 'schema_version') = $3
-    AND (SELECT value FROM bds_meta WHERE key = 'execution_policy')::jsonb = $4::jsonb;
+    AND (SELECT value FROM bds_meta WHERE key = 'schema_version') = $3;
     """
 
 
 _CONFIRMED_BLOCK = (
-    "EXISTS (SELECT 1 FROM blocks WHERE height = $1 AND block_hash = $5 AND app_hash = $6)"
+    "EXISTS (SELECT 1 FROM blocks WHERE height = $1 AND block_hash = $4 AND app_hash = $5)"
 )
 
 
@@ -682,7 +682,7 @@ def verify_graphql_reader():
     return _verified_database(
         f"{_CONFIRMED_BLOCK} AND (SELECT MAX(height) FROM blocks) = $1 "
         "AND EXISTS (SELECT 1 FROM pg_stat_activity "
-        "WHERE datname = current_database() AND application_name = $7)"
+        "WHERE datname = current_database() AND application_name = $6)"
     )
 
 
@@ -1166,16 +1166,4 @@ def select_developer_rewards_summary():
     FROM rewards AS r
     WHERE r.type = 'developer_reward'
       AND r.recipient_key = $1;
-    """
-
-
-def select_execution_policy():
-    return "SELECT value FROM bds_meta WHERE key = 'execution_policy';"
-
-
-def upsert_execution_policy():
-    return """
-    INSERT INTO bds_meta (key, value, updated_at)
-    VALUES ('execution_policy', $1, $2)
-    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at;
     """

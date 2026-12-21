@@ -148,6 +148,8 @@ impl System<'_> {
         self.finish_queues()?;
         let updates = self.baseline.stage(self.view)?;
         let retention = patches.apply(self.view, self.height, self.meta)?;
+        // Protocol changes follow the patches and precede evidence retention.
+        crate::protocol::govern(self.view, self.height.try_into()?)?;
         Ok((
             updates,
             evidence::stage(

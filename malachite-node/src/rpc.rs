@@ -100,6 +100,11 @@ impl RpcError {
 pub trait RpcBackend: Send + Sync + 'static {
     fn committed_heights(&self) -> watch::Receiver<u64>;
     fn status(&self) -> impl Future<Output = Result<NodeStatus, RpcError>> + Send;
+    /// The application's protocol status at committed `height`, if it answers.
+    fn protocol_info(
+        &self,
+        height: u64,
+    ) -> impl Future<Output = Option<crate::protocol::ProtocolInfo>> + Send;
     fn readiness(&self) -> impl Future<Output = Result<Value, RpcError>> + Send;
     fn genesis(&self) -> impl Future<Output = Result<Value, RpcError>> + Send;
     fn abci_info(&self) -> impl Future<Output = Result<Value, RpcError>> + Send;
@@ -237,7 +242,12 @@ impl<B: RpcBackend> Rpc<B> {
         match method {
             "health" => self.backend.status().await.map(|_| json!({})),
             "ready" => self.backend.readiness().await,
-            "status" => self.backend.status().await.map(|status| status.rpc_value()),
+            "status" => {
+                let mut status = self.backend.status().await?;
+                let height = header_height(status.latest.as_ref());
+                status.protocol_info = self.backend.protocol_info(height).await;
+                Ok(status.rpc_value())
+            }
             "genesis" => self
                 .backend
                 .genesis()
@@ -724,6 +734,10 @@ async fn engine_metrics<B: RpcBackend>(
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let mut output = signing_metrics(&status);
+    let height = header_height(status.latest.as_ref());
+    if let Some(protocol) = backend.protocol_info(height).await {
+        output += &protocol.metrics();
+    }
     output += &crate::store::integrity_metrics();
     // The engine encoder terminates the entire document with # EOF.
     malachitebft_app_channel::app::metrics::export(&mut output);

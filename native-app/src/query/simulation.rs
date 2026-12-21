@@ -74,7 +74,8 @@ impl Payload {
         };
         let view = StateView::new(Arc::new(snapshot), Default::default());
         let meta = super::meta("simulate", &chain, self.height as u64, nanos);
-        match simulate(&input, &view, &chain, &meta) {
+        let next = self.height as u64 + 1;
+        match simulate(&input, &view, &chain, &meta, next) {
             Ok(outcome) => self.reply(outcome),
             Err(reason) => self.failure(input.payload, format!("Simulation error: {reason}")),
         }
@@ -127,9 +128,17 @@ struct Trial<'a> {
     envelope: Envelope,
 }
 
-fn simulate(input: &Input, view: &StateView, chain: &str, meta: &BlockMeta) -> Result<V, String> {
+/// Estimate a call as the next block, `next`, would run it.
+fn simulate(
+    input: &Input,
+    view: &StateView,
+    chain: &str,
+    meta: &BlockMeta,
+    next: u64,
+) -> Result<V, String> {
     let limits = Limits::read(view).map_err(|e| e.to_string())?;
-    let policy = crate::admission::policy(view).map_err(|e| e.to_string())?;
+    let policy =
+        crate::admission::policy(view, next).map_err(|e| crate::protocol::query_error(&e))?;
     let hash = Sha3_256::digest(format!("{}:{}", meta.nanos, input.hash));
     let call = QueryCall {
         sender: input.sender.clone(),

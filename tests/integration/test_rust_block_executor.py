@@ -298,7 +298,7 @@ def _setup(home, contracts=()):
         [ContractingDecimal("0.5"), 0, ContractingDecimal("0.3"), ContractingDecimal("0.2")],
     )
     driver.commit()
-    return client, TxProcessor(client=client)
+    return client, TxProcessor(client=client, protocol=1)
 
 
 OPERATIONS = [

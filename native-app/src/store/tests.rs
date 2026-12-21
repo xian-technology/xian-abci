@@ -251,12 +251,15 @@ fn genesis_requires_the_store_to_stay_empty_until_commit() -> Result<()> {
 }
 
 fn inspection_fixture(days: Option<u32>) -> Result<(TempDir, String)> {
+    inspection_store(days, &crate::protocol::tests::genesis_text())
+}
+
+fn inspection_store(days: Option<u32>, schedule: &str) -> Result<(TempDir, String)> {
     use serde_json::json;
 
     let dir = tempdir()?;
     let path = dir.path();
     let env = LmdbEnv::open(path, OPTIONS)?;
-    let policy = crate::admission::policy::expected_execution()?;
     let evidence = json!({
         "version": 2, "max_age_num_blocks": 100, "max_bytes": 10,
         "base_max_age_duration": 86_400_000_000_000_i64,
@@ -265,7 +268,7 @@ fn inspection_fixture(days: Option<u32>) -> Result<(TempDir, String)> {
         "security_checkpoint_nanos": 1, "previous_security_checkpoint_height": null
     });
     env.write(|txn| {
-        txn.put(b"__execution_policy", policy.to_string().as_bytes())?;
+        txn.put(b"__execution_policy", schedule.as_bytes())?;
         txn.put(b"__evidence_policy", evidence.to_string().as_bytes())?;
         if let Some(days) = days {
             txn.put(
@@ -302,7 +305,8 @@ fn inspect_checkpoint_without_lock_file_or_marker_rewrite() -> Result<()> {
     fs::set_permissions(&data, fs::Permissions::from_mode(0o444))?;
     let before = fs::read(&data)?;
     let expected = json!({
-        "height": 1, "app_hash": root, "block_id": hex::encode(ID), "time_nanos": TIME
+        "height": 1, "app_hash": root, "block_id": hex::encode(ID), "time_nanos": TIME,
+        "protocol": 1
     });
     for _ in 0..2 {
         assert_eq!(
@@ -364,6 +368,37 @@ fn inspect_checkpoint_requires_coverage_for_the_unbonding_period() -> Result<()>
     assert_eq!(
         inspect(short.path()).unwrap_err().to_string(),
         "unbonding period exceeds evidence retention"
+    );
+    Ok(())
+}
+
+#[test]
+fn inspect_checkpoint_refuses_a_next_height_this_build_cannot_run() -> Result<()> {
+    use crate::{inspection::inspect, protocol::tests::upgraded};
+
+    // The snapshot is at height 1: protocol 3 from height 3 can still be
+    // reached, from height 2 it cannot.
+    let (runnable, _) = inspection_store(None, &upgraded(3).encode())?;
+    assert_eq!(inspect(runnable.path())?.protocol, 1);
+    let (stopped, _) = inspection_store(None, &upgraded(2).encode())?;
+    let error = inspect(stopped.path()).unwrap_err();
+    assert_eq!(
+        crate::protocol::stop_of(&error).unwrap().0,
+        format!(
+            "the chain runs protocol 3 from height 2; this build supports protocols {}; \
+             install a release that supports protocol 3",
+            crate::protocol::tests::supported()
+        )
+    );
+    let (reordered, _) = inspection_store(
+        None,
+        &crate::protocol::tests::genesis_text()
+            .replacen("{\"version\":1,", "{", 1)
+            .replacen("]}", "],\"version\":1}", 1),
+    )?;
+    assert_eq!(
+        inspect(reordered.path()).unwrap_err().to_string(),
+        "execution schedule is not in canonical form"
     );
     Ok(())
 }

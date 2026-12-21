@@ -41,15 +41,9 @@ impl Fixture {
             meta,
             _dir: dir,
         };
-        f.put(
+        f.put_raw(
             "__execution_policy",
-            json!({
-                "execution_revision": "xvm-execution-22", "gas_schedule": "xvm-gas-8",
-                "bytecode_version": "xvm-2", "set_codec": "xian-set-1",
-                "compiler_admission_revision": "xian-admission-10",
-                "tx_admission_revision": "xian-fastpath-admission-6",
-                "account_authorization_revision": "xian-account-authorization-3"
-            }),
+            &crate::protocol::tests::genesis_text(),
         );
         f.put(
             "__fee_policy",
@@ -63,8 +57,13 @@ impl Fixture {
     }
 
     fn put(&self, key: &str, value: Value) {
+        self.put_raw(key, &value.to_string());
+    }
+
+    // serde_json::Value sorts keys; the schedule must keep its own order.
+    fn put_raw(&self, key: &str, text: &str) {
         self.env
-            .write(|txn| txn.put(key.as_bytes(), value.to_string().as_bytes()))
+            .write(|txn| txn.put(key.as_bytes(), text.as_bytes()))
             .unwrap();
     }
 
@@ -98,7 +97,7 @@ fn wire(id: u8, nonce: u64, budget: u64) -> Vec<u8> {
 #[test]
 fn paid_policy_matches_the_execution_profile() {
     let f = Fixture::new();
-    let policy = policy(&f.view).unwrap();
+    let policy = policy(&f.view, 43).unwrap();
     assert!(policy.meter_execution && policy.charge_fees && policy.distribute_fee_rewards);
     assert_eq!(
         policy.protected_keys,
@@ -107,16 +106,41 @@ fn paid_policy_matches_the_execution_profile() {
 }
 
 #[test]
+fn the_block_height_selects_the_protocol_rules_or_a_stop() {
+    use xian_vm_core::protocols::P1;
+    let f = Fixture::new();
+    let text = crate::protocol::tests::genesis_text();
+    let upgraded = crate::protocol::tests::upgraded(50).encode();
+    f.put_raw("__execution_policy", &upgraded);
+    assert!(std::ptr::eq(policy(&f.view, 49).unwrap().rules, &P1.rules));
+    let error = policy(&f.view, 50).unwrap_err();
+    let stop = crate::protocol::stop_of(&error).unwrap();
+    assert!(
+        stop.0
+            .starts_with("the chain runs protocol 3 from height 50"),
+        "{stop}"
+    );
+    // A schedule that is not in canonical form is refused, not a stop.
+    f.put("__execution_policy", serde_json::from_str(&text).unwrap());
+    let error = policy(&f.view, 43).unwrap_err();
+    assert!(crate::protocol::stop_of(&error).is_none());
+    assert_eq!(
+        error.to_string(),
+        "execution schedule is not in canonical form"
+    );
+}
+
+#[test]
 fn wrong_execution_and_unmetered_chains_are_out_of_scope() {
     let f = Fixture::new();
     f.put("__execution_policy", json!({}));
-    assert!(policy(&f.view).is_err());
+    assert!(policy(&f.view, 43).is_err());
     let f = Fixture::new();
     f.put(
         "__fee_policy",
         json!({"tx_fee_mode":"system_unmetered","max_tx_chi":500,"max_block_chi":900}),
     );
-    assert!(policy(&f.view).is_err());
+    assert!(policy(&f.view, 43).is_err());
 }
 
 #[test]
@@ -180,7 +204,7 @@ fn enforces_signed_wire_size_minimum_and_governed_changes() {
         "__chi_minimums",
         json!({"min_tx_chi":250,"bytes_per_chi":0}),
     );
-    assert!(policy(&f.view).is_err());
+    assert!(policy(&f.view, 43).is_err());
 }
 
 #[test]
@@ -205,9 +229,9 @@ fn refuses_nonstandard_features_and_invalid_state() {
     for feature in ["__runtime_features.zk", "__runtime_features.matrict"] {
         let f = Fixture::new();
         f.put(feature, json!(false));
-        policy(&f.view).unwrap();
+        policy(&f.view, 43).unwrap();
         f.put(feature, json!(true));
-        assert!(policy(&f.view).is_err());
+        assert!(policy(&f.view, 43).is_err());
     }
     let mut f = Fixture::new();
     let raw = wire(1, 0, 250);
@@ -239,30 +263,30 @@ fn validates_governed_fee_bounds_before_summing_chi() {
             "__fee_policy",
             json!({"tx_fee_mode":"paid_metered", "max_tx_chi":tx,"max_block_chi":block}),
         );
-        assert!(policy(&f.view).is_err());
+        assert!(policy(&f.view, 43).is_err());
     }
     f.put(
         "__fee_policy",
         json!({"tx_fee_mode":"paid_metered", "max_tx_chi":1_000_000,"max_block_chi":10_000_000}),
     );
-    policy(&f.view).unwrap();
+    policy(&f.view, 43).unwrap();
     for (chi, bytes) in [(0, 1), (1_000_001, 1), (250, 8_388_609)] {
         f.put(
             "__chi_minimums",
             json!({"min_tx_chi":chi,"bytes_per_chi":bytes}),
         );
-        assert!(policy(&f.view).is_err());
+        assert!(policy(&f.view, 43).is_err());
     }
     f.put(
         "__chi_minimums",
         json!({"min_tx_chi":1,"bytes_per_chi":8_388_608}),
     );
-    policy(&f.view).unwrap();
+    policy(&f.view, 43).unwrap();
     f.put(
         "__chi_minimums",
         json!({"min_tx_chi":1,"bytes_per_chi":32,"unknown":0}),
     );
-    assert!(policy(&f.view).is_err());
+    assert!(policy(&f.view, 43).is_err());
 }
 
 #[test]
@@ -272,7 +296,7 @@ fn free_metered_preserves_budgets_without_fee_charges_or_rewards() {
         "__fee_policy",
         json!({"tx_fee_mode":"free_metered","max_tx_chi":500,"max_block_chi":900}),
     );
-    let policy = policy(&f.view).unwrap();
+    let policy = policy(&f.view, 43).unwrap();
     assert!(policy.meter_execution);
     assert!(!policy.charge_fees);
     assert!(!policy.distribute_fee_rewards);
@@ -293,18 +317,18 @@ fn rejects_sequence_and_tagged_alternatives_to_canonical_chain_records() {
         json!({"tx_fee_mode":{"paid_metered":null},"max_tx_chi":500,"max_block_chi":900}),
     ] {
         f.put("__fee_policy", invalid);
-        assert!(policy(&f.view).is_err());
+        assert!(policy(&f.view, 43).is_err());
     }
     let f = Fixture::new();
     f.put("__chi_minimums", json!([250, 16]));
-    assert!(policy(&f.view).is_err());
+    assert!(policy(&f.view, 43).is_err());
 }
 
 #[test]
 fn strict_registry_is_supported_but_never_accepts_classical_calls() {
     let f = Fixture::new();
     f.put(POLICY_KEY, json!({"version":2, "transition_chi":500}));
-    policy(&f.view).unwrap();
+    policy(&f.view, 43).unwrap();
     process(&f.view, &f.meta, &[]).unwrap();
     f.refuses(&[wire(1, 0, 250)], "hybrid");
 }
@@ -321,7 +345,7 @@ fn both_registry_versions_require_valid_fields_and_feasible_transition_costs() {
         json!({"version":3,"transition_chi":1}),
     ] {
         f.put(POLICY_KEY, invalid);
-        assert!(policy(&f.view).is_err());
+        assert!(policy(&f.view, 43).is_err());
         assert!(process(&f.view, &f.meta, &[]).is_err());
     }
 }
@@ -450,21 +474,21 @@ fn enabled_pool_requires_strict_paid_execution() {
     );
     f.put("__matrict_pool_id", json!("ab".repeat(32)));
     f.put("__runtime_features.matrict", json!(true));
-    assert!(policy(&f.view).unwrap().charge_fees);
+    assert!(policy(&f.view, 43).unwrap().charge_fees);
     f.put("__runtime_features.zk", json!(true));
-    assert!(policy(&f.view).is_err());
+    assert!(policy(&f.view, 43).is_err());
     f.put("__runtime_features.zk", json!(false));
-    policy(&f.view).unwrap();
+    policy(&f.view, 43).unwrap();
     f.put("__runtime_features.matrict", json!(1));
-    assert!(policy(&f.view).is_err());
+    assert!(policy(&f.view, 43).is_err());
     f.put("__runtime_features.matrict", json!(true));
     f.put(
         "__fee_policy",
         json!({"tx_fee_mode":"free_metered","max_tx_chi":500,"max_block_chi":900}),
     );
-    assert!(policy(&f.view).is_err());
+    assert!(policy(&f.view, 43).is_err());
     f.put("__runtime_features.matrict", json!(false));
-    assert!(!policy(&f.view).unwrap().charge_fees);
+    assert!(!policy(&f.view, 43).unwrap().charge_fees);
 }
 
 /// The boundary table pinned by xian-abci `tests/unit/test_fee_policy.py`.
@@ -523,4 +547,23 @@ fn chi_minimum_boundaries_are_pinned() {
     }
     limits(500, r#"{"min_tx_chi":500,"bytes_per_chi":1}"#).unwrap();
     assert!(limits(500, r#"{"min_tx_chi":501,"bytes_per_chi":1}"#).is_err());
+}
+
+#[cfg(feature = "test-protocols")]
+#[test]
+fn a_test_build_runs_test_protocol_two_from_its_height() {
+    use xian_vm_core::protocols::{P1, TEST_P2};
+    let f = Fixture::new();
+    let upgraded = crate::protocol::tests::upgraded(50).encode().replace(
+        r#""protocol":3,"components":{"execution_revision":"xvm-execution-22","gas_schedule":"xvm-gas-8-test-3""#,
+        r#""protocol":2,"components":{"execution_revision":"xvm-execution-22","gas_schedule":"xvm-gas-8-test-2""#,
+    );
+    f.put_raw("__execution_policy", &upgraded);
+    assert!(std::ptr::eq(policy(&f.view, 49).unwrap().rules, &P1.rules));
+    let rules = policy(&f.view, 50).unwrap().rules;
+    assert!(std::ptr::eq(rules, &TEST_P2.rules));
+    assert_eq!(
+        rules.transaction_base_chi,
+        P1.rules.transaction_base_chi + 1
+    );
 }

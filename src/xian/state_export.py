@@ -8,6 +8,7 @@ from contracting import constants as contracting_constants
 from contracting.storage.driver import Driver
 from xian_accounts import Ed25519Account
 from xian_runtime_types.encoding import decode, encode
+from xian_vm_core import schedule_check_genesis
 
 from xian.constants import Constants
 from xian.evidence_policy import (
@@ -18,9 +19,11 @@ from xian.evidence_policy import (
 from xian.execution_policy import (
     EXECUTION_POLICY_KEY,
     VM_EXECUTION_MODE,
-    validate_execution_policy,
+    genesis_schedule_text,
+    persisted_schedule,
+    schedule_text,
+    stop_message,
     validate_genesis_execution_policy,
-    validate_persisted_execution_policy,
 )
 from xian.genesis_builder import hash_state_changes
 from xian.state_root import (
@@ -74,8 +77,7 @@ def build_exported_state(
     latest_block_nanos: int | None = None,
     storage_home: Path | None = None,
 ) -> dict[str, Any]:
-    execution_policy = run_state.get(EXECUTION_POLICY_KEY)
-    validate_execution_policy(execution_policy)
+    schedule_check_genesis(schedule_text(run_state.get(EXECUTION_POLICY_KEY)), checkpoint=True)
     latest_app_hash = _given_or_stored(latest_block_hash, get_latest_block_hash, storage_home)
     block_height = _given_or_stored(latest_block_height, get_latest_block_height, storage_home)
     block_nanos = _given_or_stored(latest_block_nanos, get_latest_block_nanos, storage_home)
@@ -183,6 +185,11 @@ class PreparedStateImport:
 def prepare_state_import(exported_state: dict[str, Any]) -> PreparedStateImport:
     """Validate source state without opening or modifying destination storage."""
     validate_genesis_execution_policy(exported_state, checkpoint=True)
+    height = evidence_checkpoint_height(exported_state)
+    # The restored node must be able to run the height after the checkpoint.
+    stop = stop_message(genesis_schedule_text(exported_state), height)
+    if stop is not None:
+        raise ValueError(stop)
     evidence_policy = validate_genesis_evidence_policy(exported_state)
     state_root = compute_exported_state_root(exported_state)
     advertised_hash = bytes.fromhex(exported_state.get("hash", ""))
@@ -191,7 +198,7 @@ def prepare_state_import(exported_state: dict[str, Any]) -> PreparedStateImport:
     return PreparedStateImport(
         state_root=state_root,
         writes=_import_state_writes(exported_state),
-        height=evidence_checkpoint_height(exported_state),
+        height=height,
         nanos=evidence_checkpoint_nanos(exported_state, evidence_policy),
     )
 
@@ -203,7 +210,8 @@ def import_state(
 ) -> dict[str, Any]:
     prepared = prepare_state_import(exported_state)
     resolved_storage_home = Path(storage_home) if storage_home else None
-    validate_persisted_execution_policy(resolved_storage_home or contracting_constants.STORAGE_HOME)
+    # Existing state must be current state (never rewrite another format).
+    persisted_schedule(resolved_storage_home or contracting_constants.STORAGE_HOME)
 
     with Driver(vm_profile=VM_EXECUTION_MODE, storage_home=resolved_storage_home) as driver:
         # Replace stale keys and imported state in one atomic LMDB transaction.

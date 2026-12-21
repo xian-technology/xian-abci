@@ -88,7 +88,7 @@ def chain(tmp_path):
     driver.set(f"currency.balances:{ALICE}", ContractingDecimal(10**18))
     driver.set("chi_cost.S:value", 20)
     driver.commit()
-    yield client, TxProcessor(client=client)
+    yield client, TxProcessor(client=client, protocol=1)
     client.close()
 
 
