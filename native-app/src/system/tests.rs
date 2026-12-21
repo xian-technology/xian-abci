@@ -230,7 +230,6 @@ def process_pending_slashes():
         meter_execution: true,
         charge_fees: true,
         distribute_fee_rewards: true,
-        zk_enabled_without_state: false,
         protected_keys: vec![],
     };
     let req = RequestFinalizeBlock {

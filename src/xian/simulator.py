@@ -10,10 +10,6 @@ from enum import Enum, auto
 from typing import TypeVar
 
 from contracting.local import ContractingClient
-from contracting.runtime_features import (
-    RUNTIME_FEATURE_ZK,
-    runtime_feature_without_state,
-)
 from loguru import logger
 from xian_accounts import hybrid
 from xian_runtime_types.encoding import decode_wire_numbers, loads_wire_json
@@ -227,9 +223,6 @@ class TransactionSimulator:
             pending=overlay,
             nonce=nonce,
             storage=storage.snapshot(),
-            zk_without_state=runtime_feature_without_state(
-                self.client.raw_driver, RUNTIME_FEATURE_ZK
-            ),
         )
 
     def envelope_nonce(self, payload: dict) -> int:
@@ -266,7 +259,6 @@ class TransactionSimulator:
         block_meta: dict | None = None,
         max_chi: int | None = None,
         storage=None,
-        zk_without_state: bool | None = None,
     ) -> dict:
         """The simulation of the normalized ``payload`` over a fork of
         ``pending`` (a ``BlockState``). Thread-safe: it reads only
@@ -280,7 +272,6 @@ class TransactionSimulator:
                 block_meta=block_meta,
                 max_chi=max_chi,
                 storage=storage,
-                zk_without_state=zk_without_state,
             ),
         )
 
@@ -314,7 +305,6 @@ class TransactionSimulator:
         block_meta: dict | None,
         max_chi: int | None,
         storage=None,
-        zk_without_state: bool | None = None,
     ) -> dict:
         driver = self.client.raw_driver
         if storage is None:
@@ -324,8 +314,6 @@ class TransactionSimulator:
         # observe that order when iterating over a dictionary argument.
         kwargs = decode_wire_numbers(format_dictionary(payload.get("kwargs", {})))
         environment = self._make_environment(payload, block_meta=block_meta)
-        if zk_without_state is None:
-            zk_without_state = runtime_feature_without_state(driver, RUNTIME_FEATURE_ZK)
         envelope = _spend_envelope(storage, payload)
         raw_minimums = storage.get(CHI_MINIMUMS_KEY.encode())
         minimums = (
@@ -343,7 +331,6 @@ class TransactionSimulator:
                 max_chi=max_chi,
                 nonce=nonce,
                 chi_supplied=chi_supplied,
-                zk_without_state=zk_without_state,
                 envelope=envelope,
                 minimums=minimums,
             ),
@@ -364,7 +351,6 @@ class TransactionSimulator:
         max_chi,
         nonce,
         chi_supplied,
-        zk_without_state,
         envelope,
         minimums,
     ):
@@ -397,7 +383,6 @@ class TransactionSimulator:
             transaction_size_bytes=vm_bytes,
             minimum_chi=minimums.required(wire_bytes) if minimums else 0,
             protected_keys=(EXECUTION_POLICY_KEY, CHI_MINIMUMS_KEY),
-            zk_enabled_without_state=zk_without_state,
             estimate_chi_supplied=chi_supplied,
         )
 
@@ -581,9 +566,6 @@ class QuerySimulationService:
                 max_chi=self.max_chi,
                 pending=overlay.snapshot(),
                 storage=reservation.reader,
-                zk_without_state=runtime_feature_without_state(
-                    self.client.raw_driver, RUNTIME_FEATURE_ZK
-                ),
                 reservation=reservation,
             )
         except Exception as exc:
@@ -698,7 +680,6 @@ class PreparedSimulation:
     pending: object
     # A single committed MVCC snapshot is shared by every estimation round.
     storage: object
-    zk_without_state: bool
     reservation: _SimulationReservation
 
     async def run(self) -> dict:
@@ -712,5 +693,4 @@ class PreparedSimulation:
             block_meta=self.block_meta,
             max_chi=self.max_chi,
             storage=self.storage,
-            zk_without_state=self.zk_without_state,
         )

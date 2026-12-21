@@ -10,7 +10,6 @@ from contracting.runtime_features import (
     RUNTIME_FEATURE_ZK,
     normalize_runtime_features,
     runtime_feature_state_key,
-    set_driver_runtime_features,
 )
 
 BN254_RETIRED = (
@@ -47,13 +46,6 @@ def runtime_feature_change(key: str, value: Any) -> tuple[str, bool]:
 class RuntimeFeatureResolution:
     features: dict[str, bool]
     source: str
-
-
-def install_driver_runtime_features(
-    driver,
-    resolution: RuntimeFeatureResolution,
-) -> dict[str, bool]:
-    return set_driver_runtime_features(driver, resolution.features)
 
 
 def resolve_runtime_features(

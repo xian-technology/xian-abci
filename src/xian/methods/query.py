@@ -10,7 +10,6 @@ from datetime import datetime, timezone
 from typing import Any
 
 from contracting.compilation import parser
-from contracting.runtime_features import RUNTIME_FEATURE_ZK, runtime_feature_without_state
 from loguru import logger
 from xian_runtime_types.decimal import ContractingDecimal, canonical_fixed
 from xian_runtime_types.encoding import decode, is_wrapper_set
@@ -367,7 +366,6 @@ def _run_contract_view(driver, call: dict[str, Any]):
         context=vm_call_context(**call),
         meter=False,
         protected_keys=(EXECUTION_POLICY_KEY,),
-        zk_enabled_without_state=runtime_feature_without_state(driver, RUNTIME_FEATURE_ZK),
     )
 
 

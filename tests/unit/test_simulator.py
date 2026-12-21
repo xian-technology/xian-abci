@@ -9,7 +9,6 @@ from types import SimpleNamespace
 
 import pytest
 from contracting.local import ContractingClient
-from contracting.runtime_features import set_driver_runtime_features
 from xian_runtime_types.decimal import ContractingDecimal
 from xian_vm_core import TxRun
 
@@ -377,7 +376,6 @@ def get():
 def test_simulations_judge_runtime_features_like_the_node(chain):
     # A noncanonical contract cannot acquire the consensus-only pool host.
     chain.raw_driver.set_contract_from_source("con_privateprobe", NATIVE_PROBE)
-    set_driver_runtime_features(chain.raw_driver, {"zk": False})
     service = QuerySimulationService(client=chain, chain_id="test-chain")
     payload = json.dumps({**PAYLOAD, "contract": "con_privateprobe", "function": "get"})
     prepared = service.prepare_encoded_transaction(payload.encode().hex())

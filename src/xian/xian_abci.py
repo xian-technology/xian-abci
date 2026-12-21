@@ -104,7 +104,6 @@ from xian.nonce import NonceStorage
 from xian.perf import PerfTracker
 from xian.processor import TxProcessor
 from xian.runtime_features import (
-    install_driver_runtime_features,
     require_runtime_feature_support,
     resolve_runtime_features,
 )
@@ -200,10 +199,7 @@ class Xian:
         except ValueError as exc:
             logger.bind(**error_fields(exc)).error("Runtime feature resolution failed")
             raise SystemExit() from exc
-        self.runtime_features = install_driver_runtime_features(
-            self.client.raw_driver,
-            self.runtime_feature_resolution,
-        )
+        self.runtime_features = self.runtime_feature_resolution.features
         _require_runtime_feature_support(self.runtime_features)
         self.state_root_cache = StateRootCache.from_driver(self.client.raw_driver)
         try:
@@ -396,7 +392,7 @@ class Xian:
         resolution = resolve_runtime_features(driver=self.client.raw_driver, genesis=self.genesis)
         require_runtime_feature_support(resolution.features)
         self.runtime_feature_resolution = resolution
-        self.runtime_features = install_driver_runtime_features(self.client.raw_driver, resolution)
+        self.runtime_features = resolution.features
         return self.runtime_features
 
     def simulation_chi_budget(self) -> int:

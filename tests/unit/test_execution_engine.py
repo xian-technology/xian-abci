@@ -7,11 +7,6 @@ from pathlib import Path
 from unittest import mock
 
 from contracting.local import ContractingClient
-from contracting.runtime_features import (
-    RUNTIME_FEATURE_ZK,
-    runtime_feature_without_state,
-    set_driver_runtime_features,
-)
 from contracting.storage.driver import Driver
 from xian_accounts import Ed25519Account
 from xian_runtime_types.decimal import ContractingDecimal
@@ -75,7 +70,6 @@ def run_call(
         chi_budget=chi_budget,
         transaction_size_bytes=transaction_size_bytes,
         protected_keys=(EXECUTION_POLICY_KEY,),
-        zk_enabled_without_state=runtime_feature_without_state(driver, RUNTIME_FEATURE_ZK),
     )
 
 
@@ -369,7 +363,6 @@ def hidden():
         self.addCleanup(driver.close)
         driver.flush_full()
         ContractingClient(vm_profile="xian_vm_v2", driver=driver)
-        set_driver_runtime_features(driver, {"zk": False})
         code = "@export\ndef check():\n    return zk.is_available()\n"
         output = run_call(
             driver,

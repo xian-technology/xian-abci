@@ -1,4 +1,3 @@
-from contracting.runtime_features import RUNTIME_FEATURE_ZK, runtime_feature_without_state
 from loguru import logger
 from xian_runtime_types.encoding import safe_repr
 from xian_vm_core import BlockExecutor, native_error_result
@@ -103,9 +102,6 @@ class TxProcessor:
             charge_fees=fee_policy.charge_fees,
             distribute_fee_rewards=fee_policy.distribute_fee_rewards,
             protected_keys=[EXECUTION_POLICY_KEY, CHI_MINIMUMS_KEY],
-            zk_enabled_without_state=runtime_feature_without_state(
-                self.client.raw_driver, RUNTIME_FEATURE_ZK
-            ),
             block_meta=txs[0]["b_meta"],
         )
         admitted = zip(txs, raw_txs, strict=True)

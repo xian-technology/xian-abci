@@ -100,7 +100,6 @@ fn paid_policy_matches_the_execution_profile() {
     let f = Fixture::new();
     let policy = policy(&f.view).unwrap();
     assert!(policy.meter_execution && policy.charge_fees && policy.distribute_fee_rewards);
-    assert!(!policy.zk_enabled_without_state);
     assert_eq!(
         policy.protected_keys,
         ["__execution_policy", "__chi_minimums"]

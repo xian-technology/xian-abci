@@ -11,11 +11,7 @@ from typing import Any
 
 from contracting.artifacts import build_contract_artifacts
 from contracting.local import BUILTIN_SUBMISSION_SOURCE_PATH
-from contracting.runtime_features import (
-    RUNTIME_FEATURE_ZK,
-    normalize_runtime_features,
-    runtime_feature_without_state,
-)
+from contracting.runtime_features import normalize_runtime_features
 from contracting.storage.driver import Driver
 from google.protobuf.timestamp_pb2 import Timestamp
 from xian_accounts import Ed25519Account
@@ -58,11 +54,7 @@ from xian.fee_policy import (
     fee_policy_state,
     validated_chi_rate,
 )
-from xian.runtime_features import (
-    RuntimeFeatureResolution,
-    genesis_runtime_feature_entries,
-    install_driver_runtime_features,
-)
+from xian.runtime_features import genesis_runtime_feature_entries
 from xian.state_root import StateRootCache
 from xian.validator_keys import (
     ValidatorSuite,
@@ -195,7 +187,6 @@ def _deploy_native_genesis_contract(
         context=vm_call_context(**call),
         meter=False,
         protected_keys=(EXECUTION_POLICY_KEY,),
-        zk_enabled_without_state=runtime_feature_without_state(driver, RUNTIME_FEATURE_ZK),
     )
     if output.status_code != 0:
         raise ValueError(f"Failed to deploy genesis contract {contract_name}: {output.result}")
@@ -284,13 +275,6 @@ def deploy_bundle_contracts(
     elif matrict_pool_id is not None:
         raise ValueError("disabled native XIAN pool cannot accept a pool ID")
     resolved_fee_policy = fee_policy_state(fee_policy)
-    install_driver_runtime_features(
-        driver,
-        RuntimeFeatureResolution(
-            features=resolved_runtime_features,
-            source="genesis_builder",
-        ),
-    )
     # Refuses a native runtime of another execution policy.
     build_vm_runtime()
     if submission_time is None:

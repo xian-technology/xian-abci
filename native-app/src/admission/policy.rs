@@ -80,7 +80,6 @@ pub(crate) fn policy(view: &StateView) -> Result<BlockPolicy> {
         meter_execution: true,
         charge_fees: paid,
         distribute_fee_rewards: paid,
-        zk_enabled_without_state: false,
         protected_keys: vec![EXECUTION.into(), MINIMUMS.into()],
     })
 }
