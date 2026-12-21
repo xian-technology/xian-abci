@@ -70,16 +70,21 @@ def test_application_entry_point_can_inspect_a_stopped_store(tmp_path, capsys):
 
 
 @pytest.mark.usefixtures("node_fixture")
-def test_missing_native_batch_api_fails_before_initializing_storage(node_constants, monkeypatch):
+def test_vm_host_api_mismatch_fails_before_initializing_storage(node_constants, monkeypatch):
     import xian_vm_core
 
-    monkeypatch.delattr(xian_vm_core.BlockExecutor, "add_batch")
+    native_runtime_info = xian_vm_core.runtime_info
+    monkeypatch.setattr(
+        xian_vm_core,
+        "runtime_info",
+        lambda mode: {**native_runtime_info(mode), "host_api_revision": "xvm-host-api-0"},
+    )
     with (
         patch(
             "xian.xian_abci.initialize_execution_policy",
             side_effect=AssertionError("storage initialized before VM checks"),
         ),
-        pytest.raises(ValueError, match=r"xian-tech-vm-core.*BlockExecutor\.add_batch"),
+        pytest.raises(ValueError, match=r"host API revision 'xvm-host-api-0'.*xian-tech-vm-core"),
     ):
         Xian(node_constants)
 

@@ -23,6 +23,7 @@ from xian.execution_policy import (
     EXECUTION_POLICY_KEY,
     TX_ADMISSION_REVISION,
     VM_EXECUTION_REVISION,
+    VM_HOST_API_REVISION,
 )
 from xian.fee_policy import TxFeePolicy
 from xian.nonce import NonceStorage
@@ -205,75 +206,29 @@ def hidden():
         self.assertEqual(runtime.runtime_info["host_catalog_version"], "test")
         self.assertEqual(runtime.mode, "xian_vm_v2")
 
-    def test_matching_revisions_cannot_hide_missing_native_consensus_apis(self):
+    def test_node_refuses_a_vm_with_another_host_api_revision(self):
         import xian_vm_core
 
-        required = {
-            "": (
-                "admit_batch",
-                "select_proposal",
-                "decode_transaction_for_proposal",
-                "decode_and_validate_transaction",
-                "decode_account_candidate",
-                "BlockSession",
-                "StateRootTree",
-                "TransactionAdmissionCache",
-                "BlockExecutor",
-            ),
-            "BlockExecutor": (
-                "add_batch",
-                "run",
-                "run_profiled",
-                "run_receipts",
-                "run_receipts_profiled",
-            ),
-            "BlockSession": ("begin", "receipts", "finalize", "commit", "rollback", "has_pending"),
-            "StateRootTree": (
-                "prepare_overlay",
-                "commit",
-                "rollback",
-                "from_storage",
-                "from_leaves",
-                "set_leaf",
-                "remove",
-                "leaf_hash",
-            ),
-            "TransactionAdmissionCache": (
-                "check_live",
-                "check_account_live",
-                "remember_account",
-                "decode",
-                "account_document",
-                "stats",
-                "chain_id",
-                "check_transfer_amount",
-            ),
-        }
-        for owner, members in required.items():
-            for member in members:
-                path = f"{owner}.{member}" if owner else member
-                bindings = mock.Mock(wraps=xian_vm_core)
-                target = getattr(bindings, owner) if owner else bindings
-                delattr(target, member)
-                with (
-                    self.subTest(missing=path),
-                    mock.patch(
-                        "xian.execution_engine._load_vm_runtime_bindings", return_value=bindings
-                    ),
-                    self.assertRaisesRegex(ValueError, rf"xian-tech-vm-core.*{path}"),
-                ):
-                    build_vm_runtime()
+        info = xian_vm_core.runtime_info("xian_vm_v2")
+        for revision in ("xvm-host-api-0", "", None):
+            bindings = mock.Mock(wraps=xian_vm_core)
+            bindings.runtime_info.return_value = dict(info, host_api_revision=revision)
+            with (
+                self.subTest(revision=revision),
+                mock.patch(
+                    "xian.execution_engine._load_vm_runtime_bindings", return_value=bindings
+                ),
+                self.assertRaisesRegex(
+                    ValueError,
+                    rf"VM host API revision {revision!r} does not match the node's "
+                    rf"'{VM_HOST_API_REVISION}'",
+                ),
+            ):
+                build_vm_runtime()
 
-    def test_present_but_noncallable_vm_operation_is_rejected(self):
-        import xian_vm_core
-
-        bindings = mock.Mock(wraps=xian_vm_core)
-        bindings.BlockSession.commit = True
-        with (
-            mock.patch("xian.execution_engine._load_vm_runtime_bindings", return_value=bindings),
-            self.assertRaisesRegex(ValueError, "BlockSession.commit"),
-        ):
-            build_vm_runtime()
+    def test_installed_vm_implements_the_node_host_api_revision(self):
+        runtime = build_vm_runtime()
+        self.assertEqual(runtime.runtime_info["host_api_revision"], VM_HOST_API_REVISION)
 
     def test_execute_native_submission_deploy_stages_contract_artifacts(self):
         driver = Driver(vm_profile="xian_vm_v2")
@@ -670,8 +625,15 @@ def hidden():
             message = "xian-permit-v3:" + ":".join(
                 hashlib.sha3_256(("s:" + field).encode()).hexdigest() for field in fields
             )
-            payload = b"XIAN-CONTRACT-PROOF\0\x01" + bytes.fromhex(owner) + message.encode()
-            proof = hybrid.sign(keys, record.epoch, payload, ed_seed=seed, pq_secret=secret)
+            payload = hybrid.contract_proof_payload("currency", owner, message)
+            proof = hybrid.sign(
+                keys,
+                record.epoch,
+                payload,
+                ed_seed=seed,
+                pq_secret=secret,
+                role="contract_proof",
+            )
             outcome = run_paid(
                 client.raw_driver,
                 sender="sys",

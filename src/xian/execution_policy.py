@@ -19,6 +19,11 @@ SET_CODEC = "xian-set-1"
 COMPILER_ADMISSION_REVISION = "xian-admission-10"
 TX_ADMISSION_REVISION = "xian-fastpath-admission-6"
 ACCOUNT_AUTHORIZATION_REVISION = "xian-account-authorization-3"
+# The node <-> VM interface (vm-core `XIAN_VM_HOST_API_REVISION`): what this
+# node calls in xian_vm_core. The VM bumps it whenever any of that changes
+# signature or semantics; the node starts only on an exact match. Not part of
+# the chain's execution policy.
+VM_HOST_API_REVISION = "xvm-host-api-1"
 EXECUTION_POLICY_KEY = "__execution_policy"
 
 

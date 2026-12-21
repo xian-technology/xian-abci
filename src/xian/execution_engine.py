@@ -17,6 +17,7 @@ from xian.execution_policy import (
     VM_EXECUTION_MODE,
     VM_EXECUTION_REVISION,
     VM_GAS_SCHEDULE,
+    VM_HOST_API_REVISION,
 )
 
 
@@ -70,74 +71,19 @@ def build_vm_runtime() -> VmRuntime:
         )
 
     validate_admission_runtimes(runtime_info)
-    _validate_native_api(bindings)
+    _validate_host_api(runtime_info)
     return VmRuntime(runtime_info=runtime_info)
 
 
-def _require_api(owner, calls, *, prefix="", properties=()):
-    for name in (*calls, *properties):
-        member = getattr(owner, name, None)
-        if member is None or (name in calls and not callable(member)):
-            raise ValueError(
-                f"native 'xian-tech-vm-core' must provide {prefix}{name}. "
-                "Install the matching native VM build before starting the node."
-            )
-
-
-def _validate_native_api(bindings) -> None:
+def _validate_host_api(runtime_info: dict) -> None:
     # Wheels with the same execution and admission revisions can expose different host APIs.
-    _require_api(
-        bindings,
-        (
-            "admit_batch",
-            "select_proposal",
-            "decode_transaction_for_proposal",
-            "decode_and_validate_transaction",
-            "decode_account_candidate",
-            "BlockExecutor",
-            "BlockSession",
-            "StateRootTree",
-            "TransactionAdmissionCache",
-        ),
-    )
-    _require_api(
-        bindings.BlockExecutor,
-        ("add_batch", "run", "run_profiled", "run_receipts", "run_receipts_profiled"),
-        prefix="BlockExecutor.",
-    )
-    _require_api(
-        bindings.BlockSession,
-        ("begin", "receipts", "finalize", "commit", "rollback"),
-        prefix="BlockSession.",
-        properties=("has_pending",),
-    )
-    _require_api(
-        bindings.StateRootTree,
-        (
-            "from_storage",
-            "from_leaves",
-            "set_leaf",
-            "remove",
-            "leaf_hash",
-            "prepare_overlay",
-            "commit",
-            "rollback",
-        ),
-        prefix="StateRootTree.",
-    )
-    _require_api(
-        bindings.TransactionAdmissionCache,
-        (
-            "check_live",
-            "check_account_live",
-            "remember_account",
-            "decode",
-            "account_document",
-            "stats",
-        ),
-        prefix="TransactionAdmissionCache.",
-        properties=("chain_id", "check_transfer_amount"),
-    )
+    revision = runtime_info.get("host_api_revision")
+    if revision != VM_HOST_API_REVISION:
+        raise ValueError(
+            f"native VM host API revision {revision!r} does not match the node's "
+            f"{VM_HOST_API_REVISION!r}. Install the 'xian-tech-vm-core' build "
+            "this node release requires before starting the node."
+        )
 
 
 _LOADED = object()
