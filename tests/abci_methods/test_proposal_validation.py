@@ -134,6 +134,23 @@ class TestProposalValidation(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(response, ResponsePrepareProposal)
         self.assertEqual(list(response.txs), [valid_tx])
 
+    async def test_prepare_proposal_holds_flagged_candidates_behind_a_missing_nonce(self):
+        # The node flags candidates that must not skip a nonce; validation
+        # still accepts the gap, so only the flag keeps nonce 2 back.
+        first = make_signed_tx_bytes(nonce=0)
+        gapped = make_signed_tx_bytes(nonce=2)
+        txs = [first, gapped]
+
+        free = await self.app.prepare_proposal(
+            RequestPrepareProposal(max_tx_bytes=1_000_000, txs=txs)
+        )
+        held = await self.app.prepare_proposal(
+            RequestPrepareProposal(max_tx_bytes=1_000_000, txs=txs, hold=[False, True])
+        )
+
+        self.assertEqual(list(free.txs), txs)
+        self.assertEqual(list(held.txs), [first])
+
     async def test_prepare_proposal_free_metered_drops_tx_over_chi_cap(self):
         self.app.tx_fee_policy = TxFeePolicy.free_metered(
             max_tx_chi=100,
