@@ -1,16 +1,17 @@
-"""Reference state root (``xian-state-root-v3``) in plain Python, as a test oracle.
+"""Reference state root (``xian-state-root-v4``) in plain Python, as a test oracle.
 
 A leaf commits to a hashed key and the exact bytes LMDB stores for it (the V2
-stored encoding the Python and Rust encoders write byte-identically). Leaves
-sit in a treap keyed by key and prioritised by a hash of the key; each node
-hashes its left subtree, its leaf and its right subtree. A stored JSON
-``null`` reads as an absent key. The node's root must equal this one.
+stored encoding the Python and Rust encoders write byte-identically). Each key
+has a 256-bit path, a hash of the key; bit ``d`` of the path (most significant
+bit first) chooses the side at depth ``d``. The root follows the definition:
+an empty set hashes to EMPTY, one entry to its leaf hash, more entries to the
+node hash of the subsets on either side. A stored JSON ``null`` reads as an
+absent key. The node's root must equal this one.
 """
 
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass
 
 from contracting import constants as contracting_constants
 from contracting.runtime_features import RUNTIME_FEATURE_STATE_PREFIX
@@ -21,11 +22,11 @@ from xian.evidence_policy import EVIDENCE_POLICY_KEY
 from xian.execution_policy import EXECUTION_POLICY_KEY
 from xian.fee_policy import CHI_MINIMUMS_KEY, FEE_POLICY_KEY
 
-VERSION = "xian-state-root-v3"
+VERSION = "xian-state-root-v4"
 EMPTY = hashlib.sha256(f"{VERSION}:empty".encode()).digest()
 LEAF = f"{VERSION}:leaf:".encode()
 NODE = f"{VERSION}:node:".encode()
-PRIORITY = f"{VERSION}:priority:".encode()
+PATH = f"{VERSION}:path:".encode()
 ABSENT = (None, b"null")
 
 
@@ -52,54 +53,34 @@ def leaf_hash(key: str, stored_bytes: bytes) -> bytes:
     return hashlib.sha256(LEAF + _framed(key.encode()) + _framed(stored_bytes)).digest()
 
 
-@dataclass(slots=True)
-class _Node:
-    key: str
-    priority: int
-    leaf: bytes
-    left: _Node | None = None
-    right: _Node | None = None
-    hash: bytes = b""
+def path(key: str) -> bytes:
+    return hashlib.sha256(PATH + key.encode()).digest()
 
 
-def _hash(node: _Node | None) -> bytes:
-    return EMPTY if node is None else node.hash
+def _bit(key_path: bytes, depth: int) -> int:
+    return key_path[depth // 8] >> (7 - depth % 8) & 1
 
 
-def _refresh(node: _Node) -> _Node:
-    node.hash = hashlib.sha256(NODE + _hash(node.left) + node.leaf + _hash(node.right)).digest()
-    return node
-
-
-def _insert(node: _Node | None, key: str, leaf: bytes) -> _Node:
-    if node is None:
-        priority = int.from_bytes(hashlib.sha256(PRIORITY + key.encode()).digest(), "big")
-        return _refresh(_Node(key, priority, leaf))
-    if key == node.key:
-        node.leaf = leaf
-    elif key < node.key:
-        node.left = _insert(node.left, key, leaf)
-        if node.left.priority < node.priority:
-            child, node.left = node.left, node.left.right
-            child.right = _refresh(node)
-            return _refresh(child)
-    else:
-        node.right = _insert(node.right, key, leaf)
-        if node.right.priority < node.priority:
-            child, node.right = node.right, node.right.left
-            child.left = _refresh(node)
-            return _refresh(child)
-    return _refresh(node)
+def subtree_hash(entries: list[tuple[bytes, bytes]], depth: int = 0) -> bytes:
+    """The hash of ``(path, leaf)`` entries whose paths share ``depth`` bits."""
+    if not entries:
+        return EMPTY
+    if len(entries) == 1:
+        return entries[0][1]
+    sides = ([], [])
+    for entry in entries:
+        sides[_bit(entry[0], depth)].append(entry)
+    return hashlib.sha256(
+        NODE + subtree_hash(sides[0], depth + 1) + subtree_hash(sides[1], depth + 1)
+    ).digest()
 
 
 def root_of_stored(entries) -> tuple[bytes, int]:
     """(root, leaf count) of ``(key, stored bytes or None)`` entries."""
-    root, count = None, 0
-    for key, raw in entries:
-        if raw not in ABSENT and is_hashed(key):
-            root = _insert(root, key, leaf_hash(key, raw))
-            count += 1
-    return _hash(root), count
+    leaves = {
+        key: leaf_hash(key, raw) for key, raw in entries if raw not in ABSENT and is_hashed(key)
+    }
+    return subtree_hash([(path(key), leaf) for key, leaf in leaves.items()]), len(leaves)
 
 
 def root_of_items(items) -> bytes:

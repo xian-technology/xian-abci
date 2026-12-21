@@ -120,13 +120,13 @@ class StateRootTests(unittest.TestCase):
         key, value = "con_t.v", {"b": Datetime(2024, 1, 1), "a": b"\xff"}
         stored = encode(value).encode()
         self.assertEqual(stored, b'{"b":{"__time__":[2024,1,1,0,0,0,0]},"a":{"__bytes__":"ff"}}')
-        empty = hashlib.sha256(b"xian-state-root-v3:empty").digest()
+        empty = hashlib.sha256(b"xian-state-root-v4:empty").digest()
         leaf = hashlib.sha256(
-            b"xian-state-root-v3:leaf:" + framed(key.encode()) + framed(stored)
+            b"xian-state-root-v4:leaf:" + framed(key.encode()) + framed(stored)
         ).digest()
-        root = hashlib.sha256(b"xian-state-root-v3:node:" + empty + leaf + empty).digest()
         self.assertEqual(EMPTY_STATE_ROOT, empty)
-        self.assertEqual(merkle_root_from_items([(key, value)]), root)
+        # A state of one key has its leaf as the root.
+        self.assertEqual(merkle_root_from_items([(key, value)]), leaf)
 
     def test_exported_state_root_matches_driver_root(self):
         nonce_key = f"alice{contracting_constants.DELIMITER}"

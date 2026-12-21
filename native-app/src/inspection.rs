@@ -75,7 +75,7 @@ pub fn inspect(lmdb: &Path) -> Result<Inspection> {
     let (height, time_nanos) = validate_checkpoint(&view, &marker)?;
     let app_hash = from_hex(field(&marker, "hash")?)?;
     let block_id = committed_block_id(&marker)?;
-    let root = store::state_tree(&env, &store::hashed_keys())?;
+    let mut root = store::state_tree(&env, &store::hashed_keys())?;
     ensure!(
         root.root_hash() == app_hash.as_slice(),
         "snapshot application root mismatch"

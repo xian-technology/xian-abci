@@ -1,7 +1,7 @@
 """The state root built from committed storage equals the Python reference root.
 
 ``StateRootCache.from_driver`` reads LMDB in Rust; ``state_root_reference``
-hashes the same stored bytes with a plain Python treap. Every corpus here must
+hashes the same stored bytes by the plain Python v4 definition. Every corpus here must
 give the same root and leaf count, or raise the same error. A leaf commits to
 the stored bytes, so values are never decoded to build the root.
 """

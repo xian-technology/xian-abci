@@ -20,7 +20,7 @@ uv run xian-state-snapshot --home /path/to/node/app export --output-path ./appli
 uv run xian-state-snapshot --home /path/to/node/app import --input-path ./application.tar.gz
 ```
 
-The current application hash is a raw 32-byte `xian-state-root-v3` Merkle root
+The current application hash is a raw 32-byte `xian-state-root-v4` Merkle root
 over the canonical Xian consensus key/value state. The root includes contract
 state and committed nonce keys such as `__n.<sender>`, and excludes local runtime
 keys that are not part of consensus state.
@@ -30,12 +30,12 @@ LMDB stores for its value: the canonical V2 storage encoding, which the Python
 and Rust encoders write byte-identically. A leaf therefore commits to the value
 and its type (a datetime and its text, or bytes and equal text, are different
 leaves). A stored JSON `null` counts as an absent key. Leaves are organized in a
-deterministic Merkle treap keyed by state key with cryptographic priorities
-derived from those keys. During block finalization, Xian updates an in-memory
+binary Merkle trie addressed by a hash of each key, about `log2(keys)` deep
+(format: vm-core README, "State root"). During block finalization, Xian updates an in-memory
 root cache from the block's pending writes, hashing the same bytes Commit then
 stores (`Driver.pending_stored_items`), instead of scanning the whole database.
 The cache is rebuilt from committed state on startup, genesis, and offline application-state
-import. The treap and its hashing live in vm-core (`xian_vm_core.StateRootTree`);
+import. The trie and its hashing live in vm-core (`xian_vm_core.StateRootTree`);
 a rebuild reads committed LMDB bytes in Rust with the GIL released and does not
 decode values. Exported state is hashed by encoding each value as the node
 stores it.

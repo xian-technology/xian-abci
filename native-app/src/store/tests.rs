@@ -3,8 +3,8 @@ use tempfile::{TempDir, tempdir};
 
 // Captured from xian.state_root.StateRootCache and stage_latest_block's
 // stored_bytes. The keys exercise all node inclusions and one exclusion.
-const GENESIS: &[u8] = br#"{"hash":"8d081a7cfa6d22b55dc44ec89403653b514b9e3c7d3c3375d0b4f941f0706a99","height":0,"nanos":{"__big_int__":"1823111111999999999"}}"#;
-const FIRST: &[u8] = br#"{"hash":"c265b48ccdbb541ad1d6377673e29379bbd294d74f47d9a682e145a57da05630","height":1,"nanos":{"__big_int__":"1823111112000000000"},"consensus_block_id":"dededededededededededededededededededededededededededededededede"}"#;
+const GENESIS: &[u8] = br#"{"hash":"b9dd0c051329243cf6511fe819e44b214dd7a8608b0b78c6eebb1f05c3beeedf","height":0,"nanos":{"__big_int__":"1823111111999999999"}}"#;
+const FIRST: &[u8] = br#"{"hash":"095bbf5fbf3a8368ec99d3db960d4e7ded568db0431aea638809c500fb6382ce","height":1,"nanos":{"__big_int__":"1823111112000000000"},"consensus_block_id":"dededededededededededededededededededededededededededededededede"}"#;
 const TIME: u64 = 1823111112000000000;
 const ID: [u8; 32] = [0xde; 32];
 
@@ -275,7 +275,7 @@ fn inspection_fixture(days: Option<u32>) -> Result<(TempDir, String)> {
         }
         Ok(())
     })?;
-    let tree = storage_state_root(&env, &hashed_keys()).unwrap();
+    let mut tree = storage_state_root(&env, &hashed_keys()).unwrap();
     let root = hex::encode(tree.root_hash());
     let marker = json!({
         "consensus_block_id": "DE \t".repeat(32), "height": 1,

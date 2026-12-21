@@ -108,7 +108,7 @@ impl Store {
         let env = LmdbEnv::open(lmdb, OPTIONS)?;
         let committed = read_marker(&env)?;
         let keys = hashed_keys();
-        let tree = state_tree(&env, &keys)?;
+        let mut tree = state_tree(&env, &keys)?;
         ensure!(
             committed.checkpoint.app_hash.is_empty()
                 || tree.root_hash() == committed.checkpoint.app_hash.as_slice(),

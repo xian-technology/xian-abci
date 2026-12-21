@@ -46,6 +46,13 @@ adds.
 
 ## Approved changes since the corpora were frozen
 
+The application hash moves from the `xian-state-root-v3` treap to the
+`xian-state-root-v4` binary trie (vm-core README, "State root"). Two
+captures under distinct Python hash seeds agreed. Contract views and
+simulations matched byte for byte. In the eight block files only the 63
+`app_hash` values changed. In the nine system blocks only `app_hash` and
+its copy inside the serialized FinalizeBlock response changed.
+
 `xvm-execution-22` and `xian-admission-10` add registered account proof
 verification. Two captures agreed. Only the nine system block application
 hashes and their serialized copies changed with the rooted policy.
