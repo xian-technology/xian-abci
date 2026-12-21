@@ -2,10 +2,12 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
+use futures_util::future::Fuse;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufWriter};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, SemaphorePermit, broadcast};
@@ -355,29 +357,20 @@ async fn receive_stream<F: Future<Output = ()>>(
     frame_budget: &Semaphore,
     submit: &impl Fn(RelayTx) -> F,
 ) -> io::Result<()> {
-    use futures_util::{FutureExt, future::Fuse};
+    use futures_util::FutureExt;
 
     let (pull, requests) = cache.subscribe();
     let send = send_requests(writer, requests).fuse();
     tokio::pin!(send);
-    // A failed request writer can stop the next read, but must never cancel
-    // an ABCI exchange already using the shared admission connection.
-    let mut read = async || {
-        let next = tokio::select! {
-            result = &mut send => {
-                result?;
-                Err(io::Error::from(io::ErrorKind::BrokenPipe))
-            }
-            body = next_body(reader, cache, &pull, max_tx_bytes, frame_budget) => body,
-        };
-        if next.is_err() {
-            // Close the request queue now so a new stream can retry even
-            // while we wait for the preceding admission to finish.
-            send.set(Fuse::terminated());
-        }
-        next
-    };
-    let mut frame = read().await?;
+    let mut frame = next_frame(
+        send.as_mut(),
+        reader,
+        cache,
+        &pull,
+        max_tx_bytes,
+        frame_budget,
+    )
+    .await?;
     loop {
         // Keep reading announcements and make the next requested body available
         // for block reconstruction while admission is busy. Submit in stream
@@ -390,13 +383,74 @@ async fn receive_stream<F: Future<Output = ()>>(
             })
             .await;
         };
-        let (_, next) = tokio::join!(
-            biased;
-            admit,
-            read()
-        );
-        frame = next?;
+        tokio::pin!(admit);
+        let early = {
+            let next = next_frame(
+                send.as_mut(),
+                reader,
+                cache,
+                &pull,
+                max_tx_bytes,
+                frame_budget,
+            );
+            tokio::pin!(next);
+            tokio::select! {
+                biased;
+                () = &mut admit => Ok(next.await),
+                next = &mut next => Err(next),
+            }
+        };
+        frame = match early {
+            Ok(next) => next?,
+            // Proposal pulls must not wait for an unrelated admission.
+            Err(next) => {
+                let written = write_while(admit, send.as_mut()).await;
+                let frame = next?;
+                written?;
+                frame
+            }
+        };
     }
+}
+
+// A failed request writer can stop the next read, but must never cancel
+// an ABCI exchange already using the shared admission connection.
+async fn next_frame<'a, S: Future<Output = io::Result<()>>>(
+    mut send: Pin<&mut Fuse<S>>,
+    reader: &mut (impl AsyncReadExt + Unpin),
+    cache: &Cache,
+    pull: &Pull,
+    max_tx_bytes: u32,
+    frame_budget: &'a Semaphore,
+) -> io::Result<InboundFrame<'a>> {
+    let next = tokio::select! {
+        result = send.as_mut() => {
+            result?;
+            Err(io::Error::from(io::ErrorKind::BrokenPipe))
+        }
+        body = next_body(reader, cache, pull, max_tx_bytes, frame_budget) => body,
+    };
+    if next.is_err() {
+        // Close the request queue now so a new stream can retry even
+        // while we wait for the preceding admission to finish.
+        send.set(Fuse::terminated());
+    }
+    next
+}
+
+// Keep writing pull requests until the admission finishes. A writer
+// failure ends the stream only after that admission.
+async fn write_while<S: Future<Output = io::Result<()>>>(
+    mut admit: Pin<&mut impl Future<Output = ()>>,
+    send: Pin<&mut Fuse<S>>,
+) -> io::Result<()> {
+    let written = tokio::select! {
+        biased;
+        () = &mut admit => return Ok(()),
+        result = send => result.and(Err(io::Error::from(io::ErrorKind::BrokenPipe))),
+    };
+    admit.await;
+    written
 }
 
 async fn send_requests(
@@ -712,6 +766,118 @@ mod tests {
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
         assert_eq!(observed.try_recv().unwrap(), "finished");
         assert_eq!(budget.available_permits(), 2);
+    }
+
+    #[tokio::test]
+    async fn failed_pull_writer_behind_a_lookahead_frame_finishes_the_admission() {
+        let (mut client, mut reader) = duplex(1024);
+        let (mut writer, mut reverse) = duplex(1);
+        let budget = Semaphore::new(2);
+        let cache = Cache::default();
+        let resume = tokio::sync::Notify::new();
+        let (progress, mut observed) = mpsc::channel(2);
+        let submit = |_: RelayTx| async {
+            progress.send("started").await.unwrap();
+            resume.notified().await;
+            progress.send("finished").await.unwrap();
+        };
+        let connection = receive_stream(
+            &mut reader,
+            &mut writer,
+            None,
+            &cache,
+            1024,
+            &budget,
+            &submit,
+        );
+        let exercise = async {
+            write_frame(&mut client, b"first").await.unwrap();
+            assert_eq!(observed.recv().await, Some("started"));
+            offer(&mut client, &[19; MIN_BODY]).await.unwrap();
+            reverse.read_u8().await.unwrap();
+            // The next frame is read ahead while the writer still runs.
+            write_frame(&mut client, b"second").await.unwrap();
+            while budget.available_permits() != 0 {
+                tokio::task::yield_now().await;
+            }
+            drop(reverse);
+            for _ in 0..8 {
+                tokio::task::yield_now().await;
+            }
+            resume.notify_one();
+        };
+        let run = async { tokio::join!(biased; connection, exercise) };
+        let (result, _) = timeout(Duration::from_secs(2), run).await.unwrap();
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+        assert_eq!(observed.try_recv().unwrap(), "finished");
+        assert_eq!(budget.available_permits(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_busy_admission_does_not_hold_up_a_proposal_body_pull() {
+        let (mut client, mut reader) = duplex(4096);
+        let cache = Cache::default();
+        let (mut writer, mut requests) = duplex(64);
+        let budget = Semaphore::new(2);
+        let first = Bytes::from_static(b"first");
+        let original = crate::consensus::BlockValue {
+            height: 1,
+            time_nanos: 1,
+            proposer: crate::consensus::Address([1; 20]),
+            previous_app_hash: vec![0; 32],
+            txs: vec![vec![44; 20_000]],
+            previous_commit: None,
+            evidence: vec![],
+        }
+        .encode()
+        .unwrap();
+        let id = crate::consensus::BlockId::from_block_bytes(&original);
+        let proposal = Cache::default().compact(&original, id).unwrap();
+        let missing = tx_hash(&[44; 20_000]);
+        let resume = tokio::sync::Notify::new();
+        let (admitted, mut received) = mpsc::channel(2);
+        let submit = |tx: RelayTx| async {
+            let wait = tx.raw == first;
+            admitted.send(tx.raw).await.unwrap();
+            if wait {
+                resume.notified().await;
+            }
+        };
+        let connection = receive_stream(
+            &mut reader,
+            &mut writer,
+            None,
+            &cache,
+            1024,
+            &budget,
+            &submit,
+        );
+        let exercise = async {
+            write_frame(&mut client, &first).await.unwrap();
+            assert_eq!(received.recv().await, Some(first.clone()));
+            // The look-ahead frame is read while the first admission waits.
+            write_frame(&mut client, b"second").await.unwrap();
+            while budget.available_permits() != 0 {
+                tokio::task::yield_now().await;
+            }
+            // A compact proposal now needs a body only this peer can serve.
+            let mut requested = [0; 32];
+            let pull = timeout(
+                Duration::from_millis(500),
+                requests.read_exact(&mut requested),
+            );
+            let (pulled, _) = tokio::join!(pull, cache.expand(&proposal, id, 30_000));
+            pulled
+                .expect("proposal pull waited for an unrelated admission")
+                .unwrap();
+            assert_eq!(requested, missing);
+            resume.notify_one();
+            assert_eq!(received.recv().await, Some(Bytes::from_static(b"second")));
+        };
+        tokio::select! {
+            result = connection => panic!("relay terminated early: {result:?}"),
+            result = timeout(Duration::from_secs(2), exercise) => result.unwrap(),
+        }
     }
 
     #[tokio::test]
