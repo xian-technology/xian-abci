@@ -18,6 +18,7 @@ from xian_vm_core import TxRun, execute_tx
 from xian.evidence_policy import EVIDENCE_POLICY_KEY, EvidencePolicy, genesis_time_nanos
 from xian.execution_engine import vm_call_context
 from xian.genesis_builder import (
+    _local_currency_args,
     build_bundle_network_genesis,
     build_genesis_block,
     build_local_network_genesis,
@@ -30,6 +31,16 @@ from xian.genesis_builder import (
 )
 from xian.state_root import StateRootCache
 from xian.utils.block import store_genesis_block
+
+
+CURRENCY_SOURCE = """allocations = Variable()
+@construct
+def seed(initial_balances: dict):
+    allocations.set(initial_balances)
+@export
+def balance_of(address: str):
+    return allocations.get()[address]
+"""
 
 
 class GenesisBuilderTests(unittest.TestCase):
@@ -507,6 +518,9 @@ class GenesisBuilderTests(unittest.TestCase):
             genesis["abci_genesis"]["origin"],
             {"sender": "", "signature": ""},
         )
+        state = {r["key"]: r["value"] for r in genesis["abci_genesis"]["genesis"]}
+        preset = "ee06a34cf08bf72ce592d26d36b90c79daba2829ba9634992d034318160d49f9"
+        self.assertEqual(str(state["currency.balances:" + preset]), "11111111.1")
         self.assertEqual(len(genesis["validators"]), 1)
         self.assertEqual(
             genesis["validators"][0]["address"],
@@ -545,16 +559,7 @@ class GenesisBuilderTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             contracts_dir = Path(tmp_dir) / "contracts"
             contracts_dir.mkdir()
-            (contracts_dir / "currency.s.py").write_text(
-                "currency_vk = Variable()\n\n"
-                "@construct\n"
-                "def seed(vk: str):\n"
-                "    currency_vk.set(vk)\n\n"
-                "@export\n"
-                "def get_vk():\n"
-                "    return currency_vk.get()\n",
-                encoding="utf-8",
-            )
+            (contracts_dir / "currency.s.py").write_text(CURRENCY_SOURCE, encoding="utf-8")
             (contracts_dir / "foundation.s.py").write_text(
                 "foundation_vk = Variable()\n\n"
                 "@construct\n"
@@ -584,7 +589,10 @@ class GenesisBuilderTests(unittest.TestCase):
                             {
                                 "name": "currency",
                                 "owner": None,
-                                "constructor_args": {"vk": "old-vk"},
+                                "local_founder_account": "preset",
+                                "constructor_args": {
+                                    "initial_balances": {"preset": "15", "dao": "4"}
+                                },
                             },
                             {
                                 "name": "foundation",
@@ -620,7 +628,7 @@ class GenesisBuilderTests(unittest.TestCase):
         state_by_key = {
             entry["key"]: entry["value"] for entry in genesis["abci_genesis"]["genesis"]
         }
-        self.assertEqual(state_by_key["currency.currency_vk"], wallet.public_key)
+        self.assertEqual(state_by_key["currency.allocations"], {wallet.public_key: "15", "dao": "4"})
         self.assertEqual(state_by_key["foundation.foundation_vk"], wallet.public_key)
         self.assertEqual(state_by_key["validators.active_validators"], [wallet.public_key])
         self.assertEqual(state_by_key["validators.fee"], 321)
@@ -638,16 +646,7 @@ class GenesisBuilderTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             contracts_dir = Path(tmp_dir) / "contracts"
             contracts_dir.mkdir()
-            (contracts_dir / "currency.s.py").write_text(
-                "currency_vk = Variable()\n\n"
-                "@construct\n"
-                "def seed(vk: str):\n"
-                "    currency_vk.set(vk)\n\n"
-                "@export\n"
-                "def get_vk():\n"
-                "    return currency_vk.get()\n",
-                encoding="utf-8",
-            )
+            (contracts_dir / "currency.s.py").write_text(CURRENCY_SOURCE, encoding="utf-8")
             (contracts_dir / "foundation.s.py").write_text(
                 "foundation_vk = Variable()\n\n"
                 "@construct\n"
@@ -677,7 +676,10 @@ class GenesisBuilderTests(unittest.TestCase):
                             {
                                 "name": "currency",
                                 "owner": None,
-                                "constructor_args": {"vk": "old-vk"},
+                                "local_founder_account": "preset",
+                                "constructor_args": {
+                                    "initial_balances": {"preset": "15", "dao": "4"}
+                                },
                             },
                             {
                                 "name": "foundation",
@@ -724,7 +726,7 @@ class GenesisBuilderTests(unittest.TestCase):
         state_by_key = {
             entry["key"]: entry["value"] for entry in genesis["abci_genesis"]["genesis"]
         }
-        self.assertEqual(state_by_key["currency.currency_vk"], founder_wallet.public_key)
+        self.assertEqual(state_by_key["currency.allocations"], {founder_wallet.public_key: "15", "dao": "4"})
         self.assertEqual(state_by_key["foundation.foundation_vk"], founder_wallet.public_key)
         self.assertEqual(
             state_by_key["validators.active_validators"],
@@ -748,16 +750,7 @@ class GenesisBuilderTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             contracts_dir = Path(tmp_dir) / "contracts"
             contracts_dir.mkdir()
-            (contracts_dir / "currency.s.py").write_text(
-                "currency_vk = Variable()\n\n"
-                "@construct\n"
-                "def seed(vk: str):\n"
-                "    currency_vk.set(vk)\n\n"
-                "@export\n"
-                "def get_vk():\n"
-                "    return currency_vk.get()\n",
-                encoding="utf-8",
-            )
+            (contracts_dir / "currency.s.py").write_text(CURRENCY_SOURCE, encoding="utf-8")
             (contracts_dir / "foundation.s.py").write_text(
                 "foundation_vk = Variable()\n\n"
                 "@construct\n"
@@ -796,7 +789,10 @@ class GenesisBuilderTests(unittest.TestCase):
                             {
                                 "name": "currency",
                                 "owner": None,
-                                "constructor_args": {"vk": "old-vk"},
+                                "local_founder_account": "preset",
+                                "constructor_args": {
+                                    "initial_balances": {"preset": "15", "dao": "4"}
+                                },
                             },
                             {
                                 "name": "foundation",
@@ -862,16 +858,7 @@ class GenesisBuilderTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             contracts_dir = Path(tmp_dir) / "contracts"
             contracts_dir.mkdir()
-            (contracts_dir / "currency.s.py").write_text(
-                "currency_vk = Variable()\n\n"
-                "@construct\n"
-                "def seed(vk: str):\n"
-                "    currency_vk.set(vk)\n\n"
-                "@export\n"
-                "def get_vk():\n"
-                "    return currency_vk.get()\n",
-                encoding="utf-8",
-            )
+            (contracts_dir / "currency.s.py").write_text(CURRENCY_SOURCE, encoding="utf-8")
             (contracts_dir / "foundation.s.py").write_text(
                 "foundation_vk = Variable()\n\n"
                 "@construct\n"
@@ -912,7 +899,10 @@ class GenesisBuilderTests(unittest.TestCase):
                             {
                                 "name": "currency",
                                 "owner": None,
-                                "constructor_args": {"vk": "old-vk"},
+                                "local_founder_account": "preset",
+                                "constructor_args": {
+                                    "initial_balances": {"preset": "15", "dao": "4"}
+                                },
                             },
                             {
                                 "name": "foundation",
@@ -1073,3 +1063,24 @@ def test_local_validator_reward_destination_changes_only_when_requested():
     assert {e["key"]: e["value"] for e in redirected["abci_genesis"]["genesis"]} == state
     assert redirected["app_hash"] != default["app_hash"]
     assert redirected["app_hash"] == redirected["abci_genesis"]["hash"]
+
+@pytest.mark.parametrize("founder", ["preset", "other"])
+def test_local_founder_override_leaves_bundle_unchanged(founder):
+    balances = {"preset": "5", "dao": "7"}
+    entry = {"name": "currency", "constructor_args": {"initial_balances": balances}}
+    bundle = {"contracts": [entry]}
+    assert _local_currency_args(bundle, founder) == {}
+    entry["local_founder_account"] = "preset"
+    assert _local_currency_args(bundle, founder) == {"initial_balances": {founder: "5", "dao": "7"}}
+    assert balances == {"preset": "5", "dao": "7"}
+
+
+@pytest.mark.parametrize(("preset", "message"), [("unknown", "Missing"), ("preset", "Duplicate")])
+def test_local_founder_override_rejects_ambiguous_allocations(preset, message):
+    entry = {
+        "name": "currency",
+        "local_founder_account": preset,
+        "constructor_args": {"initial_balances": {"preset": "5", "founder": "7"}},
+    }
+    with pytest.raises(ValueError, match=message):
+        _local_currency_args({"contracts": [entry]}, "founder")
