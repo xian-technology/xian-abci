@@ -143,7 +143,7 @@ impl Replica {
             Request::RecheckBatch(req) => self.recheck(req),
             Request::PrepareProposal(req) => {
                 admission::Batch::for_chain(&self.store.view(), &self.genesis.chain_id)?
-                    .select(req.txs, req.max_tx_bytes)
+                    .select(req.txs, req.max_tx_bytes, &req.hold)
                     .map(|txs| Reply::PrepareProposal(wire::ResponsePrepareProposal { txs }))
             }
             Request::ProcessProposal(req) => Ok(Reply::ProcessProposal(self.process(req))),

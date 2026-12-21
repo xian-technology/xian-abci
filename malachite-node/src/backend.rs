@@ -29,6 +29,9 @@ use crate::store::{ChainState, Decision, Store, TransactionIndex, tx_hash};
 
 pub const MAX_PENDING_BYTES: usize = 64 * 1024 * 1024;
 const MAX_PENDING_AGE: Duration = Duration::from_secs(300);
+/// How long a proposer waits for a nonce that may still be relayed to it
+/// before a sender's later transaction may skip it.
+const NONCE_GAP_GRACE: Duration = Duration::from_secs(3);
 const MAX_PENDING_READS: usize = 64;
 const RECHECKS_PER_BLOCK: usize = 16;
 const READINESS_TIMEOUT: Duration = Duration::from_secs(2);
@@ -165,6 +168,14 @@ impl Backend {
         let mut pool = self.0.pool.write().expect("mempool lock");
         pool.expire(Instant::now());
         pool.candidates(max_bytes)
+    }
+
+    /// See `Pool::proposal`.
+    pub fn proposal(&self, max_bytes: usize) -> (Vec<Bytes>, Vec<bool>) {
+        let mut pool = self.0.pool.write().expect("mempool lock");
+        let now = Instant::now();
+        pool.expire(now);
+        pool.proposal(max_bytes, now, NONCE_GAP_GRACE)
     }
 
     pub fn finish_block(&self, txs: &[Vec<u8>], index: TransactionIndex) {

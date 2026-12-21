@@ -126,6 +126,64 @@ impl Pool {
         selected
     }
 
+    /// Candidates for a local proposal and whether each must not skip a
+    /// nonce. Selection is FIFO within `max_bytes`; then each sender's
+    /// transactions fill that sender's positions in nonce order, the order
+    /// the sender signed and block validation requires. A candidate waits
+    /// while a lower nonce from its sender is pending here, and for `grace`
+    /// after arrival for one that may still be in transit.
+    pub fn proposal(
+        &self,
+        max_bytes: usize,
+        now: Instant,
+        grace: Duration,
+    ) -> (Vec<Bytes>, Vec<bool>) {
+        let mut remaining = max_bytes;
+        let mut selected = Vec::<&Pending>::new();
+        for entry in self.ordered.values() {
+            if remaining == 0 {
+                break;
+            }
+            if entry.tx.len() <= remaining {
+                remaining -= entry.tx.len();
+                selected.push(entry);
+            }
+        }
+        let mut senders = HashMap::<&str, Vec<usize>>::new();
+        for (at, entry) in selected.iter().enumerate() {
+            if let Some(slot) = &entry.slot {
+                senders.entry(&slot.sender).or_default().push(at);
+            }
+        }
+        for positions in senders.into_values() {
+            let mut entries: Vec<_> = positions.iter().map(|&at| selected[at]).collect();
+            entries.sort_by_key(|entry| entry.slot.as_ref().map(|slot| slot.nonce));
+            for (at, entry) in positions.into_iter().zip(entries) {
+                selected[at] = entry;
+            }
+        }
+        let mut lowest = HashMap::<&str, u64>::new();
+        for slot in self.slots.keys() {
+            let nonce = lowest.entry(&slot.sender).or_insert(slot.nonce);
+            *nonce = (*nonce).min(slot.nonce);
+        }
+        let hold = selected
+            .iter()
+            .map(|entry| {
+                entry.slot.as_ref().is_some_and(|slot| {
+                    lowest
+                        .get(slot.sender.as_str())
+                        .is_some_and(|&low| slot.nonce > low)
+                        || now.duration_since(entry.received) < grace
+                })
+            })
+            .collect();
+        (
+            selected.into_iter().map(|entry| entry.tx.clone()).collect(),
+            hold,
+        )
+    }
+
     pub fn first(&self, limit: usize) -> Vec<Bytes> {
         self.ordered
             .values()
@@ -253,6 +311,49 @@ mod tests {
         assert!(pool.candidates(5).is_empty());
         assert_eq!(pool.len(), 0);
         assert_eq!(pool.bytes(), 0);
+    }
+
+    #[test]
+    fn proposals_order_each_sender_by_nonce_and_hold_possible_gaps() {
+        let now = Instant::now();
+        let grace = Duration::from_secs(3);
+        let mut pool = Pool::new(8, 64, Duration::from_secs(300));
+        let [a7, b9, a5, p, a6] =
+            ["a7", "b9", "a5", "p", "a6"].map(|tx| Bytes::from_static(tx.as_bytes()));
+        for (tx, slot) in [
+            (&a7, slot("a", 7)),
+            (&b9, slot("b", 9)),
+            (&a5, slot("a", 5)),
+            (&p, None),
+            (&a6, slot("a", 6)),
+        ] {
+            assert_eq!(pool.insert(tx.clone(), slot, now), Insert::Accepted);
+        }
+        // Sender a keeps its positions 0, 2 and 4; others never move.
+        let order = vec![a5.clone(), b9.clone(), a6.clone(), p.clone(), a7.clone()];
+        // Fresh: any sender may still be missing a nonce in transit.
+        assert_eq!(
+            pool.proposal(64, now, grace),
+            (order.clone(), vec![true, true, true, false, true])
+        );
+        // Settled: only a nonce above one pending here keeps waiting.
+        assert_eq!(
+            pool.proposal(64, now + grace, grace),
+            (order, vec![false, false, true, false, true])
+        );
+        // The byte budget still selects in arrival order before ordering.
+        assert_eq!(
+            pool.proposal(6, now + grace, grace),
+            (
+                vec![a5.clone(), b9.clone(), a7.clone()],
+                vec![false, false, true]
+            )
+        );
+        finish(&mut pool, &[a5.to_vec(), a6.to_vec()]);
+        assert_eq!(
+            pool.proposal(64, now + grace, grace),
+            (vec![a7, b9, p], vec![false, false, false])
+        );
     }
 
     fn slot(sender: &str, nonce: u64) -> Option<NonceSlot> {

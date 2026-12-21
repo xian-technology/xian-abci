@@ -9,7 +9,7 @@ from xian.methods.batch_admission import BatchAdmission
 
 async def prepare_proposal(self, req) -> ResponsePrepareProposal:
     txs, counts = xian_vm_core.select_proposal(
-        req.txs, BatchAdmission(self, preparing=True), req.max_tx_bytes, COMPACT_PREFIX
+        req.txs, BatchAdmission(self, preparing=True), req.max_tx_bytes, COMPACT_PREFIX, req.hold
     )
     # Report once per block. Logging each rejection can exceed the proposal timeout.
     if len(txs) != len(req.txs):

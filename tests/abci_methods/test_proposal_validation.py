@@ -340,6 +340,21 @@ class TestProposalValidation(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(accepted.status, ResponseProcessProposal.ACCEPT)
 
+    async def test_prepare_proposal_holds_a_gap_only_where_the_node_asks(self):
+        first, second = make_signed_tx_bytes(nonce=0), make_signed_tx_bytes(nonce=1)
+        for txs, hold, expected in [
+            ([second], [], [second]),
+            ([second], [False], [second]),
+            ([second], [True], []),
+            ([second, first], [True, True], [first]),
+            ([first, second], [True, True], [first, second]),
+        ]:
+            with self.subTest(hold=hold, count=len(txs)):
+                response = await self.app.prepare_proposal(
+                    RequestPrepareProposal(max_tx_bytes=4 * 1024 * 1024, txs=txs, hold=hold)
+                )
+                self.assertEqual(list(response.txs), expected)
+
     async def test_prepare_proposal_invalid_transaction_does_not_consume_bytes(self):
         invalid = make_signed_tx_bytes(nonce=0, mutate_signature=True)
         valid = make_signed_tx_bytes(nonce=0)

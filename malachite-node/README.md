@@ -223,14 +223,21 @@ transaction waits for admission. Both bodies count toward the shared
 frame limit. Admission stays ordered on each stream and a failed request
 writer allows an outstanding application exchange to finish.
 
-Before asking the application to prepare a new proposal, the node tries
-each sender's available `currency.transfer` calls in ascending nonce
-order within that sender's existing candidate slots. A different call
-from that sender ends its group. An unknown encoding or binary private
-payment ends all groups. The application remains responsible for the
-final selection. Transactions outside the bounded candidate list can
-still be skipped. This preference leaves the FIFO mempool, relay snapshots
-and validation of incoming blocks unchanged.
+Before asking the application to prepare a new proposal, the node places
+each sender's candidates in ascending nonce order within that sender's
+existing candidate positions. It uses the sender and nonce the
+application reported when it admitted each transaction, so it never
+parses transactions. The application remains responsible for the final
+selection. Transactions outside the bounded candidate list can still be
+skipped. This preference leaves the FIFO mempool, relay snapshots and
+validation of incoming blocks unchanged.
+
+The node also tells the application which candidates may not skip a
+nonce. A candidate waits while a lower nonce from its sender is pending
+here, and for three seconds after it arrived for a lower nonce that may
+still be in transit. A transaction that would overtake such a nonce stays
+pending for a later block instead. After the grace period, a sender's
+lowest pending nonce may skip a nonce that never arrived.
 
 Peers may pack a canonical Base64 XMP1 payment record as binary. The
 receiver restores the exact original bytes before matching the requested

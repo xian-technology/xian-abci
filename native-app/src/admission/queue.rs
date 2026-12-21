@@ -5,7 +5,7 @@ use crate::wire::ResponseCheckTx;
 use anyhow::{Context, Result};
 use serde_json::Value;
 use xian_vm_core::validator::{
-    CHI_RATE_KEY, ProposalOrder, check_chi, check_reservation, validate_nonce,
+    CHI_RATE_KEY, Gap, ProposalOrder, check_chi, check_reservation, validate_nonce,
 };
 
 // The local application profile uses Xian's default raw transaction limit.
@@ -78,10 +78,16 @@ impl Batch<'_> {
             .map_err(Failure::Invalid)
     }
 
-    pub(crate) fn select(mut self, raws: Vec<Vec<u8>>, max_bytes: i64) -> Result<Vec<Vec<u8>>> {
+    /// `hold` runs parallel to `raws`: a held candidate may not skip a nonce.
+    pub(crate) fn select(
+        mut self,
+        raws: Vec<Vec<u8>>,
+        max_bytes: i64,
+        hold: &[bool],
+    ) -> Result<Vec<Vec<u8>>> {
         let mut left = usize::try_from(max_bytes).unwrap_or_default();
         let mut order = ProposalOrder::default();
-        for raw in raws {
+        for (index, raw) in raws.into_iter().enumerate() {
             if left == 0 || self.chi == u128::from(self.limits.block) {
                 break;
             }
@@ -89,7 +95,11 @@ impl Batch<'_> {
             if size > left.min(MAX_TX_BYTES) {
                 continue;
             }
-            match self.pack(raw, &mut order) {
+            let gap = match hold.get(index) {
+                Some(true) => Gap::Hold,
+                _ => Gap::Allow,
+            };
+            match self.pack(raw, gap, &mut order) {
                 Ok(true) => left -= size,
                 Err(Failure::Host(error)) => return Err(error),
                 Ok(false) | Err(_) => continue,
@@ -98,7 +108,12 @@ impl Batch<'_> {
         Ok(order.finish())
     }
 
-    fn pack(&mut self, raw: Vec<u8>, order: &mut ProposalOrder<Vec<u8>>) -> Result<bool, Failure> {
+    fn pack(
+        &mut self,
+        raw: Vec<u8>,
+        gap: Gap,
+        order: &mut ProposalOrder<Vec<u8>>,
+    ) -> Result<bool, Failure> {
         let (document, wire) = decode(&raw, self.chain_id)?;
         let compact = matches!(wire, Wire::Account { compact: true });
         let payload = &document["payload"];
@@ -106,7 +121,7 @@ impl Batch<'_> {
         let transition = self.authorize(&document, wire)?.is_some();
         let sender = sender(&document)?;
         let nonce = payload["nonce"].as_u64().context("missing nonce")?;
-        if !order.try_include(sender, nonce, compact, raw, |s| {
+        if !order.try_include(sender, nonce, compact, gap, raw, |s| {
             committed_nonce(self.view, s)
         })? {
             return Ok(false);

@@ -129,13 +129,22 @@ Compact proposals reference ordered signed transaction IDs. The host checks
 the proposer signature and reconstructs the canonical block before normal
 validation and persistence. The transport cache does not determine validity.
 For local proposals the node takes the usual byte-bounded FIFO candidate
-list, releases the pool lock and tries each sender's ordinary XIAN transfers
-in ascending nonce order within that sender's slots. Ties are stable.
-Another call from that sender ends its group. An unrecognized envelope or
-binary private payment ends all groups. The pool, peer snapshots and
-incoming proposals keep their original order. The application still
-applies authorization and budgets, and can order adjacent compact spends
-from one sender. ProcessProposal still rejects non-increasing sender nonces.
+list. Each sender's transactions then fill that sender's positions in
+ascending nonce order, using the sender and nonce the application reported
+at admission. Other senders and transactions without a nonce keep their
+positions. The pool, peer snapshots and incoming proposals keep their
+original order. The application still applies authorization and budgets,
+and can order adjacent compact spends from one sender. ProcessProposal
+still rejects non-increasing sender nonces.
+
+The node also marks candidates that may not skip a nonce. A candidate is
+held while a lower nonce from its sender is pending in this node's pool,
+and for three seconds after its arrival, so a lower nonce still being
+relayed can arrive first. The application proposes a held candidate only
+when it directly follows its sender's committed or already selected nonce.
+A sender's first nonce is zero. After the grace period, a candidate with no
+lower nonce pending here may skip as before. Holding is proposer policy;
+block validation still accepts any bounded nonce jump.
 
 Genesis state and its height-zero application root are written in one LMDB
 transaction. For later blocks, `FinalizeBlock` confirms the agreed parent

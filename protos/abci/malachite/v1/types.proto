@@ -125,6 +125,10 @@ message RequestPrepareProposal {
   int64 height = 5;
   google.protobuf.Timestamp time = 6;
   bytes proposer_address = 8;
+  // Parallel to txs; empty holds nothing. A held transaction is proposed only
+  // when it directly follows its sender's previous nonce, so it cannot
+  // overtake a lower nonce that is still on its way to this proposer.
+  repeated bool hold = 9;
 }
 
 message ResponsePrepareProposal {

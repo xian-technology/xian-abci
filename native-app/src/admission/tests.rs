@@ -409,12 +409,37 @@ fn pack_only_charges_accepted_bytes_and_chi() {
     let select = |limit| {
         Batch::for_chain(&f.view, "local")
             .unwrap()
-            .select(inputs.clone(), limit)
+            .select(inputs.clone(), limit, &[])
             .unwrap()
     };
     assert!(select(-1).is_empty());
     assert_eq!(select(size - 1), std::slice::from_ref(&first));
     assert_eq!(select(size), [first, next]);
+}
+
+#[test]
+fn a_held_candidate_never_skips_a_nonce() {
+    let f = Fixture::new();
+    let (first, second) = (wire(1, 0, 250), wire(1, 1, 250));
+    let select = |inputs: &[Vec<u8>], hold: &[bool]| {
+        Batch::for_chain(&f.view, "local")
+            .unwrap()
+            .select(inputs.to_vec(), i64::MAX, hold)
+            .unwrap()
+    };
+    let gap = std::slice::from_ref(&second);
+    assert_eq!(select(gap, &[]), gap);
+    assert_eq!(select(gap, &[false]), gap);
+    assert!(select(gap, &[true]).is_empty());
+    let reversed = [second.clone(), first.clone()];
+    assert_eq!(
+        select(&reversed, &[true, true]),
+        std::slice::from_ref(&first)
+    );
+    assert_eq!(
+        select(&[first.clone(), second.clone()], &[true, true]),
+        [first, second]
+    );
 }
 
 #[test]
