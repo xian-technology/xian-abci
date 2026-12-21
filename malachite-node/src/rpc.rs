@@ -14,7 +14,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::net::TcpListener;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, SemaphorePermit, watch};
 use tokio::time::timeout;
 use tower_http::cors::CorsLayer;
 
@@ -259,10 +259,14 @@ impl<B: RpcBackend> Rpc<B> {
     ) -> Result<Value, RpcError> {
         match method {
             "block" => {
+                let _slot = self.history_slot()?;
                 let block = self.block(params).await?;
                 Ok(block.rpc_block(&self.backend.status().await?.chain_id))
             }
-            "block_results" => Ok(self.block(params).await?.rpc_results()),
+            "block_results" => {
+                let _slot = self.history_slot()?;
+                Ok(self.block(params).await?.rpc_results())
+            }
             "commit" => self.commit(params).await,
             "blockchain" => self.blockchain(params).await,
             "committed_blocks" => self.committed_blocks(params).await,
@@ -282,6 +286,14 @@ impl<B: RpcBackend> Rpc<B> {
         Ok(json!({"response": self.backend.query(path, data, height, prove).await?}))
     }
 
+    /// Requests that read and encode stored blocks share one bounded set of
+    /// slots. A full set refuses the request instead of queueing it.
+    fn history_slot(&self) -> Result<SemaphorePermit<'_>, RpcError> {
+        self.feed_requests
+            .try_acquire()
+            .map_err(|_| RpcError::unavailable("too many pending committed block requests"))
+    }
+
     async fn block(&self, params: &Params) -> Result<Block, RpcError> {
         let height = height_param(params, "height")?;
         self.backend
@@ -295,10 +307,7 @@ impl<B: RpcBackend> Rpc<B> {
 
     async fn commit(&self, params: &Params) -> Result<Value, RpcError> {
         let height = height_param(params, "height")?;
-        let _request = self
-            .feed_requests
-            .try_acquire()
-            .map_err(|_| RpcError::unavailable("too many pending committed block requests"))?;
+        let _slot = self.history_slot()?;
         let signed_header =
             self.backend
                 .signed_header(height)
@@ -315,6 +324,7 @@ impl<B: RpcBackend> Rpc<B> {
             return Err(RpcError::invalid("transaction proofs are unavailable"));
         }
         let hash = tx_hash_param(params, encoding)?;
+        let _slot = self.history_slot()?;
         let tx = self
             .backend
             .transaction(hash)
@@ -714,6 +724,7 @@ async fn engine_metrics<B: RpcBackend>(
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let mut output = signing_metrics(&status);
+    output += &crate::store::integrity_metrics();
     // The engine encoder terminates the entire document with # EOF.
     malachitebft_app_channel::app::metrics::export(&mut output);
     Ok((

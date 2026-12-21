@@ -23,7 +23,7 @@ use crate::rpc::{
     TxReceipt,
 };
 use crate::rpc::{project_block_meta, project_header};
-use crate::store::{ChainState, Decision, Store, TransactionIndex, tx_hash};
+use crate::store::{ChainState, Decision, Reader, Store, TransactionIndex, tx_hash};
 
 pub const MAX_PENDING_BYTES: usize = 64 * 1024 * 1024;
 const MAX_PENDING_AGE: Duration = Duration::from_secs(300);
@@ -337,7 +337,11 @@ impl Backend {
             Some(height) => height,
             None => store.state()?.map_or(0, |state| state.height),
         };
-        store.block(height)
+        Reader::Rpc.observe(store.block(height))
+    }
+
+    fn indexed_decision(&self, hash: &[u8; 32]) -> Result<Option<(Decision, usize)>> {
+        Reader::Rpc.observe(self.0.store.transaction(hash))
     }
 
     fn validator_view(validator: &Validator) -> Value {
@@ -353,9 +357,7 @@ impl Backend {
         match height {
             Some(height) if height != 0 && height <= state.height => {
                 let block = self
-                    .0
-                    .store
-                    .block(height)?
+                    .decision_at(Some(height))?
                     .context("unknown validator height")?;
                 Ok((height, block.validators))
             }
@@ -517,10 +519,7 @@ impl RpcBackend for Backend {
     }
 
     async fn block(&self, height: Option<u64>) -> Result<Option<Block>, RpcError> {
-        self.decision_at(height)
-            .map_err(internal)?
-            .map(decode_block)
-            .transpose()
+        tokio::task::block_in_place(|| self.decision_at(height)?.map(decode_block).transpose())
             .map_err(internal)
     }
 
@@ -544,33 +543,37 @@ impl RpcBackend for Backend {
     }
 
     async fn transaction(&self, hash: [u8; 32]) -> Result<Option<Tx>, RpcError> {
-        let Some((decision, index)) = self.0.store.transaction(&hash).map_err(internal)? else {
-            return Ok(None);
-        };
-        let value = BlockValue::decode(&decision.value).map_err(internal)?;
-        let bytes = value
-            .txs
-            .into_iter()
-            .nth(index)
-            .filter(|bytes| tx_hash(bytes) == hash)
-            .context("transaction index is inconsistent with block")
-            .map_err(internal)?;
-        Ok(Some(Tx {
-            height: decision.height,
-            index,
-            bytes,
-            result: indexed_result(decision.response, index).map_err(internal)?,
-        }))
+        tokio::task::block_in_place(|| -> Result<_> {
+            let Some((decision, index)) = self.indexed_decision(&hash)? else {
+                return Ok(None);
+            };
+            let bytes = BlockValue::decode(&decision.value)?
+                .txs
+                .into_iter()
+                .nth(index)
+                .filter(|bytes| tx_hash(bytes) == hash)
+                .context("transaction index is inconsistent with block")?;
+            Ok(Some(Tx {
+                height: decision.height,
+                index,
+                bytes,
+                result: indexed_result(decision.response, index)?,
+            }))
+        })
+        .map_err(internal)
     }
 
     async fn transaction_result(&self, hash: [u8; 32]) -> Result<Option<TxReceipt>, RpcError> {
-        let Some((decision, index)) = self.0.store.transaction(&hash).map_err(internal)? else {
-            return Ok(None);
-        };
-        Ok(Some(TxReceipt {
-            height: decision.height,
-            result: indexed_result(decision.response, index).map_err(internal)?,
-        }))
+        tokio::task::block_in_place(|| -> Result<_> {
+            let Some((decision, index)) = self.indexed_decision(&hash)? else {
+                return Ok(None);
+            };
+            Ok(Some(TxReceipt {
+                height: decision.height,
+                result: indexed_result(decision.response, index)?,
+            }))
+        })
+        .map_err(internal)
     }
 
     async fn validators(
@@ -976,6 +979,49 @@ mod tests {
         assert_eq!(pending(&backend), [next, second.clone()]);
         assert_eq!(relayed.try_recv().unwrap().raw, second);
         assert!(relayed.try_recv().is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rpc_reads_of_a_corrupted_block_fail_closed_and_count_as_rpc_failures() {
+        let (backend, _relayed, _home) = scripted_backend(Arc::default()).await;
+        let (store, validators) = (&backend.0.store, backend.0.genesis.validators.clone());
+        let genesis = ChainState {
+            domain: [0; 32],
+            height: 0,
+            time_nanos: 1,
+            hash: None,
+            app_hash: vec![0; 32],
+            earliest: None,
+            last_validators: None,
+            certificate: Bytes::new(),
+            current_validators: validators.clone(),
+            next_validators: validators.clone(),
+        };
+        store.init(&genesis).unwrap();
+        let txs = [b"tx".to_vec()];
+        let mut block = crate::store::decided(1, 20, None, txs.to_vec(), validators);
+        block.response = wire::ResponseFinalizeBlock {
+            tx_results: vec![wire::ExecTxResult::default()],
+            ..Default::default()
+        }
+        .encode_to_vec();
+        store.stage(&block, &txs).unwrap();
+        store.complete(&genesis, &block, &[]).unwrap();
+        let hash = tx_hash(&txs[0]);
+        assert!(backend.transaction(hash).await.unwrap().is_some());
+
+        let failures = Reader::Rpc.failures();
+        let mut row = crate::store::sealed(&block);
+        *row.last_mut().unwrap() ^= 1;
+        store.put_block_row(1, &row);
+        assert!(backend.block(Some(1)).await.is_err());
+        assert!(backend.transaction(hash).await.is_err());
+        assert!(backend.transaction_result(hash).await.is_err());
+        assert!(backend.validators(Some(1), 1, 1).await.is_err());
+        assert_eq!(Reader::Rpc.failures() - failures, 4);
+        // Only integrity failures count: a missing block is not one.
+        assert!(backend.block(Some(2)).await.unwrap().is_none());
+        assert_eq!(Reader::Rpc.failures() - failures, 4);
     }
 
     fn decision_with_evidence(evidence: Vec<crate::consensus::DuplicateVoteEvidence>) -> Decision {

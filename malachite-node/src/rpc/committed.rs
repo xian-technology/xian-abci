@@ -39,10 +39,7 @@ impl PageRequest {
 
 impl<B: RpcBackend> Rpc<B> {
     pub(super) async fn committed_blocks(&self, params: &Params) -> Result<Value, RpcError> {
-        let _slot = self
-            .feed_requests
-            .try_acquire()
-            .map_err(|_| RpcError::unavailable("too many pending committed block requests"))?;
+        let _slot = self.history_slot()?;
         let mut commits = self.backend.committed_heights();
         let mut status = self.backend.status().await?;
         let latest = header_height(status.latest.as_ref());

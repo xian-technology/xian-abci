@@ -13,6 +13,16 @@ struct TestChain {
     submissions: Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>,
     release_admission: Option<Arc<tokio::sync::Notify>>,
     commits: Option<watch::Sender<u64>>,
+    // Block and transaction reads wait for a permit here.
+    held_reads: Option<Arc<Semaphore>>,
+}
+
+impl TestChain {
+    async fn stored_read(&self) {
+        if let Some(gate) = &self.held_reads {
+            gate.acquire().await.unwrap().forget();
+        }
+    }
 }
 
 impl RpcBackend for TestChain {
@@ -87,6 +97,7 @@ impl RpcBackend for TestChain {
     }
 
     async fn block(&self, height: Option<u64>) -> Result<Option<Block>, RpcError> {
+        self.stored_read().await;
         let height = height.unwrap_or(9);
         if height < 9 || height > self.commits.as_ref().map_or(9, |commits| *commits.borrow()) {
             return Ok(None);
@@ -121,6 +132,7 @@ impl RpcBackend for TestChain {
     }
 
     async fn transaction(&self, hash: [u8; 32]) -> Result<Option<Tx>, RpcError> {
+        self.stored_read().await;
         let latest = self.commits.as_ref().map_or(9, |commits| *commits.borrow());
         let (height, bytes) = if hash == hash_bytes(b"new") && latest >= 10 {
             (10, b"new".to_vec())
@@ -540,6 +552,49 @@ async fn unknown_method_and_invalid_hash_return_distinct_json_rpc_errors() {
     )
     .await;
     assert_eq!(invalid["error"]["code"], -32602);
+}
+
+#[tokio::test]
+async fn stored_block_reads_share_one_bounded_set_of_slots_with_commits() {
+    let gate = Arc::new(Semaphore::new(0));
+    let rpc = Arc::new(Rpc::new(Arc::new(TestChain {
+        held_reads: Some(gate.clone()),
+        ..TestChain::default()
+    })));
+    let block = json!({"height": "9"});
+    let tx = json!({"hash": BASE64.encode(hash_bytes(b"7b7d"))});
+    let request = |method: &'static str| {
+        let params = if method == "tx" { &tx } else { &block };
+        let (rpc, params) = (rpc.clone(), params.as_object().unwrap().clone());
+        async move { rpc.dispatch(method, &params, Encoding::Json).await }
+    };
+    let held: Vec<_> = ["block", "block_results", "tx"]
+        .into_iter()
+        .cycle()
+        .take(MAX_FEED_REQUESTS)
+        .map(|method| tokio::spawn(request(method)))
+        .collect();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while rpc.feed_requests.available_permits() > 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("every held block or transaction read holds a slot");
+    for method in ["block", "block_results", "tx", "commit", "committed_blocks"] {
+        let refused = tokio::time::timeout(Duration::from_secs(5), request(method))
+            .await
+            .unwrap_or_else(|_| panic!("{method} queued behind {MAX_FEED_REQUESTS} reads"));
+        let error = refused.expect_err(method);
+        assert_eq!(error.status, StatusCode::SERVICE_UNAVAILABLE, "{method}");
+        assert_eq!(error.data, "too many pending committed block requests");
+    }
+    gate.add_permits(MAX_FEED_REQUESTS);
+    for read in held {
+        assert!(read.await.unwrap().is_ok());
+    }
+    gate.add_permits(1);
+    assert!(request("block").await.is_ok());
 }
 
 #[tokio::test]
@@ -1044,5 +1099,31 @@ async fn signer_metrics_share_one_openmetrics_document_with_consensus() {
         families += 1;
     }
     assert_eq!(families, 9);
+    assert_eq!(output.lines().last(), Some("# EOF"));
+}
+
+#[tokio::test]
+async fn store_integrity_failures_are_one_counter_family_labelled_by_reader() {
+    let service = metrics_router(Arc::new(TestChain::default()));
+    let response = service
+        .oneshot(Request::get("/metrics").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let bytes = to_bytes(response.into_body(), MAX_BODY_BYTES)
+        .await
+        .unwrap();
+    let output = std::str::from_utf8(&bytes).unwrap();
+    let family = "xian_store_integrity_failures";
+    assert!(output.contains(&format!("# HELP {family} Stored block rows refused")));
+    assert!(output.contains(&format!("# TYPE {family} counter\n")));
+    for reader in ["rpc", "sync", "prune", "evidence"] {
+        let sample = format!("{family}_total{{reader=\"{reader}\"}} ");
+        let samples: Vec<_> = output.lines().filter(|l| l.starts_with(&sample)).collect();
+        assert_eq!(samples.len(), 1, "{reader}");
+        assert!(
+            samples[0][sample.len()..].parse::<u64>().is_ok(),
+            "{reader}"
+        );
+    }
     assert_eq!(output.lines().last(), Some("# EOF"));
 }
