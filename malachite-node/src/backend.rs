@@ -6,17 +6,15 @@ use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use bytes::Bytes;
 use malachitebft_app_channel::NetworkRequest;
-use malachitebft_app_channel::app::types::codec::Codec;
 use prost::Message;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, MutexGuard, Semaphore, broadcast, mpsc, watch};
 
 use crate::abci::{Admission, Application, ReadApplication, wire};
-use crate::chain::{ExtendedCertificate, format_time};
+use crate::chain::format_time;
 use crate::config::{Genesis, MAX_TX_BYTES, read_validator_updates};
 use crate::consensus::{
-    BlockId, BlockValue, MAX_BLOCK_TXS, Validator, ValidatorSet, XianCodec, XianSigner,
-    telemetry::Observer,
+    BlockValue, MAX_BLOCK_TXS, Validator, ValidatorSet, XianSigner, telemetry::Observer,
 };
 use crate::gossip::RelayTx;
 use crate::mempool::{Insert, NonceSlot, Pool};
@@ -752,17 +750,10 @@ fn indexed_result(response: Vec<u8>, index: usize) -> Result<ExecutionResult> {
     Ok(execution_result(result))
 }
 
+/// `decision` comes from the store, which has checked that its certificate
+/// decides its value.
 fn signed_header(chain_id: &str, decision: Decision) -> Result<Value> {
     let value = BlockValue::decode(&decision.value)?;
-    let certificate: ExtendedCertificate = XianCodec.decode(decision.certificate.clone())?;
-    let block_id = BlockId::from_block_bytes(&decision.value);
-    ensure!(
-        certificate.height.0 == decision.height
-            && value.height == decision.height
-            && certificate.value_id == block_id
-            && decision.hash == block_id.0,
-        "committed header does not match certified block"
-    );
     Ok(json!({
         "header": project_header(
             chain_id, value.height, &format_time(value.time_nanos)?, decision.previous_hash,
@@ -844,6 +835,8 @@ async fn wait_for_read_publication(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::consensus::{BlockId, XianCodec};
+    use malachitebft_app_channel::app::types::codec::Codec;
 
     #[test]
     fn peer_admission_claims_are_exclusive_and_released_on_drop() {

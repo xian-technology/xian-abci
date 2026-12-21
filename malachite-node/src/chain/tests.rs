@@ -75,18 +75,14 @@ async fn vote_evidence_uses_historical_validator_power_and_time_after_prune_and_
         )])
         .unwrap();
         for height in 2..=3 {
-            let block = Decision {
+            let mut block = crate::store::decided(
                 height,
-                time_nanos: first.time_nanos + height,
-                previous_hash: state.hash,
-                hash: [height as u8; 32],
-                value: Bytes::new(),
-                certificate: Bytes::new(),
-                validators: rotated.clone(),
-                upcoming_validators: rotated.clone(),
-                response: vec![],
-                app_hash: vec![height as u8; 32],
-            };
+                first.time_nanos + height,
+                state.hash,
+                vec![],
+                rotated.clone(),
+            );
+            block.app_hash = vec![height as u8; 32];
             store.stage(&block, &[]).unwrap();
             state = store.complete(&state, &block, &[], &[]).unwrap();
         }
@@ -226,7 +222,7 @@ async fn refuses_a_matching_block_with_a_different_application_time() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rejects_changed_pending_bytes_before_replay_or_publication() {
     for committed in [false, true] {
-        assert_recovery_rejected(true, "commit certificate", |status, decision| {
+        assert_recovery_rejected(true, "failed its integrity check", |status, decision| {
             if !committed {
                 status.committed_block_id.clear();
                 status.time_nanos = 10;
@@ -245,7 +241,7 @@ async fn rejects_changed_pending_bytes_before_replay_or_publication() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rejects_pending_metadata_that_disagrees_with_the_certified_block() {
-    assert_recovery_rejected(true, "pending block", |_, decision| {
+    assert_recovery_rejected(true, "failed its integrity check", |_, decision| {
         decision.time_nanos += 1;
     })
     .await;
@@ -293,8 +289,9 @@ async fn assert_recovery_rejected(
         .await
         .err()
         .expect("matching height and root alone cannot establish the chain and block");
-    assert!(error.to_string().contains(reason), "{error}");
-    assert_eq!(store.pending().unwrap().is_some(), pending);
+    assert!(format!("{error:#}").contains(reason), "{error:#}");
+    // A changed staged row is refused on read; it is still staged.
+    assert_eq!(store.pending().map_or(true, |row| row.is_some()), pending);
     assert_eq!(store.block(1).unwrap().is_none(), pending);
     drop(app);
     assert!(matches!(

@@ -464,7 +464,8 @@ impl Host {
                     let _ = reply.send(Height(self.backend.store().history_floor()?));
                 }
                 AppMsg::GetDecidedValues { range, reply } => {
-                    let _ = reply.send(self.read_decisions(range.start().0, range.end().0)?);
+                    let store = self.backend.store();
+                    let _ = reply.send(decided_values(store, range.start().0, range.end().0));
                 }
                 AppMsg::ProcessSyncedValue {
                     height,
@@ -810,21 +811,6 @@ impl Host {
         Ok(())
     }
 
-    fn read_decisions(&self, start: u64, end: u64) -> Result<Vec<RawDecidedValue<XianContext>>> {
-        let store = self.backend.store();
-        // Check the returned range itself. A separate floor lookup would
-        // race a concurrent retention pass and could skip the requested block.
-        store
-            .range(start..=end, 1)?
-            .into_iter()
-            .filter(|decision| decision.height == start)
-            .map(|decision| {
-                let certificate: ExtendedCertificate = XianCodec.decode(decision.certificate)?;
-                Ok(RawDecidedValue::new(decision.value, certificate))
-            })
-            .collect()
-    }
-
     async fn publish(
         &mut self,
         channels: &Channels<XianContext>,
@@ -845,6 +831,32 @@ impl Host {
             .await?;
         Ok(())
     }
+}
+
+/// The decided value at `start` for a syncing peer. A block this node cannot
+/// read intact (the store logs why) is not served; the peer asks another node.
+fn decided_values(store: &Store, start: u64, end: u64) -> Vec<RawDecidedValue<XianContext>> {
+    // Check the returned range itself. A separate floor lookup would race a
+    // concurrent retention pass and could skip the requested block.
+    let read = || -> Result<Vec<_>> {
+        store
+            .range(start..=end, 1)?
+            .into_iter()
+            .filter(|decision| decision.height == start)
+            .map(|decision| {
+                let certificate: ExtendedCertificate = XianCodec.decode(decision.certificate)?;
+                Ok(RawDecidedValue::new(decision.value, certificate))
+            })
+            .collect()
+    };
+    read().unwrap_or_else(|error| {
+        tracing::error!(
+            height = start,
+            error = format!("{error:#}"),
+            "not serving a decided block to a syncing peer"
+        );
+        Vec::new()
+    })
 }
 
 fn proposed(part: &ProposalPart, id: BlockId, validity: Validity) -> ProposedValue<XianContext> {
@@ -886,7 +898,51 @@ async fn sign_local_part(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::consensus::PrivateKey;
+    use crate::consensus::{PrivateKey, Validator, ValidatorSet};
+
+    #[test]
+    fn syncing_peers_are_not_served_a_block_that_fails_its_integrity_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let validators = ValidatorSet::new(vec![Validator::new(
+            PrivateKey::from([5; 32]).public_key(),
+            1,
+        )])
+        .unwrap();
+        let genesis = ChainState {
+            domain: [3; 32],
+            height: 0,
+            time_nanos: 10,
+            hash: None,
+            app_hash: vec![0; 32],
+            earliest: None,
+            last_validators: None,
+            certificate: Bytes::new(),
+            current_validators: validators.clone(),
+            next_validators: validators.clone(),
+        };
+        store.init(&genesis).unwrap();
+        let block = crate::store::decided(1, 20, None, vec![b"tx".to_vec()], validators);
+        store.stage(&block, &[b"tx".to_vec()]).unwrap();
+        store
+            .complete(&genesis, &block, &[b"tx".to_vec()], &[])
+            .unwrap();
+        let served = decided_values(&store, 1, 1);
+        assert_eq!(served.len(), 1);
+        assert_eq!(served[0].value_bytes, block.value);
+
+        let mut altered = block;
+        altered.value = crate::store::decided(
+            1,
+            20,
+            None,
+            vec![b"tx!".to_vec()],
+            altered.validators.clone(),
+        )
+        .value;
+        store.put_block_row(1, &postcard::to_allocvec(&altered).unwrap());
+        assert!(decided_values(&store, 1, 1).is_empty());
+    }
 
     #[test]
     fn sync_config_keeps_human_readable_timeout_units() -> Result<()> {

@@ -146,6 +146,16 @@ and validator updates. If any of these are missing or
 disagree, verify that both processes use the same release and genesis and
 recover the matching stores.
 
+Every stored block row is checked when it is read: its value must hash to
+its block ID, its certificate must decide that ID at its height, and the
+value's height, time and parent commit must match the row. A row that fails
+(for example after disk corruption) is not served. RPC returns an error,
+syncing peers get no value for that height, and checkpoint export, snapshot
+validation and pruning stop. The node logs `stored block failed its integrity
+check` with the height. Restore such a node from a trusted snapshot or
+checkpoint. The check does not cover a row's application hash, execution
+results or validator sets, which have no stored digest of their own.
+
 Keep the Rust store, consensus WAL, network and validator keys, validator signing journal,
 and Xian application store together when restarting a validator. By default
 the journal lives at `<validator_key>.signing.redb`. One native process can

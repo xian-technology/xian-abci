@@ -9,9 +9,13 @@ use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
 use crate::consensus::{Address, BlockId, DuplicateVoteEvidence, ProposalPart, ValidatorSet};
+#[cfg(test)]
+pub(crate) use integrity::decided;
+use integrity::decode_decision;
 
 mod evidence;
 mod inspect;
+mod integrity;
 mod retention;
 mod snapshot;
 
@@ -270,7 +274,7 @@ impl Store {
         let bytes = blocks
             .get(pending.height)?
             .context("missing staged block")?;
-        let decision = postcard::from_bytes(bytes.value())?;
+        let decision = decode_decision(bytes.value(), pending.height)?;
         ensure!(
             PendingBlock::for_decision(&decision)? == pending,
             "staged block does not match pending checkpoint"
@@ -402,7 +406,7 @@ impl Store {
         let table = read.open_table(BLOCKS)?;
         table
             .get(height)?
-            .map(|value| Ok(postcard::from_bytes(value.value())?))
+            .map(|row| decode_decision(row.value(), height))
             .transpose()
     }
 
@@ -417,8 +421,8 @@ impl Store {
             .range(*range.start()..=end)?
             .take(limit)
             .map(|row| {
-                let (_, entry) = row?;
-                Ok(postcard::from_bytes(entry.value())?)
+                let (height, entry) = row?;
+                decode_decision(entry.value(), height.value())
             })
             .collect()
     }
@@ -435,7 +439,10 @@ impl Store {
             return Ok(None);
         }
         let data = blocks.get(height)?.context("missing indexed block")?;
-        Ok(Some((postcard::from_bytes(data.value())?, offset as usize)))
+        Ok(Some((
+            decode_decision(data.value(), height)?,
+            offset as usize,
+        )))
     }
 
     pub fn stage_local_draft(&self, height: u64, round: u32, block: &Bytes) -> Result<()> {
@@ -521,6 +528,18 @@ impl Store {
                 ))
             })
             .collect()
+    }
+
+    /// Overwrite the stored row at `height`, as disk corruption would.
+    #[cfg(test)]
+    pub(crate) fn put_block_row(&self, height: u64, row: &[u8]) {
+        let write = self.0.begin_write().unwrap();
+        write
+            .open_table(BLOCKS)
+            .unwrap()
+            .insert(height, row)
+            .unwrap();
+        write.commit().unwrap();
     }
 
     pub fn local_part(&self, height: u64, round: u32) -> Result<Option<(BlockId, ProposalPart)>> {
@@ -615,7 +634,9 @@ pub fn tx_hash(tx: &[u8]) -> [u8; 32] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::consensus::{PrivateKey, Validator};
+    use crate::chain::ExtendedCertificate;
+    use crate::consensus::{PrivateKey, Validator, XianCodec};
+    use malachitebft_app_channel::app::types::codec::Codec;
 
     fn validators() -> ValidatorSet {
         let private = PrivateKey::from([5; 32]);
@@ -638,18 +659,16 @@ mod tests {
     }
 
     fn sample_decision() -> Decision {
-        Decision {
-            height: 1,
-            time_nanos: 20,
-            hash: [6; 32],
-            previous_hash: None,
-            value: Bytes::from_static(b"block"),
-            certificate: Bytes::from_static(b"certificate"),
-            validators: validators(),
-            upcoming_validators: validators(),
-            response: vec![5; 10],
-            app_hash: vec![8; 32],
-        }
+        decided(1, 20, None, vec![])
+    }
+
+    fn decided(
+        height: u64,
+        time_nanos: u64,
+        parent: Option<[u8; 32]>,
+        txs: Vec<Vec<u8>>,
+    ) -> Decision {
+        super::decided(height, time_nanos, parent, txs, validators())
     }
 
     #[test]
@@ -674,10 +693,7 @@ mod tests {
         stale.earliest = None;
         store.save_state(&stale).unwrap();
         assert_eq!(store.state().unwrap().unwrap().earliest, floor);
-        let mut next = sample_decision();
-        next.height = 5;
-        next.time_nanos = 60;
-        next.previous_hash = stale.hash;
+        let next = decided(5, 60, stale.hash, vec![]);
         store.stage(&next, &[]).unwrap();
         store.complete(&stale, &next, &[], &[]).unwrap();
         drop(store);
@@ -690,32 +706,20 @@ mod tests {
         let store = Store::open(source).unwrap();
         let mut state = genesis();
         store.init(&state).unwrap();
-        let signer = Address([1; 20]);
         let wal = source.join("consensus.wal");
         store
-            .bind_identity(b"old-peer", StoreIdentity::LocalSigner(signer), &wal)
+            .bind_identity(
+                b"old-peer",
+                StoreIdentity::LocalSigner(Address([1; 20])),
+                &wal,
+            )
             .unwrap();
         assert!(store.require_replica_identity(b"old-peer").is_err());
         store.mark_started().unwrap();
         store.save_synced(5, BlockId([41; 32]), b"scratch").unwrap();
         for height in 1..=tip {
             let raw = vec![height as u8];
-            let mut decision = sample_decision();
-            decision.height = height;
-            decision.time_nanos = 10 + height * 10;
-            decision.hash = [height as u8; 32];
-            decision.previous_hash = state.hash;
-            decision.value = crate::consensus::BlockValue {
-                height,
-                time_nanos: decision.time_nanos,
-                proposer: signer,
-                previous_app_hash: state.app_hash.clone(),
-                txs: vec![raw.clone()],
-                previous_commit: None,
-                evidence: vec![],
-            }
-            .encode()
-            .unwrap();
+            let decision = decided(height, 10 + height * 10, state.hash, vec![raw.clone()]);
             store.stage(&decision, std::slice::from_ref(&raw)).unwrap();
             state = store.complete(&state, &decision, &[raw], &[]).unwrap();
         }
@@ -764,10 +768,7 @@ mod tests {
         state.hash = Some([255; 32]);
         assert!(store.prune_batch(2, policy(&state, None, 1)).is_err());
         state.hash = hash;
-        let mut next = sample_decision();
-        next.height = 5;
-        next.time_nanos = 60;
-        next.previous_hash = state.hash;
+        let next = decided(5, 60, state.hash, vec![]);
         store.stage(&next, &[]).unwrap();
         assert!(store.prune_batch(2, policy(&state, None, 1)).is_err());
         assert_eq!(store.pending().unwrap().unwrap().height, 5);
@@ -870,11 +871,7 @@ mod tests {
         let mut state = genesis();
         store.init(&state).unwrap();
         for height in 1..=4 {
-            let mut decision = sample_decision();
-            decision.height = height;
-            decision.time_nanos = 10 + height * 10;
-            decision.hash = [height as u8; 32];
-            decision.previous_hash = state.hash;
+            let decision = decided(height, 10 + height * 10, state.hash, vec![]);
             store.stage(&decision, &[]).unwrap();
             state = store.complete(&state, &decision, &[], &[]).unwrap();
         }
@@ -921,6 +918,91 @@ mod tests {
                 .to_string()
                 .contains("missing historical validator roster")
         );
+    }
+
+    fn stored_row(store: &Store, height: u64) -> Vec<u8> {
+        let read = store.0.begin_read().unwrap();
+        let blocks = read.open_table(BLOCKS).unwrap();
+        blocks.get(height).unwrap().unwrap().value().to_vec()
+    }
+
+    fn assert_reads_refuse_block_two(store: &Store) {
+        assert!(store.block(2).is_err());
+        assert!(store.range(1..=3, 3).is_err());
+        assert!(store.transaction(&tx_hash(&[2])).is_err());
+        assert!(store.block(1).unwrap().is_some());
+        assert!(store.block(3).unwrap().is_some());
+    }
+
+    #[test]
+    fn reads_refuse_a_stored_block_that_no_longer_matches_its_certified_hash() {
+        let source = tempfile::tempdir().unwrap();
+        let (store, _) = validator_history(source.path(), 3);
+        let honest = stored_row(&store, 2);
+        let parent = store.block(1).unwrap().unwrap().hash;
+        let other_parent = Some([7; 32]);
+        let tampered: [fn(&mut Decision); 6] = [
+            |row| row.value = decided(2, 30, row.previous_hash, vec![vec![9]]).value,
+            |row| row.hash[0] ^= 1,
+            |row| row.time_nanos += 1,
+            |row| row.previous_hash = Some([7; 32]),
+            |row| row.certificate = decided(3, 40, row.previous_hash, vec![]).certificate,
+            |row| row.height = 3,
+        ];
+        for tamper in tampered {
+            let mut row: Decision = postcard::from_bytes(&honest).unwrap();
+            tamper(&mut row);
+            store.put_block_row(2, &postcard::to_allocvec(&row).unwrap());
+            assert_reads_refuse_block_two(&store);
+        }
+        // A parent commit that names another block cannot certify this one.
+        let forged = decided(2, 30, other_parent, vec![vec![2]]);
+        let mut row: Decision = postcard::from_bytes(&honest).unwrap();
+        row.value = forged.value;
+        row.hash = forged.hash;
+        row.certificate = forged.certificate;
+        assert_eq!(row.previous_hash, Some(parent));
+        store.put_block_row(2, &postcard::to_allocvec(&row).unwrap());
+        assert_reads_refuse_block_two(&store);
+
+        store.put_block_row(2, &honest);
+        assert_eq!(store.range(1..=3, 3).unwrap().len(), 3);
+        assert_eq!(store.transaction(&tx_hash(&[2])).unwrap().unwrap().1, 0);
+    }
+
+    #[test]
+    fn flipped_bytes_never_serve_another_block_or_parent() {
+        let source = tempfile::tempdir().unwrap();
+        let (store, _) = validator_history(source.path(), 3);
+        let honest_row = stored_row(&store, 2);
+        let honest = store.block(2).unwrap().unwrap();
+        for offset in 0..honest_row.len() {
+            let mut row = honest_row.clone();
+            row[offset] ^= 0x5a;
+            store.put_block_row(2, &row);
+            if let Ok(Some(served)) = store.block(2) {
+                let decided = |decision: &Decision| {
+                    let certificate: ExtendedCertificate =
+                        XianCodec.decode(decision.certificate.clone()).unwrap();
+                    (certificate.height, certificate.value_id)
+                };
+                assert!(
+                    (
+                        served.height,
+                        served.time_nanos,
+                        served.hash,
+                        served.previous_hash
+                    ) == (
+                        honest.height,
+                        honest.time_nanos,
+                        honest.hash,
+                        honest.previous_hash
+                    ) && served.value == honest.value
+                        && decided(&served) == decided(&honest),
+                    "byte {offset} changed a certified field without an error"
+                );
+            }
+        }
     }
 
     #[test]

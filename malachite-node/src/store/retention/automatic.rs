@@ -87,7 +87,7 @@ impl Store {
             if !fits_byte_budget(bytes, row.value().len()) {
                 break;
             }
-            let decision = super::decode_block(row.value(), height)?;
+            let decision = crate::store::decode_decision(row.value(), height)?;
             if !append_keys(&mut keys, decision, limits, state)? {
                 break;
             }

@@ -256,7 +256,7 @@ impl Store {
         if height <= super::latest_visible_height(&read)?
             && let Some(row) = blocks.get(height)?
         {
-            let block: Decision = postcard::from_bytes(row.value())?;
+            let block = super::decode_decision(row.value(), height)?;
             return Ok(Some((block.time_nanos, block.validators)));
         }
         if height >= super::history_floor(&blocks)? {
@@ -445,16 +445,7 @@ pub(super) fn read_block(
     let bytes = blocks
         .get(height)?
         .with_context(|| format!("missing retained block {height}"))?;
-    decode_block(bytes.value(), height)
-}
-
-fn decode_block(bytes: &[u8], height: u64) -> Result<Decision> {
-    let block: Decision = postcard::from_bytes(bytes)?;
-    ensure!(
-        block.height == height,
-        "retained block has an inconsistent height"
-    );
-    Ok(block)
+    super::decode_decision(bytes.value(), height)
 }
 
 fn retain_roster(
