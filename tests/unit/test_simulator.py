@@ -289,7 +289,7 @@ def test_a_submission_without_source_pays_for_module_preparation(chain):
     assert result["status"] == 1
     assert "requires source code" in result["result"]
     # Revision15 charges the submission module before its argument check.
-    assert result["chi_used"] == 97
+    assert result["chi_used"] == 88
 
 
 def test_a_simulated_deployment_reports_chi_and_leaves_no_state(chain):

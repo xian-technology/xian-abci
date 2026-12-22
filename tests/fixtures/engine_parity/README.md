@@ -46,6 +46,19 @@ adds.
 
 ## Approved changes since the corpora were frozen
 
+The built-in submission contract checks for whitespace at either end of
+runtime owners and uses cheaper name and metadata checks. Three captures
+agreed. All 37 changed transaction costs fell, including the paid owner
+transfer from 2,657 to 2,648 chi and developer transfer from 2,632 to 2,624.
+The two empty-owner errors now mention whitespace. Statuses, events, reward
+recipients and non-balance writes are unchanged. Fee and reward amounts,
+later balances and state roots reflect the new program. Only the roots
+and their serialized copies changed in the nine system blocks.
+
+Two captures of the companion scans and logs agreed. The paid deployment
+fell from 57,779 to 57,708 chi. The four metered simulations saved 17–126
+chi, and the missing-source check fell from 97 to 88 chi.
+
 The application hash moves from the `xian-state-root-v3` treap to the
 `xian-state-root-v4` binary trie (vm-core README, "State root"). Two
 captures under distinct Python hash seeds agreed. Contract views and
