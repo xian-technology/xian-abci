@@ -1,9 +1,10 @@
 use std::collections::BTreeSet;
-use std::future::Future;
+use std::future::{Future, poll_fn};
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -106,8 +107,7 @@ where
 
     loop {
         tokio::select! {
-            result = listener.accept() => {
-                let (stream, peer) = result?;
+            (stream, peer) = accept(|cx| listener.poll_accept(cx)) => {
                 let Ok(permit) = permits.clone().try_acquire_owned() else {
                     continue;
                 };
@@ -127,6 +127,20 @@ where
                 }
             }
         }
+    }
+}
+
+/// The next connection of a listener. A client can cause every accept error, by
+/// using up file handles or resetting early, so none of them may end the process.
+pub(crate) async fn accept<T>(
+    mut listener: impl FnMut(&mut Context<'_>) -> Poll<io::Result<T>>,
+) -> T {
+    loop {
+        match poll_fn(&mut listener).await {
+            Ok(connection) => return connection,
+            Err(error) => tracing::warn!(%error, "Could not accept a connection"),
+        }
+        sleep(RETRY_DELAY).await;
     }
 }
 
@@ -617,6 +631,34 @@ mod tests {
         })
         .await??;
         assert_eq!(received, Some(Bytes::from_static(b"pending")));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn relay_survives_a_failing_listener() -> io::Result<()> {
+        // A readable socket that does not listen: every accept on it fails.
+        let peers = TcpListener::bind("127.0.0.1:0").await?;
+        let mut client = TcpStream::connect(peers.local_addr()?).await?;
+        client.write_all(b"x").await?;
+        let connected = std::os::fd::OwnedFd::from(peers.accept().await?.0.into_std()?);
+        let listener = TcpListener::from_std(connected.into())?;
+        timeout(Duration::from_secs(1), listener.accept())
+            .await?
+            .expect_err("a connected socket accepts nothing");
+        let (outbound, _) = broadcast::channel(1);
+        let relay = run(
+            listener,
+            vec![],
+            Relay::from([8; 32]),
+            outbound,
+            128,
+            Vec::new,
+            |_| async {},
+        );
+        assert!(
+            timeout(Duration::from_secs(1), relay).await.is_err(),
+            "an accept error ended the relay"
+        );
         Ok(())
     }
 

@@ -167,6 +167,7 @@ fn watermark(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::tests::faults::FullDisk;
 
     fn open(path: &Path, started: bool) -> Result<SigningFence> {
         SigningFence::open(path, [1; 32], Address([2; 20]), b"peer", started)
@@ -246,5 +247,38 @@ mod tests {
         assert!(guard.record(Step::Prevote, 4, 0, b"vote").is_err());
         guard.check_start(4, true).unwrap();
         guard.record(Step::Prevote, 5, 0, b"vote").unwrap();
+    }
+
+    #[test]
+    fn a_full_disk_never_releases_a_conflicting_signature() {
+        let source = tempfile::tempdir().unwrap();
+        let guard = open(&source.path().join("guard.redb"), false).unwrap();
+        guard.record(Step::Precommit, 1, 0, b"block").unwrap();
+        drop(guard);
+        let mut refused = 0;
+        for left in 0.. {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("guard.redb");
+            std::fs::copy(source.path().join("guard.redb"), &path).unwrap();
+            let (database, disk) = FullDisk::open(&path, left);
+            let signed = database.is_ok_and(|journal| {
+                let guard = SigningFence(journal);
+                let signed = guard.record(Step::Prevote, 2, 0, b"vote").is_ok();
+                // After an I/O error the journal refuses until a restart.
+                assert!(signed || guard.record(Step::Prevote, 2, 0, b"vote").is_err());
+                signed
+            });
+            refused += usize::from(!signed);
+
+            // Restarted with space: whatever was signed still excludes a conflict.
+            let guard = open(&path, true).unwrap();
+            assert!(guard.record(Step::Precommit, 1, 0, b"other").is_err());
+            let conflict = guard.record(Step::Prevote, 2, 0, b"other");
+            assert!(!signed || conflict.is_err(), "write {left}");
+            if !disk.failed() {
+                break;
+            }
+        }
+        assert!(refused > 0);
     }
 }

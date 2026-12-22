@@ -1,18 +1,18 @@
 //! HTTP and JSON-RPC compatibility for existing Xian clients.
-use std::collections::BTreeMap;
+
 use std::future::{Future, ready};
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::HttpBody;
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{DefaultBodyLimit, FromRequest, Path, Query, Request, State};
+use axum::extract::{FromRequest, Path, Query, Request, State};
 use axum::http::{Method, StatusCode, header};
 use axum::routing::{get, post};
 use axum::{Form, Json, Router};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, SemaphorePermit, watch};
 use tokio::time::timeout;
@@ -23,7 +23,10 @@ use crate::store::tx_hash as hash_bytes;
 mod committed;
 mod event_filter;
 mod events;
+mod params;
+mod server;
 mod wire;
+use params::{FlatParams, Params, Scalar};
 pub use wire::{Block, BlockHeader, ExecutionResult, NodeStatus, Tx, TxReceipt};
 use wire::{hash_hex, header_height};
 pub(crate) use wire::{project_block_meta, project_header};
@@ -36,7 +39,10 @@ const SUBMISSION_WAIT: Duration = Duration::from_secs(2);
 const COMMIT_DEADLINE: Duration = Duration::from_secs(10);
 const MAX_COMMIT_WAITERS: usize = 256;
 const MAX_FEED_REQUESTS: usize = 64;
+/// Each read may hold several decoded blocks of up to 8 MiB.
+const MAX_BLOCK_READS: usize = 4;
 const MAX_BLOCK_METAS: u64 = 20;
+const MAX_METRICS_CONNECTIONS: usize = 16;
 
 #[derive(Debug)]
 pub struct RpcError {
@@ -179,7 +185,6 @@ pub trait RpcBackend: Send + Sync + 'static {
 }
 
 type RpcReply = (StatusCode, Json<Value>);
-type Params = Map<String, Value>;
 
 pub struct SubmissionPermit {
     _slot: OwnedSemaphorePermit,
@@ -193,6 +198,8 @@ struct Rpc<B> {
     admission_bytes: Arc<Semaphore>,
     commit_waiters: Semaphore,
     feed_requests: Semaphore,
+    block_reads: Semaphore,
+    publishers: Semaphore,
     subscribers: Arc<Semaphore>,
 }
 
@@ -205,6 +212,8 @@ impl<B: RpcBackend> Rpc<B> {
             admission_bytes: Arc::new(Semaphore::new(MAX_PENDING_SUBMISSION_BYTES)),
             commit_waiters: Semaphore::new(MAX_COMMIT_WAITERS),
             feed_requests: Semaphore::new(MAX_FEED_REQUESTS),
+            block_reads: Semaphore::new(MAX_BLOCK_READS),
+            publishers: Semaphore::new(events::MAX_PUBLISHERS),
             subscribers: Arc::new(Semaphore::new(events::MAX_CONNECTIONS)),
         }
     }
@@ -254,10 +263,11 @@ impl<B: RpcBackend> Rpc<B> {
                 .await
                 .map(|genesis| json!({"genesis": genesis})),
             "net_info" => self.backend.net_info().await,
-            "validators" => self.validators(params).await,
             "unconfirmed_txs" => self.unconfirmed(params).await,
             "num_unconfirmed_txs" => self.backend.unconfirmed(None).await,
-            _ => self.history(method, params, encoding).await,
+            "block" | "block_results" | "commit" | "blockchain" | "validators" | "tx"
+            | "committed_blocks" => self.history(method, params, encoding).await,
+            _ => Err(RpcError::unknown(method)),
         }
     }
 
@@ -267,21 +277,21 @@ impl<B: RpcBackend> Rpc<B> {
         params: &Params,
         encoding: Encoding,
     ) -> Result<Value, RpcError> {
+        let _slot = self.history_slot()?;
+        if method == "committed_blocks" {
+            return self.committed_blocks(params).await;
+        }
+        let _read = self.block_read().await?;
         match method {
             "block" => {
-                let _slot = self.history_slot()?;
                 let block = self.block(params).await?;
                 Ok(block.rpc_block(&self.backend.status().await?.chain_id))
             }
-            "block_results" => {
-                let _slot = self.history_slot()?;
-                Ok(self.block(params).await?.rpc_results())
-            }
+            "block_results" => Ok(self.block(params).await?.rpc_results()),
             "commit" => self.commit(params).await,
             "blockchain" => self.blockchain(params).await,
-            "committed_blocks" => self.committed_blocks(params).await,
             "tx" => self.transaction(params, encoding).await,
-            _ => Err(RpcError::unknown(method)),
+            _ => self.validators(params).await,
         }
     }
 
@@ -296,12 +306,21 @@ impl<B: RpcBackend> Rpc<B> {
         Ok(json!({"response": self.backend.query(path, data, height, prove).await?}))
     }
 
-    /// Requests that read and encode stored blocks share one bounded set of
-    /// slots. A full set refuses the request instead of queueing it.
+    /// Requests for stored blocks share one bounded set of slots. A full set
+    /// refuses the request instead of queueing it.
     fn history_slot(&self) -> Result<SemaphorePermit<'_>, RpcError> {
         self.feed_requests
             .try_acquire()
             .map_err(|_| RpcError::unavailable("too many pending committed block requests"))
+    }
+
+    /// Taken while stored blocks are read and converted, not while waiting for
+    /// a commit, so few of the admitted requests hold blocks in memory.
+    async fn block_read(&self) -> Result<SemaphorePermit<'_>, RpcError> {
+        self.block_reads
+            .acquire()
+            .await
+            .map_err(|_| RpcError::unavailable("stored block reads are closed"))
     }
 
     async fn block(&self, params: &Params) -> Result<Block, RpcError> {
@@ -317,7 +336,6 @@ impl<B: RpcBackend> Rpc<B> {
 
     async fn commit(&self, params: &Params) -> Result<Value, RpcError> {
         let height = height_param(params, "height")?;
-        let _slot = self.history_slot()?;
         let signed_header =
             self.backend
                 .signed_header(height)
@@ -334,7 +352,6 @@ impl<B: RpcBackend> Rpc<B> {
             return Err(RpcError::invalid("transaction proofs are unavailable"));
         }
         let hash = tx_hash_param(params, encoding)?;
-        let _slot = self.history_slot()?;
         let tx = self
             .backend
             .transaction(hash)
@@ -356,6 +373,7 @@ impl<B: RpcBackend> Rpc<B> {
         let limit = integer_param::<usize>(params, "limit")?
             .unwrap_or(30)
             .min(100);
+        let _read = self.block_read().await?;
         self.backend.unconfirmed(Some(limit)).await
     }
 
@@ -472,9 +490,11 @@ impl<B: RpcBackend> Rpc<B> {
         let mut commits = self.backend.committed_heights();
         timeout(COMMIT_DEADLINE, async {
             loop {
+                let read = self.block_read().await?;
                 if let Some(result) = self.backend.transaction_result(hash).await? {
                     return Ok(result);
                 }
+                drop(read);
                 committed::next_commit(&mut commits).await?;
             }
         })
@@ -608,18 +628,18 @@ fn reply(id: Value, result: Result<Value, RpcError>) -> RpcReply {
 struct JsonRequest {
     jsonrpc: String,
     #[serde(default)]
-    id: Value,
+    id: Scalar,
     method: String,
     #[serde(default)]
-    params: Params,
+    params: FlatParams,
 }
 
 async fn json_rpc<B: RpcBackend>(
     State(rpc): State<Arc<Rpc<B>>>,
-    json_body: Result<Json<Value>, JsonRejection>,
+    json_body: Result<Json<JsonRequest>, JsonRejection>,
 ) -> RpcReply {
-    let Json(body) = match json_body {
-        Ok(body) => body,
+    let Json(request) = match json_body {
+        Ok(request) => request,
         Err(error) => {
             let code = if error.status() == StatusCode::BAD_REQUEST {
                 -32700
@@ -629,21 +649,20 @@ async fn json_rpc<B: RpcBackend>(
             return RpcError::new(code, "Invalid request", error.body_text()).reply(Value::Null);
         }
     };
-    let request = match serde_json::from_value::<JsonRequest>(body) {
-        Ok(request) if request.jsonrpc == "2.0" && valid_id(&request.id) => request,
-        _ => {
-            return RpcError::new(-32600, "Invalid request", "expected a JSON-RPC 2.0 request")
-                .reply(Value::Null);
-        }
-    };
+    if !request.is_valid() {
+        return RpcError::new(-32600, "Invalid request", "expected a JSON-RPC 2.0 request")
+            .reply(Value::Null);
+    }
     let result = rpc
-        .dispatch(&request.method, &request.params, Encoding::Json)
+        .dispatch(&request.method, &request.params.0, Encoding::Json)
         .await;
-    reply(request.id, result)
+    reply(request.id.0, result)
 }
 
-fn valid_id(id: &Value) -> bool {
-    id.is_null() || id.is_string() || id.is_number()
+impl JsonRequest {
+    fn is_valid(&self) -> bool {
+        self.jsonrpc == "2.0" && !self.id.0.is_boolean()
+    }
 }
 
 async fn http_rpc<B: RpcBackend>(
@@ -684,18 +703,15 @@ async fn http_rpc<B: RpcBackend>(
 }
 
 async fn http_params(request: Request) -> Result<Params, RpcError> {
-    let Query(mut params) = Query::<BTreeMap<String, String>>::try_from_uri(request.uri())
+    let Query(FlatParams(mut params)) = Query::<FlatParams>::try_from_uri(request.uri())
         .map_err(|error| RpcError::invalid(error.body_text()))?;
     if request.method() == Method::POST && has_form_content_type(&request) {
-        let Form(form) = Form::<BTreeMap<String, String>>::from_request(request, &())
+        let Form(FlatParams(form)) = Form::<FlatParams>::from_request(request, &())
             .await
             .map_err(|error| RpcError::invalid(error.body_text()))?;
         params.extend(form);
     }
-    Ok(params
-        .into_iter()
-        .map(|(key, value)| (key, Value::String(value)))
-        .collect())
+    Ok(params)
 }
 
 fn has_form_content_type(request: &Request) -> bool {
@@ -707,7 +723,8 @@ fn has_form_content_type(request: &Request) -> bool {
 }
 
 pub async fn serve<B: RpcBackend>(listener: TcpListener, backend: Arc<B>) -> std::io::Result<()> {
-    axum::serve(listener, router(backend)).await
+    let files = rustix::process::getrlimit(rustix::process::Resource::Nofile).current;
+    server::serve(listener, router(backend), server::client_limits(files)).await
 }
 
 pub async fn serve_metrics<B: RpcBackend>(
@@ -717,7 +734,11 @@ pub async fn serve_metrics<B: RpcBackend>(
     let Some(listener) = listener else {
         return std::future::pending().await;
     };
-    axum::serve(listener, metrics_router(backend)).await
+    let limits = server::Limits {
+        connections: MAX_METRICS_CONNECTIONS,
+        ..server::LIMITS
+    };
+    server::serve(listener, metrics_router(backend), limits).await
 }
 
 fn metrics_router<B: RpcBackend>(backend: Arc<B>) -> Router {
@@ -824,7 +845,6 @@ fn router<B: RpcBackend>(backend: Arc<B>) -> Router {
         .route("/websocket", get(events::upgrade::<B>))
         .route("/{method}", get(http_rpc::<B>).post(http_rpc::<B>))
         .with_state(Arc::new(Rpc::new(backend)))
-        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(CorsLayer::permissive())
 }
 
