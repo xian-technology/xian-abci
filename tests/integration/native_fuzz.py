@@ -325,7 +325,10 @@ class History:
             **({"account_policy": policy} if self.accounts else {}),
         }
         self.options = options
-        return self.odd_records(cached_genesis(options))
+        genesis = cached_genesis(options)
+        # What the consensus node sends does not depend on the odd records.
+        self.request = init_request(genesis)
+        return self.odd_records(genesis)
 
     def odd_records(self, genesis: dict) -> dict:
         """Sometimes start from system records a state patch could leave behind."""
@@ -904,7 +907,13 @@ class History:
         finally:
             [failed] = await asyncio.gather(noise, return_exceptions=True)
         if reply is not None and failed is not None:
-            raise failed
+            # A commit that activates a missing protocol ends both processes.
+            try:
+                stopped = await self.protocol_stop()
+            except TimeoutError:
+                stopped = False
+            if not stopped:
+                raise failed
         return reply
 
     async def protocol_stop(self):
@@ -1163,8 +1172,9 @@ class History:
         self.times = {}
         self.leap = self.rng.choice([SECOND, SECOND, DAY // 3, DAY, 9 * DAY])
         try:
-            await asyncio.gather(*[app.start() for app in self.apps])
-            request = init_request(genesis)
+            request = self.request
+            if not await self.both_started(request):
+                return
             reply = await self.same("init_chain", init_chain=request)
             if reply is None:
                 self.compare_rows()
@@ -1196,6 +1206,19 @@ class History:
             for app in self.apps:
                 await app.kill()
                 app.log.close()
+
+    async def both_started(self, request) -> bool:
+        """Python refuses a bad genesis when it starts, native at InitChain."""
+        started = await asyncio.gather(*[app.start() for app in self.apps], return_exceptions=True)
+        failed = [error for error in started if error is not None]
+        if not failed:
+            return True
+        for app, error in zip(self.apps, started, strict=True):
+            reply = None if error else await app.call(init_chain=request)
+            if reply is not None and not reply.HasField("error"):
+                raise Difference(f"{app.name} accepts the genesis: {failed[0]}") from failed[0]
+        self.refused, self.reason = "start", str(failed[0])
+        return False
 
     async def refuse_again(self):
         """A request both refuse leaves both at the parent, also after a restart."""
