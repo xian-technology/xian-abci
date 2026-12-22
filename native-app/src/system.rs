@@ -205,24 +205,17 @@ fn rebalance_due(view: &StateView, height: i64) -> Result<bool> {
     if mode == V::None || mode == text("manual") {
         return Ok(false);
     }
-    let interval = rebalance_interval(get(view, "validators.config:rebalance_interval")?)?;
-    let last = get(view, "validators.last_rebalance_epoch")?;
-    Ok(last == V::None || height / interval > number(&last, i64::MIN)?)
-}
-
-fn rebalance_interval(value: V) -> Result<i64> {
-    let n = match value {
-        V::String(s) => s.trim().parse::<i64>().unwrap_or(1),
-        V::Int(_) => number(&value, i64::MIN)?,
-        V::Decimal(n) => n
-            .to_string()
-            .split('.')
-            .next()
-            .context("missing decimal")?
-            .parse()?,
-        _ => 1,
+    // Governance wrote these: the interval has no upper bound, and a value
+    // that is no usable integer counts as every block (the contract then
+    // decides), so neither can fail a block.
+    let epoch = match get(view, "validators.config:rebalance_interval")? {
+        V::Int(interval) if interval > 0.into() => {
+            i64::try_from(interval).map_or(0, |interval| height / interval)
+        }
+        _ => height,
     };
-    Ok(n.max(1))
+    let last = get(view, "validators.last_rebalance_epoch")?;
+    Ok(!matches!(last, V::Int(last) if last >= epoch.into()))
 }
 
 pub(crate) fn get(view: &StateView, key: &str) -> Result<V> {

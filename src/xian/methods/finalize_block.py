@@ -37,29 +37,22 @@ def _error_tx_result(message: str, **log_context) -> ExecTxResult:
     )
 
 
-def _safe_positive_int(value, default: int) -> int:
-    try:
-        normalized = int(value)
-    except (TypeError, ValueError):
-        return default
-    if normalized <= 0:
-        return default
-    return normalized
+def _rebalance_due(driver, height: int) -> bool:
+    """Whether a new epoch began since the last rebalance. The records are
+    whatever governance wrote: the interval has no upper bound, and a value
+    that is no usable integer counts as every block (the contract then
+    decides), so neither can fail a block."""
+    if driver.get("validators.config:selection_mode") in (None, "manual"):
+        return False
+    interval = driver.get("validators.config:rebalance_interval")
+    if type(interval) is not int or interval <= 0:
+        interval = 1
+    last = driver.get("validators.last_rebalance_epoch")
+    return type(last) is not int or height // interval > last
 
 
 def _maybe_run_validator_epoch_rebalance(self, *, height: int):
-    driver = self.client.raw_driver
-    selection_mode = driver.get("validators.config:selection_mode")
-    if selection_mode in (None, "manual"):
-        return None, False
-
-    rebalance_interval = _safe_positive_int(
-        driver.get("validators.config:rebalance_interval"),
-        1,
-    )
-    current_epoch = height // rebalance_interval
-    last_rebalance_epoch = driver.get("validators.last_rebalance_epoch")
-    if last_rebalance_epoch is not None and current_epoch <= last_rebalance_epoch:
+    if not _rebalance_due(self.client.raw_driver, height):
         return None, False
 
     rebalance_tx = {

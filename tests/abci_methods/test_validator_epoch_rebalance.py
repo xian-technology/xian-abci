@@ -7,6 +7,7 @@ from abci.malachite.v1.types_pb2 import (
     RequestFinalizeBlock,
 )
 from xian.config_paths import resolve_contracts_dir
+from xian.methods.finalize_block import _rebalance_due
 from xian.xian_abci import Xian
 
 NODE_1 = "11" * 32
@@ -122,3 +123,31 @@ class ValidatorEpochRebalanceTests(unittest.IsolatedAsyncioTestCase):
             before.app_hash,
             after.app_hash,
         )
+
+
+@pytest.mark.parametrize(
+    ("mode", "interval", "last", "due"),
+    [
+        (None, 1, None, False),
+        ("manual", 1, None, False),
+        ("hybrid", 7, None, True),
+        # Height 7: epoch 1, 0 and 0, epoch 0 being done already.
+        ("hybrid", 7, 0, True),
+        ("hybrid", 8, 0, False),
+        ("hybrid", 2**70, 0, False),
+        ("hybrid", 7, 1, False),
+        ("hybrid", 7, 2**70, False),
+        # No usable interval: every block is an epoch.
+        *[("hybrid", odd, 6, True) for odd in (0, -9, -(2**70), "8", True, None)],
+        *[("hybrid", odd, 7, False) for odd in (0, "8", True)],
+        # No usable record of the last epoch.
+        *[("hybrid", 1, odd, True) for odd in (-(2**70), "9", True, [])],
+    ],
+)
+def test_rebalance_due_like_the_native_application(mode, interval, last, due):
+    records = {
+        "validators.config:selection_mode": mode,
+        "validators.config:rebalance_interval": interval,
+        "validators.last_rebalance_epoch": last,
+    }
+    assert _rebalance_due(records, 7) is due
