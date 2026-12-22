@@ -435,7 +435,15 @@ def hidden():
         )
         self.assertEqual(output.writes["con_demo_token.operator"], "carol")
         self.assertTrue(any(event.get("event") == "ContractDeployed" for event in output.events))
-        self.assertTrue(any(event.get("event") == "TokenCreated" for event in output.events))
+        indexed = {"contract": "con_demo_token", "creator": "alice", "operator": "carol"}
+        self.assertEqual(output.result, {**indexed, "initial_holder": "bob"})
+        created = [event for event in output.events if event.get("event") == "TokenCreated"]
+        self.assertEqual(len(created), 1)
+        self.assertEqual(created[0]["data_indexed"], indexed)
+        self.assertEqual(
+            created[0]["data"],
+            {"initial_holder": "bob", "token_symbol": "DEMO", "initial_supply": 42},
+        )
         self.assertIn("token_factory", output.contract_costs)
         self.assertIn("submission", output.contract_costs)
         driver.flush_full()
