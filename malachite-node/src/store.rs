@@ -631,9 +631,11 @@ pub fn tx_hash(tx: &[u8]) -> [u8; 32] {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::consensus::{PrivateKey, Validator};
+
+    pub(crate) mod faults;
 
     fn validators() -> ValidatorSet {
         let private = PrivateKey::from([5; 32]);
