@@ -691,6 +691,8 @@ class DashboardRouteTests(unittest.IsolatedAsyncioTestCase):
         subscriptions.add_client(hostile)
         subscriptions.add_client(viewer)
         for client, request in [
+            (hostile, {"type": "state"}),
+            (hostile, {"type": "state", "key": ""}),
             (hostile, {"type": "state", "key": 5}),
             (hostile, {"type": "state", "key": ["currency.*"]}),
             (hostile, {"type": "event", "contract": 5}),
