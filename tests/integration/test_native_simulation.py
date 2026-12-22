@@ -193,3 +193,17 @@ def test_simulation_distinguishes_query_and_payload_failures(tmp_path):
             assert json.loads(accepted.value)["status"] == 0
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("name", [True, 7, None, ["con_a"], "con_a"])
+def test_simulated_submission_reports_any_name(tmp_path, name):
+    """A name of another type is an argument like any other: the call runs and
+    fails by the contract's rules in both applications."""
+
+    async def run():
+        async with history(tmp_path, local_genesis()) as chain:
+            call = dict(payment(), contract="submission", function="submit_contract")
+            quote = await simulate(chain, dict(call, kwargs={"name": name, "code": "x = 1\n"}))
+            assert quote["status"] == 1 and quote["chi_used"] > 0
+
+    asyncio.run(run())
