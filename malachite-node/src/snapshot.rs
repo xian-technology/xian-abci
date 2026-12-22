@@ -4,7 +4,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::Command;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use bytes::Bytes;
 use malachitebft_app_channel::app::types::codec::Codec;
 use malachitebft_core_types::CommitCertificate;
@@ -18,6 +18,7 @@ use tempfile::{NamedTempFile, TempDir};
 use crate::chain::ExtendedCertificate;
 use crate::config::{Genesis, MAX_BLOCK_BYTES, Settings, output_directory};
 use crate::consensus::{BlockId, BlockValue, XianCodec, XianContext, XianVerifier};
+use crate::protocol::{ApplicationStop, PROTOCOL_STOP_EXIT_CODE};
 use crate::recovery::{DigestWriter, Trust};
 use crate::store::{ChainState, Decision, Store};
 
@@ -450,11 +451,17 @@ fn inspect_app(binary: &Path, directory: &Path) -> Result<ApplicationPoint> {
         .arg(directory)
         .output()
         .context("launching Xian application snapshot inspector")?;
-    ensure!(
-        report.status.success(),
-        "Xian rejected snapshot LMDB: {}",
-        String::from_utf8_lossy(&report.stderr)
-    );
+    if !report.status.success() {
+        let rejection = format!(
+            "Xian rejected snapshot LMDB: {}",
+            String::from_utf8_lossy(&report.stderr)
+        );
+        // The inspector needs a newer protocol: this command exits like it does.
+        if report.status.code() == Some(PROTOCOL_STOP_EXIT_CODE) {
+            return Err(ApplicationStop(rejection).into());
+        }
+        bail!(rejection);
+    }
     Ok(serde_json::from_slice(&report.stdout)?)
 }
 
@@ -780,6 +787,23 @@ mod tests {
         assert_eq!(report["protocol"], 2);
         assert_eq!(report["earliest_height"], 3);
         assert_eq!(report["height"], 7);
+    }
+
+    #[test]
+    fn an_inspector_that_needs_a_newer_protocol_stops_the_command() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = TempDir::new().unwrap();
+        let inspector = root.path().join("inspector");
+        for (code, stops) in [(86, true), (1, false), (85, false)] {
+            let script = format!("#!/bin/sh\necho 'install protocol 2' >&2\nexit {code}\n");
+            fs::write(&inspector, script).unwrap();
+            fs::set_permissions(&inspector, fs::Permissions::from_mode(0o700)).unwrap();
+            let error = inspect_app(&inspector, root.path()).err().unwrap();
+            assert_eq!(crate::protocol::stop_of(&error).is_some(), stops, "{code}");
+            let message = error.to_string();
+            assert!(message.contains("Xian rejected snapshot LMDB"), "{message}");
+            assert!(message.contains("install protocol 2"), "{message}");
+        }
     }
 
     fn fixture(directory: &TempDir) -> (Staged, Header) {

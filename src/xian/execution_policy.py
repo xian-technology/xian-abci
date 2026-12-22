@@ -51,7 +51,6 @@ class ScheduleLimits:
 
 
 PUBLIC_SCHEDULE_LIMITS = ScheduleLimits(min_lead_blocks=10_000, cancel_cutoff_blocks=1_000)
-LOCAL_SCHEDULE_LIMITS = ScheduleLimits(min_lead_blocks=20, cancel_cutoff_blocks=5)
 
 
 class ProtocolStop(SystemExit):

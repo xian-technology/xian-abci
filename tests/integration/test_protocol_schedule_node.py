@@ -16,17 +16,17 @@ from abci.malachite.v1.types_pb2 import (
     RequestQuery,
     ResponseProcessProposal,
 )
-from xian.state_root import exported_state_items, merkle_root_from_items
 from xian.execution_policy import (
     EXECUTION_POLICY_KEY,
-    LOCAL_SCHEDULE_LIMITS,
     PROTOCOL_STOP_EXIT_CODE,
+    ScheduleLimits,
     canonical_schedule_text,
     initial_schedule_text,
 )
+from xian.state_root import exported_state_items, merkle_root_from_items
 
 # The local bundle's limits, which `local_genesis` stores.
-GENESIS_TEXT = initial_schedule_text(LOCAL_SCHEDULE_LIMITS)
+GENESIS_TEXT = initial_schedule_text(ScheduleLimits(min_lead_blocks=20, cancel_cutoff_blocks=5))
 
 STOP = (
     "the chain runs protocol 2 from height 2; this build supports protocols 1; "

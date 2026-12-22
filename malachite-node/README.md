@@ -215,7 +215,8 @@ last one is 0: the node stops after the height before the upgrade.
 When the application stops because this release cannot run the next height,
 it answers with or logs `protocol stop: …` and exits with status 86. The node
 then exits with status 86 too. Install a release that supports the scheduled
-protocol and restart.
+protocol and restart. `snapshot-export` and `snapshot-restore` exit with
+status 86 as well when the snapshot needs a newer protocol.
 
 ### Signing observations
 
