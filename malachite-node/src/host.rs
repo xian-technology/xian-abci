@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -125,12 +126,12 @@ pub async fn run(settings: Settings) -> Result<()> {
         },
     };
 
-    let rpc_listener = TcpListener::bind(settings.rpc_addr).await?;
+    let rpc_listener = listen("rpc_addr", settings.rpc_addr).await?;
     let metrics_listener = match settings.metrics_addr {
-        Some(addr) => Some(TcpListener::bind(addr).await?),
+        Some(addr) => Some(listen("metrics_addr", addr).await?),
         None => None,
     };
-    let mempool_listener = TcpListener::bind(settings.mempool_addr).await?;
+    let mempool_listener = listen("mempool_addr", settings.mempool_addr).await?;
     let store = Store::open(&settings.data_dir)?;
     let wal = settings.data_dir.join("consensus.wal");
     let binding = match validator {
@@ -261,6 +262,12 @@ pub async fn run(settings: Settings) -> Result<()> {
         bail!("Malachite safety halt: {reason}");
     }
     result
+}
+
+async fn listen(setting: &str, addr: SocketAddr) -> Result<TcpListener> {
+    TcpListener::bind(addr)
+        .await
+        .with_context(|| format!("listening on {setting} {addr}"))
 }
 
 async fn remote_signer_failure(failure: Option<watch::Receiver<bool>>) -> Result<()> {
