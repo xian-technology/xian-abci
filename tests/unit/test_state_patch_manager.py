@@ -4,7 +4,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from xian.utils.state_patches import StatePatchManager, hash_from_state_changes
+from xian.utils.state_patches import (
+    StatePatchManager,
+    _validate_authority_changes,
+    hash_from_state_changes,
+)
 
 
 class FakeRawDriver:
@@ -83,6 +87,19 @@ class StatePatchManagerTests(unittest.TestCase):
             contract, "patches", [patch_id, "uri"], "ipfs://test"
         )
         self.driver.set_var(contract, "patches", [patch_id, "emergency"], False)
+
+    def _load_changes(self, changes):
+        self.write_bundle(
+            "bundle.json",
+            {
+                "version": 1,
+                "patch_id": "bundle",
+                "activation_height": 7,
+                "chain_id": "test-chain",
+                "changes": [{"key": key, "value": value} for key, value in changes.items()],
+            },
+        )
+        self.manager.load_patches(self.test_dir)
 
     def test_load_bundle_inventory_from_directory(self):
         self.write_bundle(
@@ -506,6 +523,56 @@ class StatePatchManagerTests(unittest.TestCase):
                     self.manager.load_patches(self.test_dir)
                 self.assertFalse(self.manager.loaded)
                 bundle.unlink()
+
+    def test_bundle_time_checkpoint_records_must_be_ones_every_block_can_read(self):
+        version, ready, head = (
+            f"time_checkpoints.{name}" for name in ("protocol_version", "keeper_ready", "queue_head")
+        )
+        height, successor = "time_checkpoints.job_heights:4", "time_checkpoints.job_next:4"
+        too_large = {"__big_int__": str(2**63)}
+        refused = [
+            *({version: value} for value in (True, 0, 2, "1")),
+            *({ready: value} for value in (0, 1, "true")),
+            *({head: value} for value in (-1, True, "0", too_large)),
+            *({height: value} for value in (0, True, "4", too_large)),
+            *({successor: value} for value in (-1, True, "0", too_large)),
+            # The three markers exist together or not at all.
+            {ready: None},
+            {version: None, head: None},
+            {version: None, ready: None, head: 0},
+        ]
+        accepted = [
+            {version: 1, ready: False, head: {"__big_int__": str(2**63 - 1)}},
+            {version: None, ready: None, head: None},
+            {height: 1, successor: 0},
+            {height: None, successor: None},
+            {"time_checkpoints.anchors:4": "x", "my_time_checkpoints.queue_head": -1},
+        ]
+        for changes in refused:
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "checkpoint"):
+                self._load_changes(changes)
+        for changes in accepted:
+            with self.subTest(changes=changes):
+                self._load_changes(changes)
+
+    def test_activation_refuses_a_queue_head_without_a_job(self):
+        self.driver.state |= {
+            "time_checkpoints.protocol_version": 1,
+            "time_checkpoints.keeper_ready": True,
+            "time_checkpoints.queue_head": 0,
+            "time_checkpoints.job_heights:3": 9,
+        }
+
+        def activate(changes):
+            _validate_authority_changes(self.driver.get_var, changes, self.driver.get)
+
+        head, job = "time_checkpoints.queue_head", "time_checkpoints.job_heights:"
+        activate({head: 3})
+        activate({head: 4, job + "4": 9})
+        activate({job + "3": None})
+        for changes in ({head: 4}, {head: 3, job + "3": None}):
+            with self.subTest(changes=changes), self.assertRaisesRegex(RuntimeError, "requested"):
+                activate(changes)
 
     def test_bundle_may_change_the_chi_rate_to_a_valid_one(self):
         self.chi_rate_bundle(2000)

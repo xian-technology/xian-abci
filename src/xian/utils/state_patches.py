@@ -29,6 +29,7 @@ from xian.fee_policy import (
     TxFeePolicy,
     validated_chi_rate,
 )
+from xian.methods._time_checkpoints import require_readable_queue, validate_checkpoint_changes
 from xian.runtime_features import require_runtime_feature_support, runtime_feature_change
 from xian.utils.encoding import hash_bytes
 from xian.validator_keys import CONSENSUS_VALIDATORS_KEY
@@ -159,6 +160,7 @@ def _validate_fee_changes(changes, read_value):
 
 def _validate_authority_changes(read_var, changes, read_value=None):
     _validate_fee_changes(changes, read_value)
+    require_readable_queue(decode_wire_numbers(changes), read_value)
     zk_key = f"{RUNTIME_FEATURE_STATE_PREFIX}zk"
     treasury_changes = any(key.startswith("currency.__") for key in changes)
     if (treasury_changes or FEE_POLICY_KEY in changes) and read_var(
@@ -242,6 +244,12 @@ def _normalize_changes(bundle_file: Path, changes: object) -> list[dict[str, Any
             raise ValueError(f"{bundle_file} contains duplicate key {change['key']!r}")
         seen_keys.add(change["key"])
         normalized_changes.append(change)
+    try:
+        validate_checkpoint_changes(
+            {change["key"]: decode_wire_numbers(change["value"]) for change in normalized_changes}
+        )
+    except ValueError as exc:
+        raise ValueError(f"{bundle_file}: {exc}") from exc
     return normalized_changes
 
 

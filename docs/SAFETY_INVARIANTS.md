@@ -66,6 +66,11 @@ This file records the runtime properties that must hold before an
   nothing may write one: genesis building refuses a bundle that seeds an
   invalid rate, a node refuses to load a state patch bundle that writes or
   deletes it, and the `chi_cost` contract accepts only positive rates.
+- Every block reads the time-checkpoint markers (`protocol_version`,
+  `keeper_ready`, `queue_head`) and the job the head names, and halts on a
+  record it cannot use. A node refuses to load a state patch bundle that writes
+  such a value or deletes only some markers. At activation it also refuses a
+  queue whose head has no job. Repairs to the queue stay possible.
 - A runtime feature (`__runtime_features.<feature>`) is chain state, read on
   every contract preparation and deployment, never from a node-local copy. A
   governed state patch may switch a supported feature on or off, but only to a

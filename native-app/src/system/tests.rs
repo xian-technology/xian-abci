@@ -27,19 +27,19 @@ pub(crate) fn fixture() -> StateView {
 #[test]
 fn checkpoints_validate_markers_and_only_consume_older_jobs() {
     let v = fixture();
-    assert!(!checkpoints_due(&v, 3).unwrap());
+    assert!(!checkpoints_due(|key| get(&v, key), 3).unwrap());
     write(&v, "time_checkpoints.protocol_version", int(1)).unwrap();
-    assert!(checkpoints_due(&v, 3).is_err());
+    assert!(checkpoints_due(|key| get(&v, key), 3).is_err());
     write(&v, "time_checkpoints.keeper_ready", V::Bool(false)).unwrap();
     write(&v, "time_checkpoints.queue_head", int(0)).unwrap();
-    assert!(checkpoints_due(&v, 3).unwrap());
+    assert!(checkpoints_due(|key| get(&v, key), 3).unwrap());
     write(&v, "time_checkpoints.keeper_ready", V::Bool(true)).unwrap();
-    assert!(!checkpoints_due(&v, 3).unwrap());
+    assert!(!checkpoints_due(|key| get(&v, key), 3).unwrap());
     write(&v, "time_checkpoints.queue_head", int(1)).unwrap();
-    assert!(checkpoints_due(&v, 3).is_err());
+    assert!(checkpoints_due(|key| get(&v, key), 3).is_err());
     write(&v, "time_checkpoints.job_heights:1", int(3)).unwrap();
-    assert!(!checkpoints_due(&v, 3).unwrap());
-    assert!(checkpoints_due(&v, 4).unwrap());
+    assert!(!checkpoints_due(|key| get(&v, key), 3).unwrap());
+    assert!(checkpoints_due(|key| get(&v, key), 4).unwrap());
 }
 
 #[test]

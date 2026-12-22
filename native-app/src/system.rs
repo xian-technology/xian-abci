@@ -49,7 +49,7 @@ pub fn before<'a>(
         required: 0,
     };
     evidence::apply(&host, &req.misbehavior, parent_nanos)?;
-    if checkpoints_due(view, height)? {
+    if checkpoints_due(|key| get(view, key), height)? {
         host.run(
             "__time_checkpoints__",
             "time_checkpoints",
@@ -162,30 +162,61 @@ impl System<'_> {
     }
 }
 
-fn checkpoints_due(view: &StateView, height: i64) -> Result<bool> {
-    let Some((ready, head)) = checkpoint_queue(view)? else {
-        return Ok(false);
+pub(crate) const CHECKPOINTS: &str = "time_checkpoints.";
+const CHECKPOINT_MARKERS: [&str; 3] = [
+    "time_checkpoints.protocol_version",
+    "time_checkpoints.keeper_ready",
+    "time_checkpoints.queue_head",
+];
+
+/// Refuse a patched checkpoint record that no later block could read.
+/// Deleting a job is a repair; the bundle check covers deleted markers.
+pub(crate) fn validate_checkpoint(key: &str, value: &V) -> Result<()> {
+    let record = key.strip_prefix(CHECKPOINTS).unwrap_or_default();
+    if *value == V::None {
+        return Ok(());
+    }
+    match record.split(':').next().unwrap_or_default() {
+        "protocol_version" => ensure!(*value == int(1), "invalid time-checkpoint protocol"),
+        "keeper_ready" => ensure!(
+            matches!(value, V::Bool(_)),
+            "invalid time-checkpoint readiness"
+        ),
+        "queue_head" | "job_next" => drop(number(value, 0)?),
+        "job_heights" => drop(number(value, 1)?),
+        _ => {}
+    }
+    Ok(())
+}
+
+/// The three markers exist together or not at all.
+pub(crate) fn validate_checkpoint_markers<'a>(
+    change: impl Fn(&str) -> Option<&'a V>,
+) -> Result<()> {
+    let deleted = CHECKPOINT_MARKERS
+        .iter()
+        .filter(|key| change(key) == Some(&V::None))
+        .count();
+    ensure!(
+        deleted == 0 || deleted == CHECKPOINT_MARKERS.len(),
+        "time-checkpoint markers can only be deleted together"
+    );
+    Ok(())
+}
+
+/// Whether this block runs a batch. Fails on records it cannot read.
+pub(crate) fn checkpoints_due(read: impl Fn(&str) -> Result<V>, height: i64) -> Result<bool> {
+    let [version, ready, head] = CHECKPOINT_MARKERS.map(&read);
+    let (ready, head) = match (version?, ready?, head?) {
+        (V::None, V::None, V::None) => return Ok(false),
+        (version, V::Bool(ready), head) if version == int(1) => (ready, number(&head, 0)?),
+        _ => bail!("invalid time-checkpoint markers"),
     };
     if head == 0 {
         return Ok(!ready);
     }
-    let requested = get(view, &format!("time_checkpoints.job_heights:{head}"))?;
+    let requested = read(&format!("{CHECKPOINTS}job_heights:{head}"))?;
     Ok(number(&requested, 1)? < height || !ready)
-}
-
-fn checkpoint_queue(view: &StateView) -> Result<Option<(bool, i64)>> {
-    let markers = (
-        get(view, "time_checkpoints.protocol_version")?,
-        get(view, "time_checkpoints.keeper_ready")?,
-        get(view, "time_checkpoints.queue_head")?,
-    );
-    match markers {
-        (V::None, V::None, V::None) => Ok(None),
-        (version, V::Bool(ready), head) if version == int(1) => {
-            Ok(Some((ready, number(&head, 0)?)))
-        }
-        _ => bail!("invalid time-checkpoint markers"),
-    }
 }
 
 fn anchors_due(view: &StateView, height: i64) -> Result<bool> {
