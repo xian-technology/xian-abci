@@ -599,9 +599,9 @@ class SubscriptionManager:
     def _subscribe(self, ws: web.WebSocketResponse, data: dict) -> dict:
         sub_type = data.get("type")
         if sub_type == "state":
-            key = data.get("key", "")
-            if not key:
-                return {"status": "error", "message": "missing key"}
+            key = data.get("key")
+            if not isinstance(key, str) or not key:
+                return {"status": "error", "message": "key must be a non-empty string"}
             subs = self._state_subs.setdefault(ws, set())
             if key not in subs and self._state_limit_reached(ws):
                 return {
@@ -620,6 +620,8 @@ class SubscriptionManager:
         elif sub_type == "event":
             contract = data.get("contract", "*")
             event = data.get("event")
+            if not isinstance(contract, str) or not isinstance(event, str | None):
+                return {"status": "error", "message": "contract and event must be strings"}
             entry = {"contract": contract, "event": event}
             subs = self._event_subs.setdefault(ws, [])
             if entry not in subs and len(subs) >= self._max_event_subscriptions_per_client:
