@@ -7,6 +7,9 @@ use super::event_filter::Filter;
 use super::*;
 
 pub(super) const MAX_CONNECTIONS: usize = 64;
+/// Subscribers that hold a block and its JSON copy at the same time. A slow one
+/// is dropped after `SEND_TIMEOUT`, so the others wait only briefly.
+pub(super) const MAX_PUBLISHERS: usize = 8;
 const MAX_SUBSCRIPTIONS: usize = 32;
 const MAX_REQUEST_BYTES: usize = 32 * 1024;
 const MAX_LAG_BLOCKS: u64 = 64;
@@ -51,7 +54,14 @@ async fn serve<B: RpcBackend>(rpc: &Rpc<B>, socket: &mut WebSocket) -> Result<()
                 return Err(RpcError::unavailable("event subscriber fell behind"));
             }
             let next_height = cursor + 1;
+            let _publishing = rpc
+                .publishers
+                .acquire()
+                .await
+                .map_err(|_| RpcError::unavailable("event publishing is closed"))?;
+            let read = rpc.block_read().await?;
             let block = rpc.published_block(next_height).await?;
+            drop(read);
             timeout(
                 SEND_TIMEOUT,
                 publish(socket, &subscriptions, &block, &chain_id),
@@ -209,12 +219,13 @@ async fn send_reply(
     id: Value,
     result: Result<Value, RpcError>,
 ) -> Result<(), RpcError> {
-    let (_, Json(body)) = reply(id, result);
-    timeout(
-        SEND_TIMEOUT,
-        socket.send(Message::Text(body.to_string().into())),
-    )
-    .await
-    .map_err(|_| RpcError::unavailable("websocket send timed out"))?
-    .map_err(|_| RpcError::unavailable("websocket is closed"))
+    // Only the text stays in memory while a slow client reads it.
+    let text = {
+        let (_, Json(body)) = reply(id, result);
+        body.to_string()
+    };
+    timeout(SEND_TIMEOUT, socket.send(Message::Text(text.into())))
+        .await
+        .map_err(|_| RpcError::unavailable("websocket send timed out"))?
+        .map_err(|_| RpcError::unavailable("websocket is closed"))
 }

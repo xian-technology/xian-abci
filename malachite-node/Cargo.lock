@@ -5530,6 +5530,8 @@ dependencies = [
  "curve25519-dalek-ng",
  "futures-util",
  "hex",
+ "hyper",
+ "hyper-util",
  "libc",
  "libcrux-ml-dsa",
  "libp2p-core",
