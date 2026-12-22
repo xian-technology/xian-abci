@@ -168,8 +168,9 @@ def test_simulation_distinguishes_query_and_payload_failures(tmp_path):
             ]:
                 refused = await chain.query(path, data)
                 assert refused.code == 1 and "single simulation payload" in refused.log
-            invalid_tag = encode(payment({"__fixed__": "0.500"}))
-            assert (await chain.query(ROUTE, invalid_tag)).code == 1
+            invalid_tag = {"__fixed__": "0.500"}
+            for call in (payment(invalid_tag), dict(payment(), kwargs=invalid_tag)):
+                assert (await chain.query(ROUTE, encode(call))).code == 1
             for body in [
                 b"bad",
                 b"[]",
