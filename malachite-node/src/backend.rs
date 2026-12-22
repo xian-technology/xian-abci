@@ -609,7 +609,8 @@ impl RpcBackend for Backend {
         page: usize,
         per_page: usize,
     ) -> Result<Value, RpcError> {
-        let (height, set) = self.validator_set(height).map_err(internal)?;
+        let (height, set) =
+            tokio::task::block_in_place(|| self.validator_set(height)).map_err(internal)?;
         let validators: Vec<_> = set
             .validators()
             .iter()
