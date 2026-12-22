@@ -462,3 +462,10 @@ for `tests/fixtures/golden`. Annotated arguments and long literals are charged
 by size, which adds 1 chi to 32 recorded calls. Fees, rewards, balances and
 hashes follow from that, and the node genesis names the new revisions. Every
 status, event, error and other write is unchanged.
+
+A second capture under the same revisions covers two later changes. An event
+costs the work of its fields instead of the cube of their count, which lowers
+341 recorded chi values by 2 to 102. Fees, rewards, balances and hashes follow
+from that. FinalizeBlock returns a `SystemReceipt` in the 6 recorded system
+blocks, whose application hashes stay the same. Every status, event, error and
+other write is unchanged.

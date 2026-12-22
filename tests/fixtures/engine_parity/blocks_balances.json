@@ -1,85 +1,85 @@
 {
  "blocks": [
   {
-   "app_hash": "033564c96d4052e792c626ad28da961472cf38a694538a6b13121f53096487d9",
+   "app_hash": "842754e3bf639fa6c625f49571bc421b6b8b7b51ea173061af7875a65b3fd25a",
    "height": 1,
    "txs": [
     {
      "case": "balance/alice_success",
      "code": 0,
-     "data": "{\"chi_used\":1684,\"events\":[{\"caller\":\"alice\",\"contract\":\"con_probe\",\"data\":{\"value\":1},\"data_indexed\":{\"key\":\"alice\"},\"event\":\"Ev\",\"signer\":\"alice\"}],\"hash\":\"4c78774a36afab3d9a517013752e1251891d53dfe88702def0d4724b7f45ec62\",\"result\":{\"counter\":1,\"key\":\"alice\"},\"reward_records\":[{\"recipient_key\":\"foundation\",\"source_contract\":null,\"type\":\"foundation_reward\",\"value\":{\"__fixed__\":\"5.535\"}},{\"recipient_key\":\"val1\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val1\",\"value\":{\"__fixed__\":\"2.30625\"}},{\"recipient_key\":\"val2\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val2\",\"value\":{\"__fixed__\":\"6.91875\"}},{\"recipient_key\":\"dev\",\"source_contract\":\"con_probe\",\"type\":\"developer_reward\",\"value\":{\"__fixed__\":\"3.69\"}}],\"rewards\":{\"delegator_pool_reward\":{},\"developer_reward\":{\"dev\":{\"__fixed__\":\"3.69\"}},\"foundation_reward\":{\"foundation\":{\"__fixed__\":\"5.535\"}},\"validator_reward\":{\"val1\":{\"__fixed__\":\"2.30625\"},\"val2\":{\"__fixed__\":\"6.91875\"}}},\"state\":[{\"key\":\"con_probe.counter\",\"value\":1},{\"key\":\"con_probe.items:alice\",\"value\":1},{\"key\":\"currency.balances:alice\",\"value\":{\"__fixed__\":\"99915.8\"}},{\"key\":\"currency.balances:dev\",\"value\":{\"__fixed__\":\"1003.69\"}},{\"key\":\"currency.balances:foundation\",\"value\":{\"__fixed__\":\"5.535\"}},{\"key\":\"currency.balances:val1\",\"value\":{\"__fixed__\":\"2.30625\"}},{\"key\":\"currency.balances:val2\",\"value\":{\"__fixed__\":\"6.91875\"}}],\"status\":0}"
+     "data": "{\"chi_used\":1679,\"events\":[{\"caller\":\"alice\",\"contract\":\"con_probe\",\"data\":{\"value\":1},\"data_indexed\":{\"key\":\"alice\"},\"event\":\"Ev\",\"signer\":\"alice\"}],\"hash\":\"4c78774a36afab3d9a517013752e1251891d53dfe88702def0d4724b7f45ec62\",\"result\":{\"counter\":1,\"key\":\"alice\"},\"reward_records\":[{\"recipient_key\":\"foundation\",\"source_contract\":null,\"type\":\"foundation_reward\",\"value\":{\"__fixed__\":\"5.385\"}},{\"recipient_key\":\"val1\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val1\",\"value\":{\"__fixed__\":\"2.24375\"}},{\"recipient_key\":\"val2\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val2\",\"value\":{\"__fixed__\":\"6.73125\"}},{\"recipient_key\":\"dev\",\"source_contract\":\"con_probe\",\"type\":\"developer_reward\",\"value\":{\"__fixed__\":\"3.59\"}}],\"rewards\":{\"delegator_pool_reward\":{},\"developer_reward\":{\"dev\":{\"__fixed__\":\"3.59\"}},\"foundation_reward\":{\"foundation\":{\"__fixed__\":\"5.385\"}},\"validator_reward\":{\"val1\":{\"__fixed__\":\"2.24375\"},\"val2\":{\"__fixed__\":\"6.73125\"}}},\"state\":[{\"key\":\"con_probe.counter\",\"value\":1},{\"key\":\"con_probe.items:alice\",\"value\":1},{\"key\":\"currency.balances:alice\",\"value\":{\"__fixed__\":\"99916.05\"}},{\"key\":\"currency.balances:dev\",\"value\":{\"__fixed__\":\"1003.59\"}},{\"key\":\"currency.balances:foundation\",\"value\":{\"__fixed__\":\"5.385\"}},{\"key\":\"currency.balances:val1\",\"value\":{\"__fixed__\":\"2.24375\"}},{\"key\":\"currency.balances:val2\",\"value\":{\"__fixed__\":\"6.73125\"}}],\"status\":0}"
     }
    ],
    "write_count": 7,
-   "writes_sha256": "634426d551f78dd13ee50a0a8ac68f4f5fd2fe16b588651261246d535e5c7fc4"
+   "writes_sha256": "7f233de1d177a7bb4390d6aef22d60c62d4d574cde9538f9a2874400442d712b"
   },
   {
-   "app_hash": "2bea1aeea7ac4a313f293ff5a5e0bec7c9400c6e4119ff767d8e2a903f065bf0",
+   "app_hash": "5a3813710defd991757a5708663f6ee15bc15d451bd3f463bbd3c5611bfa7abd",
    "height": 2,
    "txs": [
     {
      "case": "balance/alice_failure",
      "code": 1,
-     "data": "{\"chi_used\":1672,\"events\":[],\"hash\":\"b469b6ce388c40d4cc70cbdf48c10302c2cbd7be8e0910f580605696bee429ea\",\"result\":\"AssertionError('forced failure')\",\"reward_records\":[{\"recipient_key\":\"foundation\",\"source_contract\":null,\"type\":\"foundation_reward\",\"value\":{\"__fixed__\":\"5.16\"}},{\"recipient_key\":\"val1\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val1\",\"value\":{\"__fixed__\":\"3.01\"}},{\"recipient_key\":\"val2\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val2\",\"value\":{\"__fixed__\":\"9.03\"}}],\"rewards\":{\"delegator_pool_reward\":{},\"developer_reward\":{},\"foundation_reward\":{\"foundation\":{\"__fixed__\":\"5.16\"}},\"validator_reward\":{\"val1\":{\"__fixed__\":\"3.01\"},\"val2\":{\"__fixed__\":\"9.03\"}}},\"state\":[{\"key\":\"currency.balances:alice\",\"value\":{\"__fixed__\":\"99832.2\"}},{\"key\":\"currency.balances:foundation\",\"value\":{\"__fixed__\":\"10.695\"}},{\"key\":\"currency.balances:val1\",\"value\":{\"__fixed__\":\"5.31625\"}},{\"key\":\"currency.balances:val2\",\"value\":{\"__fixed__\":\"15.94875\"}}],\"status\":1}"
+     "data": "{\"chi_used\":1667,\"events\":[],\"hash\":\"b469b6ce388c40d4cc70cbdf48c10302c2cbd7be8e0910f580605696bee429ea\",\"result\":\"AssertionError('forced failure')\",\"reward_records\":[{\"recipient_key\":\"foundation\",\"source_contract\":null,\"type\":\"foundation_reward\",\"value\":{\"__fixed__\":\"5.01\"}},{\"recipient_key\":\"val1\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val1\",\"value\":{\"__fixed__\":\"2.9225\"}},{\"recipient_key\":\"val2\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val2\",\"value\":{\"__fixed__\":\"8.7675\"}}],\"rewards\":{\"delegator_pool_reward\":{},\"developer_reward\":{},\"foundation_reward\":{\"foundation\":{\"__fixed__\":\"5.01\"}},\"validator_reward\":{\"val1\":{\"__fixed__\":\"2.9225\"},\"val2\":{\"__fixed__\":\"8.7675\"}}},\"state\":[{\"key\":\"currency.balances:alice\",\"value\":{\"__fixed__\":\"99832.7\"}},{\"key\":\"currency.balances:foundation\",\"value\":{\"__fixed__\":\"10.395\"}},{\"key\":\"currency.balances:val1\",\"value\":{\"__fixed__\":\"5.16625\"}},{\"key\":\"currency.balances:val2\",\"value\":{\"__fixed__\":\"15.49875\"}}],\"status\":1}"
     }
    ],
    "write_count": 4,
-   "writes_sha256": "9342868312a3434086733332bf505dd033175191fb88d7ad32a6d2b5401b7b74"
+   "writes_sha256": "19493cb58ac157cd687f8a5149b76e007c2d57fca2fdf4615567f0e538049d83"
   },
   {
-   "app_hash": "851f99f67d475d469f1c397eadfc107c516db1e1349b77b630c16d71476d4cdc",
+   "app_hash": "368b959a9eb0ee8c539e196c4b90774c37094467b1af9bb3bc86e8d5c440e42d",
    "height": 3,
    "txs": [
     {
      "case": "balance/alice_base_budget",
      "code": 1,
-     "data": "{\"chi_used\":5,\"events\":[],\"hash\":\"0885f9f90a107cc86e2117cc1bcc55116b805c63a0da9acce3f92e6eec3cdbab\",\"result\":\"RuntimeError('VmRuntimeExecutionError: Out of chi.')\",\"reward_records\":[{\"recipient_key\":\"foundation\",\"source_contract\":null,\"type\":\"foundation_reward\",\"value\":{\"__fixed__\":\"0.075\"}},{\"recipient_key\":\"val1\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val1\",\"value\":{\"__fixed__\":\"0.04375\"}},{\"recipient_key\":\"val2\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val2\",\"value\":{\"__fixed__\":\"0.13125\"}}],\"rewards\":{\"delegator_pool_reward\":{},\"developer_reward\":{},\"foundation_reward\":{\"foundation\":{\"__fixed__\":\"0.075\"}},\"validator_reward\":{\"val1\":{\"__fixed__\":\"0.04375\"},\"val2\":{\"__fixed__\":\"0.13125\"}}},\"state\":[{\"key\":\"currency.balances:alice\",\"value\":{\"__fixed__\":\"99831.95\"}},{\"key\":\"currency.balances:foundation\",\"value\":{\"__fixed__\":\"10.77\"}},{\"key\":\"currency.balances:val1\",\"value\":{\"__fixed__\":\"5.36\"}},{\"key\":\"currency.balances:val2\",\"value\":{\"__fixed__\":\"16.08\"}}],\"status\":1}"
+     "data": "{\"chi_used\":5,\"events\":[],\"hash\":\"0885f9f90a107cc86e2117cc1bcc55116b805c63a0da9acce3f92e6eec3cdbab\",\"result\":\"RuntimeError('VmRuntimeExecutionError: Out of chi.')\",\"reward_records\":[{\"recipient_key\":\"foundation\",\"source_contract\":null,\"type\":\"foundation_reward\",\"value\":{\"__fixed__\":\"0.075\"}},{\"recipient_key\":\"val1\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val1\",\"value\":{\"__fixed__\":\"0.04375\"}},{\"recipient_key\":\"val2\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val2\",\"value\":{\"__fixed__\":\"0.13125\"}}],\"rewards\":{\"delegator_pool_reward\":{},\"developer_reward\":{},\"foundation_reward\":{\"foundation\":{\"__fixed__\":\"0.075\"}},\"validator_reward\":{\"val1\":{\"__fixed__\":\"0.04375\"},\"val2\":{\"__fixed__\":\"0.13125\"}}},\"state\":[{\"key\":\"currency.balances:alice\",\"value\":{\"__fixed__\":\"99832.45\"}},{\"key\":\"currency.balances:foundation\",\"value\":{\"__fixed__\":\"10.47\"}},{\"key\":\"currency.balances:val1\",\"value\":{\"__fixed__\":\"5.21\"}},{\"key\":\"currency.balances:val2\",\"value\":{\"__fixed__\":\"15.63\"}}],\"status\":1}"
     }
    ],
    "write_count": 4,
-   "writes_sha256": "ccf0efe54b0a64af2e58754e76a7c40ffc7fbee68b85b4446f62d0b3a6df8ea7"
+   "writes_sha256": "5d8ae20d4a1f88678271b6aa9304496571f9ccdf5fed2851e8b70a897053af36"
   },
   {
-   "app_hash": "06a52452373050769022093f6988889f874dbc683e4161d130d56cdd8c259628",
+   "app_hash": "d31be88b01fff8a65bf90600defbfc64fed8eea0ba15791a0ed158b4863a3dff",
    "height": 4,
    "txs": [
     {
      "case": "balance/bob_success",
      "code": 0,
-     "data": "{\"chi_used\":1684,\"events\":[{\"caller\":\"bob\",\"contract\":\"con_probe\",\"data\":{\"value\":1},\"data_indexed\":{\"key\":\"bob\"},\"event\":\"Ev\",\"signer\":\"bob\"}],\"hash\":\"8f65fa2d3985ceb9f9f5547c17e8fd57a50fa834a21bcf98b2585bec54578871\",\"result\":{\"counter\":2,\"key\":\"bob\"},\"reward_records\":[{\"recipient_key\":\"foundation\",\"source_contract\":null,\"type\":\"foundation_reward\",\"value\":{\"__fixed__\":\"5.535\"}},{\"recipient_key\":\"val1\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val1\",\"value\":{\"__fixed__\":\"2.30625\"}},{\"recipient_key\":\"val2\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val2\",\"value\":{\"__fixed__\":\"6.91875\"}},{\"recipient_key\":\"dev\",\"source_contract\":\"con_probe\",\"type\":\"developer_reward\",\"value\":{\"__fixed__\":\"3.69\"}}],\"rewards\":{\"delegator_pool_reward\":{},\"developer_reward\":{\"dev\":{\"__fixed__\":\"3.69\"}},\"foundation_reward\":{\"foundation\":{\"__fixed__\":\"5.535\"}},\"validator_reward\":{\"val1\":{\"__fixed__\":\"2.30625\"},\"val2\":{\"__fixed__\":\"6.91875\"}}},\"state\":[{\"key\":\"con_probe.counter\",\"value\":2},{\"key\":\"con_probe.items:bob\",\"value\":1},{\"key\":\"currency.balances:bob\",\"value\":{\"__fixed__\":\"2416.3\"}},{\"key\":\"currency.balances:dev\",\"value\":{\"__fixed__\":\"1007.38\"}},{\"key\":\"currency.balances:foundation\",\"value\":{\"__fixed__\":\"16.305\"}},{\"key\":\"currency.balances:val1\",\"value\":{\"__fixed__\":\"7.66625\"}},{\"key\":\"currency.balances:val2\",\"value\":{\"__fixed__\":\"22.99875\"}}],\"status\":0}"
+     "data": "{\"chi_used\":1679,\"events\":[{\"caller\":\"bob\",\"contract\":\"con_probe\",\"data\":{\"value\":1},\"data_indexed\":{\"key\":\"bob\"},\"event\":\"Ev\",\"signer\":\"bob\"}],\"hash\":\"8f65fa2d3985ceb9f9f5547c17e8fd57a50fa834a21bcf98b2585bec54578871\",\"result\":{\"counter\":2,\"key\":\"bob\"},\"reward_records\":[{\"recipient_key\":\"foundation\",\"source_contract\":null,\"type\":\"foundation_reward\",\"value\":{\"__fixed__\":\"5.37\"}},{\"recipient_key\":\"val1\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val1\",\"value\":{\"__fixed__\":\"2.2375\"}},{\"recipient_key\":\"val2\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val2\",\"value\":{\"__fixed__\":\"6.7125\"}},{\"recipient_key\":\"dev\",\"source_contract\":\"con_probe\",\"type\":\"developer_reward\",\"value\":{\"__fixed__\":\"3.58\"}}],\"rewards\":{\"delegator_pool_reward\":{},\"developer_reward\":{\"dev\":{\"__fixed__\":\"3.58\"}},\"foundation_reward\":{\"foundation\":{\"__fixed__\":\"5.37\"}},\"validator_reward\":{\"val1\":{\"__fixed__\":\"2.2375\"},\"val2\":{\"__fixed__\":\"6.7125\"}}},\"state\":[{\"key\":\"con_probe.counter\",\"value\":2},{\"key\":\"con_probe.items:bob\",\"value\":1},{\"key\":\"currency.balances:bob\",\"value\":{\"__fixed__\":\"2416.55\"}},{\"key\":\"currency.balances:dev\",\"value\":{\"__fixed__\":\"1007.17\"}},{\"key\":\"currency.balances:foundation\",\"value\":{\"__fixed__\":\"15.84\"}},{\"key\":\"currency.balances:val1\",\"value\":{\"__fixed__\":\"7.4475\"}},{\"key\":\"currency.balances:val2\",\"value\":{\"__fixed__\":\"22.3425\"}}],\"status\":0}"
     }
    ],
    "write_count": 7,
-   "writes_sha256": "f2512ff75ec914f27e341eefe4bef8df41a94df7ab3af73d9040192458012c9b"
+   "writes_sha256": "ae4cf9577fdb34499396df07fed537698a609546ce6d6d255333ed774a8d7bb8"
   },
   {
-   "app_hash": "87581e60e22bc4bfed6a8f048dff2d21bb834ba05ecc62f22f49afe64c3ba290",
+   "app_hash": "5658c090c0d92d070c2e188bcef0f1012abcd5720118a9e5e0401fb87bc4ac68",
    "height": 5,
    "txs": [
     {
      "case": "balance/bob_failure",
      "code": 1,
-     "data": "{\"chi_used\":1672,\"events\":[],\"hash\":\"0226c8e179d1689c6c3e62155d7ff00c792795754a63e85a26407698db6fa9b7\",\"result\":\"AssertionError('forced failure')\",\"reward_records\":[{\"recipient_key\":\"foundation\",\"source_contract\":null,\"type\":\"foundation_reward\",\"value\":{\"__fixed__\":\"5.16\"}},{\"recipient_key\":\"val1\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val1\",\"value\":{\"__fixed__\":\"3.01\"}},{\"recipient_key\":\"val2\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val2\",\"value\":{\"__fixed__\":\"9.03\"}}],\"rewards\":{\"delegator_pool_reward\":{},\"developer_reward\":{},\"foundation_reward\":{\"foundation\":{\"__fixed__\":\"5.16\"}},\"validator_reward\":{\"val1\":{\"__fixed__\":\"3.01\"},\"val2\":{\"__fixed__\":\"9.03\"}}},\"state\":[{\"key\":\"currency.balances:bob\",\"value\":{\"__fixed__\":\"2332.7\"}},{\"key\":\"currency.balances:foundation\",\"value\":{\"__fixed__\":\"21.465\"}},{\"key\":\"currency.balances:val1\",\"value\":{\"__fixed__\":\"10.67625\"}},{\"key\":\"currency.balances:val2\",\"value\":{\"__fixed__\":\"32.02875\"}}],\"status\":1}"
+     "data": "{\"chi_used\":1666,\"events\":[],\"hash\":\"0226c8e179d1689c6c3e62155d7ff00c792795754a63e85a26407698db6fa9b7\",\"result\":\"AssertionError('forced failure')\",\"reward_records\":[{\"recipient_key\":\"foundation\",\"source_contract\":null,\"type\":\"foundation_reward\",\"value\":{\"__fixed__\":\"4.995\"}},{\"recipient_key\":\"val1\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val1\",\"value\":{\"__fixed__\":\"2.91375\"}},{\"recipient_key\":\"val2\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val2\",\"value\":{\"__fixed__\":\"8.74125\"}}],\"rewards\":{\"delegator_pool_reward\":{},\"developer_reward\":{},\"foundation_reward\":{\"foundation\":{\"__fixed__\":\"4.995\"}},\"validator_reward\":{\"val1\":{\"__fixed__\":\"2.91375\"},\"val2\":{\"__fixed__\":\"8.74125\"}}},\"state\":[{\"key\":\"currency.balances:bob\",\"value\":{\"__fixed__\":\"2333.25\"}},{\"key\":\"currency.balances:foundation\",\"value\":{\"__fixed__\":\"20.835\"}},{\"key\":\"currency.balances:val1\",\"value\":{\"__fixed__\":\"10.36125\"}},{\"key\":\"currency.balances:val2\",\"value\":{\"__fixed__\":\"31.08375\"}}],\"status\":1}"
     }
    ],
    "write_count": 4,
-   "writes_sha256": "82796a0ab1152fc0b1501a0863f9e5d875f2579b4403d41eb5af4ef9ccb0140a"
+   "writes_sha256": "eb9688cc3418f873c2496a6046db3e0f95ddd1ef6484a17bb1dcd7c7262648ae"
   },
   {
-   "app_hash": "d54f0d46b2dfe19ad2a8ccb9beaa18c0d98894160b9fac71f665d113701a922b",
+   "app_hash": "566f94a9c916d1e7861db4dc9b5ae5d77530a024a7ac48be643e441e469c85aa",
    "height": 6,
    "txs": [
     {
      "case": "balance/bob_base_budget",
      "code": 1,
-     "data": "{\"chi_used\":5,\"events\":[],\"hash\":\"026fb6a4aed4cc04a7ddb8618ad27af6c78a94d542e222a8f007f37745e235ae\",\"result\":\"RuntimeError('VmRuntimeExecutionError: Out of chi.')\",\"reward_records\":[{\"recipient_key\":\"foundation\",\"source_contract\":null,\"type\":\"foundation_reward\",\"value\":{\"__fixed__\":\"0.075\"}},{\"recipient_key\":\"val1\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val1\",\"value\":{\"__fixed__\":\"0.04375\"}},{\"recipient_key\":\"val2\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val2\",\"value\":{\"__fixed__\":\"0.13125\"}}],\"rewards\":{\"delegator_pool_reward\":{},\"developer_reward\":{},\"foundation_reward\":{\"foundation\":{\"__fixed__\":\"0.075\"}},\"validator_reward\":{\"val1\":{\"__fixed__\":\"0.04375\"},\"val2\":{\"__fixed__\":\"0.13125\"}}},\"state\":[{\"key\":\"currency.balances:bob\",\"value\":{\"__fixed__\":\"2332.45\"}},{\"key\":\"currency.balances:foundation\",\"value\":{\"__fixed__\":\"21.54\"}},{\"key\":\"currency.balances:val1\",\"value\":{\"__fixed__\":\"10.72\"}},{\"key\":\"currency.balances:val2\",\"value\":{\"__fixed__\":\"32.16\"}}],\"status\":1}"
+     "data": "{\"chi_used\":5,\"events\":[],\"hash\":\"026fb6a4aed4cc04a7ddb8618ad27af6c78a94d542e222a8f007f37745e235ae\",\"result\":\"RuntimeError('VmRuntimeExecutionError: Out of chi.')\",\"reward_records\":[{\"recipient_key\":\"foundation\",\"source_contract\":null,\"type\":\"foundation_reward\",\"value\":{\"__fixed__\":\"0.075\"}},{\"recipient_key\":\"val1\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val1\",\"value\":{\"__fixed__\":\"0.04375\"}},{\"recipient_key\":\"val2\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val2\",\"value\":{\"__fixed__\":\"0.13125\"}}],\"rewards\":{\"delegator_pool_reward\":{},\"developer_reward\":{},\"foundation_reward\":{\"foundation\":{\"__fixed__\":\"0.075\"}},\"validator_reward\":{\"val1\":{\"__fixed__\":\"0.04375\"},\"val2\":{\"__fixed__\":\"0.13125\"}}},\"state\":[{\"key\":\"currency.balances:bob\",\"value\":{\"__fixed__\":\"2333\"}},{\"key\":\"currency.balances:foundation\",\"value\":{\"__fixed__\":\"20.91\"}},{\"key\":\"currency.balances:val1\",\"value\":{\"__fixed__\":\"10.405\"}},{\"key\":\"currency.balances:val2\",\"value\":{\"__fixed__\":\"31.215\"}}],\"status\":1}"
     }
    ],
    "write_count": 4,
-   "writes_sha256": "62733121598e38b9f61355718050dbe94ed8350244a6c92fc1fa62cc33208e18"
+   "writes_sha256": "b2fc7879860d6c0514d8d591f5c40b434935582cfc687d5ca219cdd40fa7c6ea"
   },
   {
-   "app_hash": "204c5610462bd19e98a25aa340de15f2581ca33019cd566a82425ee103700c21",
+   "app_hash": "8c36c361ec36d9b229b6870640965e53afc5fb130e63c517147a851514f84757",
    "height": 7,
    "txs": [
     {
@@ -92,7 +92,7 @@
    "writes_sha256": "4b32f63d854f06a4ab16fc41b3def6425cd23631412acda4923472f3d001e9ed"
   },
   {
-   "app_hash": "204c5610462bd19e98a25aa340de15f2581ca33019cd566a82425ee103700c21",
+   "app_hash": "8c36c361ec36d9b229b6870640965e53afc5fb130e63c517147a851514f84757",
    "height": 8,
    "txs": [
     {
@@ -105,7 +105,7 @@
    "writes_sha256": "4b32f63d854f06a4ab16fc41b3def6425cd23631412acda4923472f3d001e9ed"
   },
   {
-   "app_hash": "204c5610462bd19e98a25aa340de15f2581ca33019cd566a82425ee103700c21",
+   "app_hash": "8c36c361ec36d9b229b6870640965e53afc5fb130e63c517147a851514f84757",
    "height": 9,
    "txs": [
     {
@@ -118,20 +118,20 @@
    "writes_sha256": "4b32f63d854f06a4ab16fc41b3def6425cd23631412acda4923472f3d001e9ed"
   },
   {
-   "app_hash": "f2be40dd1c27ec252dd1753b4389bede0ecc6fc03a70539be4480234166ff35e",
+   "app_hash": "7218c993f376656a98d9cb719e251fb1c028f9938cd7dd8dfd9d9dfbb2d1a4c8",
    "height": 10,
    "txs": [
     {
      "case": "balance/dave_success",
      "code": 1,
-     "data": "{\"chi_used\":1502,\"events\":[],\"hash\":\"701d13c63475e5ca43602be2438ea177eed35a88a51d2cf7f21c7a1a149de058\",\"result\":\"AssertionError('Sender does not have enough chi for the submitted budget.')\",\"reward_records\":[{\"recipient_key\":\"foundation\",\"source_contract\":null,\"type\":\"foundation_reward\",\"value\":{\"__fixed__\":\"0.00009\"}},{\"recipient_key\":\"val1\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val1\",\"value\":{\"__fixed__\":\"0.0000525\"}},{\"recipient_key\":\"val2\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val2\",\"value\":{\"__fixed__\":\"0.0001575\"}}],\"rewards\":{\"delegator_pool_reward\":{},\"developer_reward\":{},\"foundation_reward\":{\"foundation\":{\"__fixed__\":\"0.00009\"}},\"validator_reward\":{\"val1\":{\"__fixed__\":\"0.0000525\"},\"val2\":{\"__fixed__\":\"0.0001575\"}}},\"state\":[{\"key\":\"currency.balances:dave\",\"value\":0},{\"key\":\"currency.balances:foundation\",\"value\":{\"__fixed__\":\"21.54009\"}},{\"key\":\"currency.balances:val1\",\"value\":{\"__fixed__\":\"10.7200525\"}},{\"key\":\"currency.balances:val2\",\"value\":{\"__fixed__\":\"32.1601575\"}}],\"status\":1}"
+     "data": "{\"chi_used\":1502,\"events\":[],\"hash\":\"701d13c63475e5ca43602be2438ea177eed35a88a51d2cf7f21c7a1a149de058\",\"result\":\"AssertionError('Sender does not have enough chi for the submitted budget.')\",\"reward_records\":[{\"recipient_key\":\"foundation\",\"source_contract\":null,\"type\":\"foundation_reward\",\"value\":{\"__fixed__\":\"0.00009\"}},{\"recipient_key\":\"val1\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val1\",\"value\":{\"__fixed__\":\"0.0000525\"}},{\"recipient_key\":\"val2\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val2\",\"value\":{\"__fixed__\":\"0.0001575\"}}],\"rewards\":{\"delegator_pool_reward\":{},\"developer_reward\":{},\"foundation_reward\":{\"foundation\":{\"__fixed__\":\"0.00009\"}},\"validator_reward\":{\"val1\":{\"__fixed__\":\"0.0000525\"},\"val2\":{\"__fixed__\":\"0.0001575\"}}},\"state\":[{\"key\":\"currency.balances:dave\",\"value\":0},{\"key\":\"currency.balances:foundation\",\"value\":{\"__fixed__\":\"20.91009\"}},{\"key\":\"currency.balances:val1\",\"value\":{\"__fixed__\":\"10.4050525\"}},{\"key\":\"currency.balances:val2\",\"value\":{\"__fixed__\":\"31.2151575\"}}],\"status\":1}"
     }
    ],
    "write_count": 4,
-   "writes_sha256": "f93c0e2c9516a7e0e29b9290463373eba3a62c8f41173efd1221206316adce09"
+   "writes_sha256": "033debd774d2298c77a0abc152fa15a10eed12e940f6ed481faae10fef120c24"
   },
   {
-   "app_hash": "f2be40dd1c27ec252dd1753b4389bede0ecc6fc03a70539be4480234166ff35e",
+   "app_hash": "7218c993f376656a98d9cb719e251fb1c028f9938cd7dd8dfd9d9dfbb2d1a4c8",
    "height": 11,
    "txs": [
     {
@@ -144,7 +144,7 @@
    "writes_sha256": "2328aff2573a2af0cd4ea5250603683ba8d5e137299b530ab73cbfeb6c784bae"
   },
   {
-   "app_hash": "f2be40dd1c27ec252dd1753b4389bede0ecc6fc03a70539be4480234166ff35e",
+   "app_hash": "7218c993f376656a98d9cb719e251fb1c028f9938cd7dd8dfd9d9dfbb2d1a4c8",
    "height": 12,
    "txs": [
     {
@@ -157,7 +157,7 @@
    "writes_sha256": "2328aff2573a2af0cd4ea5250603683ba8d5e137299b530ab73cbfeb6c784bae"
   },
   {
-   "app_hash": "f2be40dd1c27ec252dd1753b4389bede0ecc6fc03a70539be4480234166ff35e",
+   "app_hash": "7218c993f376656a98d9cb719e251fb1c028f9938cd7dd8dfd9d9dfbb2d1a4c8",
    "height": 13,
    "txs": [
     {
@@ -170,7 +170,7 @@
    "writes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
   },
   {
-   "app_hash": "f2be40dd1c27ec252dd1753b4389bede0ecc6fc03a70539be4480234166ff35e",
+   "app_hash": "7218c993f376656a98d9cb719e251fb1c028f9938cd7dd8dfd9d9dfbb2d1a4c8",
    "height": 14,
    "txs": [
     {
@@ -183,7 +183,7 @@
    "writes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
   },
   {
-   "app_hash": "f2be40dd1c27ec252dd1753b4389bede0ecc6fc03a70539be4480234166ff35e",
+   "app_hash": "7218c993f376656a98d9cb719e251fb1c028f9938cd7dd8dfd9d9dfbb2d1a4c8",
    "height": 15,
    "txs": [
     {
@@ -196,7 +196,7 @@
    "writes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
   },
   {
-   "app_hash": "f2be40dd1c27ec252dd1753b4389bede0ecc6fc03a70539be4480234166ff35e",
+   "app_hash": "7218c993f376656a98d9cb719e251fb1c028f9938cd7dd8dfd9d9dfbb2d1a4c8",
    "height": 16,
    "txs": [
     {
@@ -209,7 +209,7 @@
    "writes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
   },
   {
-   "app_hash": "f2be40dd1c27ec252dd1753b4389bede0ecc6fc03a70539be4480234166ff35e",
+   "app_hash": "7218c993f376656a98d9cb719e251fb1c028f9938cd7dd8dfd9d9dfbb2d1a4c8",
    "height": 17,
    "txs": [
     {
@@ -222,7 +222,7 @@
    "writes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
   },
   {
-   "app_hash": "f2be40dd1c27ec252dd1753b4389bede0ecc6fc03a70539be4480234166ff35e",
+   "app_hash": "7218c993f376656a98d9cb719e251fb1c028f9938cd7dd8dfd9d9dfbb2d1a4c8",
    "height": 18,
    "txs": [
     {
@@ -235,7 +235,7 @@
    "writes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
   },
   {
-   "app_hash": "f2be40dd1c27ec252dd1753b4389bede0ecc6fc03a70539be4480234166ff35e",
+   "app_hash": "7218c993f376656a98d9cb719e251fb1c028f9938cd7dd8dfd9d9dfbb2d1a4c8",
    "height": 19,
    "txs": [
     {
@@ -248,7 +248,7 @@
    "writes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
   },
   {
-   "app_hash": "f2be40dd1c27ec252dd1753b4389bede0ecc6fc03a70539be4480234166ff35e",
+   "app_hash": "7218c993f376656a98d9cb719e251fb1c028f9938cd7dd8dfd9d9dfbb2d1a4c8",
    "height": 20,
    "txs": [
     {
@@ -261,7 +261,7 @@
    "writes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
   },
   {
-   "app_hash": "f2be40dd1c27ec252dd1753b4389bede0ecc6fc03a70539be4480234166ff35e",
+   "app_hash": "7218c993f376656a98d9cb719e251fb1c028f9938cd7dd8dfd9d9dfbb2d1a4c8",
    "height": 21,
    "txs": [
     {
@@ -274,7 +274,7 @@
    "writes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
   },
   {
-   "app_hash": "f2be40dd1c27ec252dd1753b4389bede0ecc6fc03a70539be4480234166ff35e",
+   "app_hash": "7218c993f376656a98d9cb719e251fb1c028f9938cd7dd8dfd9d9dfbb2d1a4c8",
    "height": 22,
    "txs": [
     {
@@ -287,7 +287,7 @@
    "writes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
   },
   {
-   "app_hash": "f2be40dd1c27ec252dd1753b4389bede0ecc6fc03a70539be4480234166ff35e",
+   "app_hash": "7218c993f376656a98d9cb719e251fb1c028f9938cd7dd8dfd9d9dfbb2d1a4c8",
    "height": 23,
    "txs": [
     {
@@ -300,7 +300,7 @@
    "writes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
   },
   {
-   "app_hash": "f2be40dd1c27ec252dd1753b4389bede0ecc6fc03a70539be4480234166ff35e",
+   "app_hash": "7218c993f376656a98d9cb719e251fb1c028f9938cd7dd8dfd9d9dfbb2d1a4c8",
    "height": 24,
    "txs": [
     {
@@ -313,7 +313,7 @@
    "writes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
   },
   {
-   "app_hash": "f2be40dd1c27ec252dd1753b4389bede0ecc6fc03a70539be4480234166ff35e",
+   "app_hash": "7218c993f376656a98d9cb719e251fb1c028f9938cd7dd8dfd9d9dfbb2d1a4c8",
    "height": 25,
    "txs": [
     {
@@ -326,7 +326,7 @@
    "writes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
   },
   {
-   "app_hash": "f2be40dd1c27ec252dd1753b4389bede0ecc6fc03a70539be4480234166ff35e",
+   "app_hash": "7218c993f376656a98d9cb719e251fb1c028f9938cd7dd8dfd9d9dfbb2d1a4c8",
    "height": 26,
    "txs": [
     {
@@ -339,7 +339,7 @@
    "writes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
   },
   {
-   "app_hash": "f2be40dd1c27ec252dd1753b4389bede0ecc6fc03a70539be4480234166ff35e",
+   "app_hash": "7218c993f376656a98d9cb719e251fb1c028f9938cd7dd8dfd9d9dfbb2d1a4c8",
    "height": 27,
    "txs": [
     {
@@ -352,7 +352,7 @@
    "writes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
   },
   {
-   "app_hash": "f2be40dd1c27ec252dd1753b4389bede0ecc6fc03a70539be4480234166ff35e",
+   "app_hash": "7218c993f376656a98d9cb719e251fb1c028f9938cd7dd8dfd9d9dfbb2d1a4c8",
    "height": 28,
    "txs": [
     {
@@ -365,7 +365,7 @@
    "writes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
   },
   {
-   "app_hash": "f2be40dd1c27ec252dd1753b4389bede0ecc6fc03a70539be4480234166ff35e",
+   "app_hash": "7218c993f376656a98d9cb719e251fb1c028f9938cd7dd8dfd9d9dfbb2d1a4c8",
    "height": 29,
    "txs": [
     {
@@ -378,7 +378,7 @@
    "writes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
   },
   {
-   "app_hash": "f2be40dd1c27ec252dd1753b4389bede0ecc6fc03a70539be4480234166ff35e",
+   "app_hash": "7218c993f376656a98d9cb719e251fb1c028f9938cd7dd8dfd9d9dfbb2d1a4c8",
    "height": 30,
    "txs": [
     {
@@ -391,20 +391,20 @@
    "writes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
   },
   {
-   "app_hash": "e12ddada3d5c926703f05ebeaa988d5dbff7b8ed64821d5077c0460c023b6981",
+   "app_hash": "284826a8e4a187d67d88480b162c2ae629e6a2970ca7bfcde4192aad6f12cba8",
    "height": 31,
    "txs": [
     {
      "case": "balance/kim_success",
      "code": 1,
-     "data": "{\"chi_used\":1502,\"events\":[],\"hash\":\"2694b82959c4b7a09ceff20407bc83fa4a2df69a07ae03031babb80c579cf0d1\",\"result\":\"AssertionError('Sender does not have enough chi for the submitted budget.')\",\"reward_records\":[{\"recipient_key\":\"foundation\",\"source_contract\":null,\"type\":\"foundation_reward\",\"value\":{\"__fixed__\":\"0.075\"}},{\"recipient_key\":\"val1\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val1\",\"value\":{\"__fixed__\":\"0.04375\"}},{\"recipient_key\":\"val2\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val2\",\"value\":{\"__fixed__\":\"0.13125\"}}],\"rewards\":{\"delegator_pool_reward\":{},\"developer_reward\":{},\"foundation_reward\":{\"foundation\":{\"__fixed__\":\"0.075\"}},\"validator_reward\":{\"val1\":{\"__fixed__\":\"0.04375\"},\"val2\":{\"__fixed__\":\"0.13125\"}}},\"state\":[{\"key\":\"currency.balances:foundation\",\"value\":{\"__fixed__\":\"21.61509\"}},{\"key\":\"currency.balances:kim\",\"value\":0},{\"key\":\"currency.balances:val1\",\"value\":{\"__fixed__\":\"10.7638025\"}},{\"key\":\"currency.balances:val2\",\"value\":{\"__fixed__\":\"32.2914075\"}}],\"status\":1}"
+     "data": "{\"chi_used\":1502,\"events\":[],\"hash\":\"2694b82959c4b7a09ceff20407bc83fa4a2df69a07ae03031babb80c579cf0d1\",\"result\":\"AssertionError('Sender does not have enough chi for the submitted budget.')\",\"reward_records\":[{\"recipient_key\":\"foundation\",\"source_contract\":null,\"type\":\"foundation_reward\",\"value\":{\"__fixed__\":\"0.075\"}},{\"recipient_key\":\"val1\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val1\",\"value\":{\"__fixed__\":\"0.04375\"}},{\"recipient_key\":\"val2\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val2\",\"value\":{\"__fixed__\":\"0.13125\"}}],\"rewards\":{\"delegator_pool_reward\":{},\"developer_reward\":{},\"foundation_reward\":{\"foundation\":{\"__fixed__\":\"0.075\"}},\"validator_reward\":{\"val1\":{\"__fixed__\":\"0.04375\"},\"val2\":{\"__fixed__\":\"0.13125\"}}},\"state\":[{\"key\":\"currency.balances:foundation\",\"value\":{\"__fixed__\":\"20.98509\"}},{\"key\":\"currency.balances:kim\",\"value\":0},{\"key\":\"currency.balances:val1\",\"value\":{\"__fixed__\":\"10.4488025\"}},{\"key\":\"currency.balances:val2\",\"value\":{\"__fixed__\":\"31.3464075\"}}],\"status\":1}"
     }
    ],
    "write_count": 4,
-   "writes_sha256": "a33ebda40e4026c976fcec4fbc5e561f546121fa44999ac8bdc97ce1cddefc77"
+   "writes_sha256": "20fec600953fd1968a3bf7b55003952b24d4275270deb21a37b545bd00382f4d"
   },
   {
-   "app_hash": "e12ddada3d5c926703f05ebeaa988d5dbff7b8ed64821d5077c0460c023b6981",
+   "app_hash": "284826a8e4a187d67d88480b162c2ae629e6a2970ca7bfcde4192aad6f12cba8",
    "height": 32,
    "txs": [
     {
@@ -417,7 +417,7 @@
    "writes_sha256": "76971d3b1dcdeb1c002a9d0f6b6146682fce91f5d6caeb826b9577fce59e75f4"
   },
   {
-   "app_hash": "e12ddada3d5c926703f05ebeaa988d5dbff7b8ed64821d5077c0460c023b6981",
+   "app_hash": "284826a8e4a187d67d88480b162c2ae629e6a2970ca7bfcde4192aad6f12cba8",
    "height": 33,
    "txs": [
     {
@@ -430,69 +430,69 @@
    "writes_sha256": "76971d3b1dcdeb1c002a9d0f6b6146682fce91f5d6caeb826b9577fce59e75f4"
   },
   {
-   "app_hash": "451e253a724158c75ca74a96c5a95d6b40b0d68fe6141cc244dbe448dc9c5ec9",
+   "app_hash": "af76a16f8a41e3442ee49af84b3b4a9bc0ec8103703a02fdac5c569090f82b98",
    "height": 34,
    "txs": [
     {
      "case": "balance/exact_budget",
      "code": 1,
-     "data": "{\"chi_used\":5,\"events\":[],\"hash\":\"58861bb11a08605d267c0984dfaa4c07baa8d6fdee0402856cf9f12b6fb425f7\",\"result\":\"RuntimeError('VmRuntimeExecutionError: Out of chi.')\",\"reward_records\":[{\"recipient_key\":\"foundation\",\"source_contract\":null,\"type\":\"foundation_reward\",\"value\":{\"__fixed__\":\"0.075\"}},{\"recipient_key\":\"val1\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val1\",\"value\":{\"__fixed__\":\"0.04375\"}},{\"recipient_key\":\"val2\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val2\",\"value\":{\"__fixed__\":\"0.13125\"}}],\"rewards\":{\"delegator_pool_reward\":{},\"developer_reward\":{},\"foundation_reward\":{\"foundation\":{\"__fixed__\":\"0.075\"}},\"validator_reward\":{\"val1\":{\"__fixed__\":\"0.04375\"},\"val2\":{\"__fixed__\":\"0.13125\"}}},\"state\":[{\"key\":\"currency.balances:foundation\",\"value\":{\"__fixed__\":\"21.69009\"}},{\"key\":\"currency.balances:lea\",\"value\":{\"__fixed__\":\"0\"}},{\"key\":\"currency.balances:val1\",\"value\":{\"__fixed__\":\"10.8075525\"}},{\"key\":\"currency.balances:val2\",\"value\":{\"__fixed__\":\"32.4226575\"}}],\"status\":1}"
+     "data": "{\"chi_used\":5,\"events\":[],\"hash\":\"58861bb11a08605d267c0984dfaa4c07baa8d6fdee0402856cf9f12b6fb425f7\",\"result\":\"RuntimeError('VmRuntimeExecutionError: Out of chi.')\",\"reward_records\":[{\"recipient_key\":\"foundation\",\"source_contract\":null,\"type\":\"foundation_reward\",\"value\":{\"__fixed__\":\"0.075\"}},{\"recipient_key\":\"val1\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val1\",\"value\":{\"__fixed__\":\"0.04375\"}},{\"recipient_key\":\"val2\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val2\",\"value\":{\"__fixed__\":\"0.13125\"}}],\"rewards\":{\"delegator_pool_reward\":{},\"developer_reward\":{},\"foundation_reward\":{\"foundation\":{\"__fixed__\":\"0.075\"}},\"validator_reward\":{\"val1\":{\"__fixed__\":\"0.04375\"},\"val2\":{\"__fixed__\":\"0.13125\"}}},\"state\":[{\"key\":\"currency.balances:foundation\",\"value\":{\"__fixed__\":\"21.06009\"}},{\"key\":\"currency.balances:lea\",\"value\":{\"__fixed__\":\"0\"}},{\"key\":\"currency.balances:val1\",\"value\":{\"__fixed__\":\"10.4925525\"}},{\"key\":\"currency.balances:val2\",\"value\":{\"__fixed__\":\"31.4776575\"}}],\"status\":1}"
     }
    ],
    "write_count": 4,
-   "writes_sha256": "d1dd628a52715c9d6db9da3ee955aea97a206ec51b0019d1ad0512e7e15d8d0b"
+   "writes_sha256": "cf9cd8725ce6b9d095b866f5d826e8af877cc563516b143aafbd4c098e13d7fc"
   },
   {
-   "app_hash": "8ca23c384c7da4277e28fe65044df0ba4e1f0f4e0e0cc1628631f7f7623f0e1b",
+   "app_hash": "09e373a792cbf0332d61646ead2318dd65f848db57ee0502e2db2caa538051b4",
    "height": 35,
    "txs": [
     {
      "case": "balance/transfer_to_str_balance",
      "code": 1,
-     "data": "{\"chi_used\":2670,\"events\":[],\"hash\":\"e922c9f04b6018382151b5549d4d5721a9df2d5bd6d0294f36bc3fa5c7df97dd\",\"result\":\"'expected an int or decimal'\",\"reward_records\":[{\"recipient_key\":\"foundation\",\"source_contract\":null,\"type\":\"foundation_reward\",\"value\":{\"__fixed__\":\"5.1\"}},{\"recipient_key\":\"val1\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val1\",\"value\":{\"__fixed__\":\"2.975\"}},{\"recipient_key\":\"val2\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val2\",\"value\":{\"__fixed__\":\"8.925\"}}],\"rewards\":{\"delegator_pool_reward\":{},\"developer_reward\":{},\"foundation_reward\":{\"foundation\":{\"__fixed__\":\"5.1\"}},\"validator_reward\":{\"val1\":{\"__fixed__\":\"2.975\"},\"val2\":{\"__fixed__\":\"8.925\"}}},\"state\":[{\"key\":\"currency.balances:alice\",\"value\":{\"__fixed__\":\"99698.45\"}},{\"key\":\"currency.balances:foundation\",\"value\":{\"__fixed__\":\"26.79009\"}},{\"key\":\"currency.balances:val1\",\"value\":{\"__fixed__\":\"13.7825525\"}},{\"key\":\"currency.balances:val2\",\"value\":{\"__fixed__\":\"41.3476575\"}}],\"status\":1}"
+     "data": "{\"chi_used\":2641,\"events\":[],\"hash\":\"e922c9f04b6018382151b5549d4d5721a9df2d5bd6d0294f36bc3fa5c7df97dd\",\"result\":\"'expected an int or decimal'\",\"reward_records\":[{\"recipient_key\":\"foundation\",\"source_contract\":null,\"type\":\"foundation_reward\",\"value\":{\"__fixed__\":\"4.245\"}},{\"recipient_key\":\"val1\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val1\",\"value\":{\"__fixed__\":\"2.47625\"}},{\"recipient_key\":\"val2\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val2\",\"value\":{\"__fixed__\":\"7.42875\"}}],\"rewards\":{\"delegator_pool_reward\":{},\"developer_reward\":{},\"foundation_reward\":{\"foundation\":{\"__fixed__\":\"4.245\"}},\"validator_reward\":{\"val1\":{\"__fixed__\":\"2.47625\"},\"val2\":{\"__fixed__\":\"7.42875\"}}},\"state\":[{\"key\":\"currency.balances:alice\",\"value\":{\"__fixed__\":\"99700.4\"}},{\"key\":\"currency.balances:foundation\",\"value\":{\"__fixed__\":\"25.30509\"}},{\"key\":\"currency.balances:val1\",\"value\":{\"__fixed__\":\"12.9688025\"}},{\"key\":\"currency.balances:val2\",\"value\":{\"__fixed__\":\"38.9064075\"}}],\"status\":1}"
     }
    ],
    "write_count": 4,
-   "writes_sha256": "2548881bceebeda09803b791229b70ffd888c0703492342982ef1d53ae7ebb02"
+   "writes_sha256": "24307517d9a6d9951396c003e55c0028afe56f11001c9e7157a4375d84858373"
   },
   {
-   "app_hash": "fc61f668b08d0c008735daccc52f709bed2168450a7d60bd2681bfe0d08dc993",
+   "app_hash": "5456687052ff14829f00bd4c7a77d8bd0d0904ccd0acc5cf830adf3e61048c8e",
    "height": 36,
    "txs": [
     {
      "case": "balance/transfer_to_list_balance",
      "code": 1,
-     "data": "{\"chi_used\":2670,\"events\":[],\"hash\":\"10ab95d086590a756dcba03f169054f757921f59df5077bd7b12bda1461a6d26\",\"result\":\"'expected an int or decimal'\",\"reward_records\":[{\"recipient_key\":\"foundation\",\"source_contract\":null,\"type\":\"foundation_reward\",\"value\":{\"__fixed__\":\"5.1\"}},{\"recipient_key\":\"val1\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val1\",\"value\":{\"__fixed__\":\"2.975\"}},{\"recipient_key\":\"val2\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val2\",\"value\":{\"__fixed__\":\"8.925\"}}],\"rewards\":{\"delegator_pool_reward\":{},\"developer_reward\":{},\"foundation_reward\":{\"foundation\":{\"__fixed__\":\"5.1\"}},\"validator_reward\":{\"val1\":{\"__fixed__\":\"2.975\"},\"val2\":{\"__fixed__\":\"8.925\"}}},\"state\":[{\"key\":\"currency.balances:alice\",\"value\":{\"__fixed__\":\"99564.95\"}},{\"key\":\"currency.balances:foundation\",\"value\":{\"__fixed__\":\"31.89009\"}},{\"key\":\"currency.balances:val1\",\"value\":{\"__fixed__\":\"16.7575525\"}},{\"key\":\"currency.balances:val2\",\"value\":{\"__fixed__\":\"50.2726575\"}}],\"status\":1}"
+     "data": "{\"chi_used\":2641,\"events\":[],\"hash\":\"10ab95d086590a756dcba03f169054f757921f59df5077bd7b12bda1461a6d26\",\"result\":\"'expected an int or decimal'\",\"reward_records\":[{\"recipient_key\":\"foundation\",\"source_contract\":null,\"type\":\"foundation_reward\",\"value\":{\"__fixed__\":\"4.245\"}},{\"recipient_key\":\"val1\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val1\",\"value\":{\"__fixed__\":\"2.47625\"}},{\"recipient_key\":\"val2\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val2\",\"value\":{\"__fixed__\":\"7.42875\"}}],\"rewards\":{\"delegator_pool_reward\":{},\"developer_reward\":{},\"foundation_reward\":{\"foundation\":{\"__fixed__\":\"4.245\"}},\"validator_reward\":{\"val1\":{\"__fixed__\":\"2.47625\"},\"val2\":{\"__fixed__\":\"7.42875\"}}},\"state\":[{\"key\":\"currency.balances:alice\",\"value\":{\"__fixed__\":\"99568.35\"}},{\"key\":\"currency.balances:foundation\",\"value\":{\"__fixed__\":\"29.55009\"}},{\"key\":\"currency.balances:val1\",\"value\":{\"__fixed__\":\"15.4450525\"}},{\"key\":\"currency.balances:val2\",\"value\":{\"__fixed__\":\"46.3351575\"}}],\"status\":1}"
     }
    ],
    "write_count": 4,
-   "writes_sha256": "ae0fe2d6d89eeeeae3536b35490346badc823184d9cd4229b74cd90b7d400eae"
+   "writes_sha256": "9495047b2733633965f0c7dbb7a5908cba95c81b38943de254907ec039addf0e"
   },
   {
-   "app_hash": "05c28b817d65197d85519a61cc9314a6796d757c5d807eb09df2262400460612",
+   "app_hash": "9959ced8c223c3150ae6014919329531e014748cef0c01c9afae7ff642b90ecf",
    "height": 37,
    "txs": [
     {
      "case": "balance/pay_more_than_spendable",
      "code": 1,
-     "data": "{\"chi_used\":1245,\"events\":[],\"hash\":\"66c6173be9a4e63779d28e6a6b52fce4e34ee89e086cd15a92e5577a25033629\",\"result\":\"AssertionError('Not enough coins to send.')\",\"reward_records\":[{\"recipient_key\":\"foundation\",\"source_contract\":null,\"type\":\"foundation_reward\",\"value\":{\"__fixed__\":\"7.35\"}},{\"recipient_key\":\"val1\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val1\",\"value\":{\"__fixed__\":\"4.2875\"}},{\"recipient_key\":\"val2\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val2\",\"value\":{\"__fixed__\":\"12.8625\"}}],\"rewards\":{\"delegator_pool_reward\":{},\"developer_reward\":{},\"foundation_reward\":{\"foundation\":{\"__fixed__\":\"7.35\"}},\"validator_reward\":{\"val1\":{\"__fixed__\":\"4.2875\"},\"val2\":{\"__fixed__\":\"12.8625\"}}},\"state\":[{\"key\":\"currency.balances:foundation\",\"value\":{\"__fixed__\":\"39.24009\"}},{\"key\":\"currency.balances:mia\",\"value\":{\"__fixed__\":\"38.75\"}},{\"key\":\"currency.balances:val1\",\"value\":{\"__fixed__\":\"21.0450525\"}},{\"key\":\"currency.balances:val2\",\"value\":{\"__fixed__\":\"63.1351575\"}}],\"status\":1}"
+     "data": "{\"chi_used\":1213,\"events\":[],\"hash\":\"66c6173be9a4e63779d28e6a6b52fce4e34ee89e086cd15a92e5577a25033629\",\"result\":\"AssertionError('Not enough coins to send.')\",\"reward_records\":[{\"recipient_key\":\"foundation\",\"source_contract\":null,\"type\":\"foundation_reward\",\"value\":{\"__fixed__\":\"6.405\"}},{\"recipient_key\":\"val1\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val1\",\"value\":{\"__fixed__\":\"3.73625\"}},{\"recipient_key\":\"val2\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val2\",\"value\":{\"__fixed__\":\"11.20875\"}}],\"rewards\":{\"delegator_pool_reward\":{},\"developer_reward\":{},\"foundation_reward\":{\"foundation\":{\"__fixed__\":\"6.405\"}},\"validator_reward\":{\"val1\":{\"__fixed__\":\"3.73625\"},\"val2\":{\"__fixed__\":\"11.20875\"}}},\"state\":[{\"key\":\"currency.balances:foundation\",\"value\":{\"__fixed__\":\"35.95509\"}},{\"key\":\"currency.balances:mia\",\"value\":{\"__fixed__\":\"40.35\"}},{\"key\":\"currency.balances:val1\",\"value\":{\"__fixed__\":\"19.1813025\"}},{\"key\":\"currency.balances:val2\",\"value\":{\"__fixed__\":\"57.5439075\"}}],\"status\":1}"
     }
    ],
    "write_count": 4,
-   "writes_sha256": "418e4aa686af7e34ddd0a71201ccfdbc35c7b0b197d7687b52a78a06d0547cb5"
+   "writes_sha256": "ac64608bccc6aaa3ee3277ab3de966e3219be88ae3dd82d57e7ebe8a1981baa4"
   },
   {
-   "app_hash": "4a3637c91883f66419c103440076c969e0a77228b78e66427e3ba59b98f9ac66",
+   "app_hash": "ee3bf973c802387a679bcaee9723a3a518e48f41fba8c27e6d6948711c4c7c78",
    "height": 38,
    "txs": [
     {
      "case": "balance/pay_within_spendable",
      "code": 0,
-     "data": "{\"chi_used\":1299,\"events\":[{\"caller\":\"con_probe\",\"contract\":\"currency\",\"data\":{\"amount\":{\"__fixed__\":\"0.6\"}},\"data_indexed\":{\"from\":\"nia\",\"to\":\"recipient\"},\"event\":\"Transfer\",\"signer\":\"nia\"}],\"hash\":\"5d1e70804d989509f8597495b3c809d39fb95c8ff805e58698d65532b1927966\",\"result\":{\"__fixed__\":\"0.4\"},\"reward_records\":[{\"recipient_key\":\"foundation\",\"source_contract\":null,\"type\":\"foundation_reward\",\"value\":{\"__fixed__\":\"8.985\"}},{\"recipient_key\":\"val1\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val1\",\"value\":{\"__fixed__\":\"4.390150903127737674265315422112\"}},{\"recipient_key\":\"val2\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val2\",\"value\":{\"__fixed__\":\"13.170452709383213022795946266337\"}},{\"recipient_key\":\"dev\",\"source_contract\":\"con_probe\",\"type\":\"developer_reward\",\"value\":{\"__fixed__\":\"3.404396387489049302938738311549\"}}],\"rewards\":{\"delegator_pool_reward\":{},\"developer_reward\":{\"dev\":{\"__fixed__\":\"3.404396387489049302938738311549\"}},\"foundation_reward\":{\"foundation\":{\"__fixed__\":\"8.985\"}},\"validator_reward\":{\"val1\":{\"__fixed__\":\"4.390150903127737674265315422112\"},\"val2\":{\"__fixed__\":\"13.170452709383213022795946266337\"}}},\"state\":[{\"key\":\"currency.approvals:nia:con_probe\",\"value\":{\"__fixed__\":\"49.4\"}},{\"key\":\"currency.balances:dev\",\"value\":{\"__fixed__\":\"1010.784396387489049302938738311549\"}},{\"key\":\"currency.balances:foundation\",\"value\":{\"__fixed__\":\"48.22509\"}},{\"key\":\"currency.balances:nia\",\"value\":{\"__fixed__\":\"35.45\"}},{\"key\":\"currency.balances:recipient\",\"value\":{\"__fixed__\":\"0.6\"}},{\"key\":\"currency.balances:val1\",\"value\":{\"__fixed__\":\"25.435203403127737674265315422112\"}},{\"key\":\"currency.balances:val2\",\"value\":{\"__fixed__\":\"76.305610209383213022795946266337\"}}],\"status\":0}"
+     "data": "{\"chi_used\":1250,\"events\":[{\"caller\":\"con_probe\",\"contract\":\"currency\",\"data\":{\"amount\":{\"__fixed__\":\"0.6\"}},\"data_indexed\":{\"from\":\"nia\",\"to\":\"recipient\"},\"event\":\"Transfer\",\"signer\":\"nia\"}],\"hash\":\"5d1e70804d989509f8597495b3c809d39fb95c8ff805e58698d65532b1927966\",\"result\":{\"__fixed__\":\"0.4\"},\"reward_records\":[{\"recipient_key\":\"foundation\",\"source_contract\":null,\"type\":\"foundation_reward\",\"value\":{\"__fixed__\":\"7.5\"}},{\"recipient_key\":\"val1\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val1\",\"value\":{\"__fixed__\":\"3.533605523196495928011362373653\"}},{\"recipient_key\":\"val2\",\"source_contract\":null,\"type\":\"validator_reward\",\"validator_key\":\"val2\",\"value\":{\"__fixed__\":\"10.600816569589487784034087120959\"}},{\"recipient_key\":\"dev\",\"source_contract\":\"con_probe\",\"type\":\"developer_reward\",\"value\":{\"__fixed__\":\"3.365577907214016287954550505387\"}}],\"rewards\":{\"delegator_pool_reward\":{},\"developer_reward\":{\"dev\":{\"__fixed__\":\"3.365577907214016287954550505387\"}},\"foundation_reward\":{\"foundation\":{\"__fixed__\":\"7.5\"}},\"validator_reward\":{\"val1\":{\"__fixed__\":\"3.533605523196495928011362373653\"},\"val2\":{\"__fixed__\":\"10.600816569589487784034087120959\"}}},\"state\":[{\"key\":\"currency.approvals:nia:con_probe\",\"value\":{\"__fixed__\":\"49.4\"}},{\"key\":\"currency.balances:dev\",\"value\":{\"__fixed__\":\"1010.535577907214016287954550505387\"}},{\"key\":\"currency.balances:foundation\",\"value\":{\"__fixed__\":\"43.45509\"}},{\"key\":\"currency.balances:nia\",\"value\":{\"__fixed__\":\"37.9\"}},{\"key\":\"currency.balances:recipient\",\"value\":{\"__fixed__\":\"0.6\"}},{\"key\":\"currency.balances:val1\",\"value\":{\"__fixed__\":\"22.714908023196495928011362373653\"}},{\"key\":\"currency.balances:val2\",\"value\":{\"__fixed__\":\"68.144724069589487784034087120959\"}}],\"status\":0}"
     }
    ],
    "write_count": 7,
-   "writes_sha256": "5abb81f65865b51d52cb21adc8dc88b1ef9561e586f05a85a657f504c15b1e6f"
+   "writes_sha256": "c86fbab8945d7897ddfacaa41a72d69af0e50f950026b5681723e24ed25a2700"
   }
  ],
  "policy": "paid"
