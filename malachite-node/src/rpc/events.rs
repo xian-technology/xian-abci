@@ -13,7 +13,7 @@ pub(super) const MAX_PUBLISHERS: usize = 8;
 const MAX_SUBSCRIPTIONS: usize = 32;
 const MAX_REQUEST_BYTES: usize = 32 * 1024;
 const MAX_LAG_BLOCKS: u64 = 64;
-const SEND_TIMEOUT: Duration = Duration::from_secs(2);
+pub(super) const SEND_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(super) async fn upgrade<B: RpcBackend>(
     State(rpc): State<Arc<Rpc<B>>>,

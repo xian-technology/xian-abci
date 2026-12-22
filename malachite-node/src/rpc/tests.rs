@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::time::Instant;
 
 use axum::body::{Body, to_bytes};
 use axum::extract::Request;
@@ -17,7 +18,7 @@ struct TestChain {
     commits: Option<watch::Sender<u64>>,
     // Block and transaction reads wait for a permit here.
     held_reads: Option<Arc<Semaphore>>,
-    started_reads: std::sync::atomic::AtomicUsize,
+    read_starts: std::sync::Mutex<Vec<Instant>>,
     protocol: Option<crate::protocol::ProtocolInfo>,
     // Size of the transaction in every block, or a small default.
     tx_bytes: usize,
@@ -25,8 +26,7 @@ struct TestChain {
 
 impl TestChain {
     async fn stored_read(&self) {
-        self.started_reads
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.read_starts.lock().unwrap().push(Instant::now());
         if let Some(gate) = &self.held_reads {
             gate.acquire().await.unwrap().forget();
         }
@@ -597,10 +597,7 @@ async fn stored_block_reads_share_one_bounded_set_of_slots_with_commits() {
     })
     .await
     .expect("every held block or transaction read holds a slot");
-    let started = rpc
-        .backend
-        .started_reads
-        .load(std::sync::atomic::Ordering::Relaxed);
+    let started = rpc.backend.read_starts.lock().unwrap().len();
     assert_eq!(started, MAX_BLOCK_READS, "reads that hold blocks in memory");
     for method in [
         "block",
@@ -1243,16 +1240,27 @@ async fn few_subscribers_hold_a_converted_block_at_the_same_time() {
     let commits = watch::Sender::new(9);
     let backend = Arc::new(TestChain {
         commits: Some(commits.clone()),
-        tx_bytes: 8 * 1024 * 1024,
+        tx_bytes: 1024 * 1024,
         ..TestChain::default()
     });
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}/websocket", listener.local_addr().unwrap());
+    // Fixed small buffers on both ends: a block never fits, on any system.
+    let small_socket = || {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.set_send_buffer_size(16 * 1024).unwrap();
+        socket.set_recv_buffer_size(16 * 1024).unwrap();
+        socket
+    };
+    let listener = small_socket();
+    listener.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let listener = listener.listen(16).unwrap();
+    let address = listener.local_addr().unwrap();
+    let url = format!("ws://{address}/websocket");
     let server = tokio::spawn(serve(listener, Arc::clone(&backend)));
     // These clients read their subscription reply and then nothing.
     let mut sockets = Vec::new();
     for _ in 0..12 {
-        let (mut socket, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+        let stream = small_socket().connect(address).await.unwrap();
+        let (mut socket, _) = tokio_tungstenite::client_async(&url, stream).await.unwrap();
         let command = json!({"jsonrpc": "2.0", "id": 1, "method": "subscribe",
             "params": {"query": "xian.event='NewBlock'"}});
         socket
@@ -1263,10 +1271,21 @@ async fn few_subscribers_hold_a_converted_block_at_the_same_time() {
         sockets.push(socket);
     }
     commits.send_replace(10);
-    tokio::time::sleep(Duration::from_millis(1500)).await;
-    let started = backend
-        .started_reads
-        .load(std::sync::atomic::Ordering::Relaxed);
-    assert_eq!(started, 8, "subscribers holding a block");
+    let starts = timeout(Duration::from_secs(60), async {
+        loop {
+            let starts = backend.read_starts.lock().unwrap().clone();
+            if starts.len() == sockets.len() {
+                return starts;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("a dropped subscriber frees its place for the next one");
+    // A place is free only once a client that does not read has been dropped.
+    for (holder, next) in starts.iter().zip(&starts[events::MAX_PUBLISHERS..]) {
+        let waited = next.duration_since(*holder);
+        assert!(waited >= events::SEND_TIMEOUT, "waited only {waited:?}");
+    }
     server.abort();
 }
