@@ -180,6 +180,8 @@ def test_simulation_distinguishes_query_and_payload_failures(tmp_path):
                 encode(dict(payment(), nonce=True)),
                 encode(dict(payment(), nonce=-1)),
                 encode(dict(payment(), kwargs=[])),
+                encode(dict(payment(), kwargs={"__fixed__": "1.5"})),
+                encode(dict(payment(), kwargs={"__time__": [2026, 11, 15]})),
                 raw.ljust(131073),
             ]:
                 response = await chain.query(ROUTE, body)
