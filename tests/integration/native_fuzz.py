@@ -1032,7 +1032,10 @@ class History:
         if reply.code != 0 or json.loads(reply.value)["status"] != 0:
             return None
         payload["chi_supplied"] = json.loads(reply.value)["chi_used"]
-        txs[0] = actor.sign(payload, self.rng)
+        try:
+            txs[0] = actor.sign(payload, self.rng)
+        except ValueError:
+            return None  # Another field was made unsignable on purpose.
         return txs[0], payload["chi_supplied"], f"{payload['contract']}.{payload['function']}"
 
     def compare_supply(self, exact, txs, results):
