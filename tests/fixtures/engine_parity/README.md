@@ -454,3 +454,11 @@ with the con_probe record it accounts for the unchanged 3.98 XIAN credit.
   eight block files, `simulations.json` and `contract_views.json` are
   unchanged (readonly calls now run under the protocol of a committed
   schedule, which the corpus installs before simulating).
+
+### Execution revision 23 and admission revision 11
+
+Two captures under distinct Python hash seeds matched, for these fixtures and
+for `tests/fixtures/golden`. Annotated arguments and long literals are charged
+by size, which adds 1 chi to 32 recorded calls. Fees, rewards, balances and
+hashes follow from that, and the node genesis names the new revisions. Every
+status, event, error and other write is unchanged.
