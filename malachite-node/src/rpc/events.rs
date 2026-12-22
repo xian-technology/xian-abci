@@ -87,7 +87,7 @@ async fn command(
     height: u64,
 ) -> Result<(), RpcError> {
     let request = match serde_json::from_str::<JsonRequest>(message) {
-        Ok(request) if request.jsonrpc == "2.0" && valid_id(&request.id) => request,
+        Ok(request) if request.is_valid() => request,
         _ => {
             return send_reply(
                 socket,
@@ -102,7 +102,7 @@ async fn command(
         }
     };
     let result = update_subscriptions(&request, subscriptions, height).map(|()| json!({}));
-    send_reply(socket, request.id, result).await
+    send_reply(socket, request.id.0, result).await
 }
 
 fn update_subscriptions(
@@ -112,7 +112,7 @@ fn update_subscriptions(
 ) -> Result<(), RpcError> {
     match request.method.as_str() {
         "subscribe" | "unsubscribe" => {
-            let query = text_param(&request.params, "query")?
+            let query = text_param(&request.params.0, "query")?
                 .ok_or_else(|| RpcError::invalid("subscription query is required"))?;
             if request.method == "unsubscribe" {
                 subscriptions.remove(&query);
@@ -125,7 +125,7 @@ fn update_subscriptions(
             subscriptions.insert(
                 query,
                 Subscription {
-                    id: request.id.clone(),
+                    id: request.id.0.clone(),
                     filter,
                     after_height: height,
                 },

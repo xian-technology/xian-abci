@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use axum::body::{Body, to_bytes};
 use axum::extract::Request;
 use axum::http::{HeaderValue, Method, Uri};
@@ -1184,4 +1186,31 @@ async fn protocol_gauges_follow_the_application_schedule() {
     // Without an application answer the gauges are absent, not zero.
     let output = read(metrics_router(Arc::new(TestChain::default())), "/metrics").await;
     assert!(!output.contains("xian_protocol"));
+}
+
+#[tokio::test]
+async fn requests_take_only_a_few_flat_parameters() {
+    let send = |id: Value, params: Value| {
+        call(json_request(
+            json!({"jsonrpc": "2.0", "id": id, "method": "health", "params": params}),
+        ))
+    };
+    let flat = json!({"a": 1, "b": -1, "c": 1.5, "d": "x", "e": null, "f": true, "height": "9"});
+    assert_eq!(send(json!(4), flat).await["result"], json!({}));
+    let many: serde_json::Map<_, _> = (0..17).map(|n| (n.to_string(), json!(n))).collect();
+    let form = Request::post("/health")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(
+            (0..17).map(|n| format!("{n}=x&")).collect::<String>(),
+        ))
+        .unwrap();
+    for refused in [
+        send(json!(4), json!({"x": [0]})).await,
+        send(json!(4), json!({"x": {}})).await,
+        send(json!([0]), json!({})).await,
+        send(json!(4), Value::Object(many)).await,
+        call(form).await,
+    ] {
+        assert!(refused["error"]["code"].is_number(), "{refused}");
+    }
 }

@@ -1,5 +1,4 @@
 //! HTTP and JSON-RPC compatibility for existing Xian clients.
-use std::collections::BTreeMap;
 use std::future::{Future, ready};
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,7 +11,7 @@ use axum::routing::{get, post};
 use axum::{Form, Json, Router};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, SemaphorePermit, watch};
 use tokio::time::timeout;
@@ -23,7 +22,10 @@ use crate::store::tx_hash as hash_bytes;
 mod committed;
 mod event_filter;
 mod events;
+mod params;
 mod wire;
+
+use params::{FlatParams, Params, Scalar};
 pub use wire::{Block, BlockHeader, ExecutionResult, NodeStatus, Tx, TxReceipt};
 use wire::{hash_hex, header_height};
 pub(crate) use wire::{project_block_meta, project_header};
@@ -179,7 +181,6 @@ pub trait RpcBackend: Send + Sync + 'static {
 }
 
 type RpcReply = (StatusCode, Json<Value>);
-type Params = Map<String, Value>;
 
 pub struct SubmissionPermit {
     _slot: OwnedSemaphorePermit,
@@ -608,18 +609,18 @@ fn reply(id: Value, result: Result<Value, RpcError>) -> RpcReply {
 struct JsonRequest {
     jsonrpc: String,
     #[serde(default)]
-    id: Value,
+    id: Scalar,
     method: String,
     #[serde(default)]
-    params: Params,
+    params: FlatParams,
 }
 
 async fn json_rpc<B: RpcBackend>(
     State(rpc): State<Arc<Rpc<B>>>,
-    json_body: Result<Json<Value>, JsonRejection>,
+    json_body: Result<Json<JsonRequest>, JsonRejection>,
 ) -> RpcReply {
-    let Json(body) = match json_body {
-        Ok(body) => body,
+    let Json(request) = match json_body {
+        Ok(request) => request,
         Err(error) => {
             let code = if error.status() == StatusCode::BAD_REQUEST {
                 -32700
@@ -629,21 +630,20 @@ async fn json_rpc<B: RpcBackend>(
             return RpcError::new(code, "Invalid request", error.body_text()).reply(Value::Null);
         }
     };
-    let request = match serde_json::from_value::<JsonRequest>(body) {
-        Ok(request) if request.jsonrpc == "2.0" && valid_id(&request.id) => request,
-        _ => {
-            return RpcError::new(-32600, "Invalid request", "expected a JSON-RPC 2.0 request")
-                .reply(Value::Null);
-        }
-    };
+    if !request.is_valid() {
+        return RpcError::new(-32600, "Invalid request", "expected a JSON-RPC 2.0 request")
+            .reply(Value::Null);
+    }
     let result = rpc
-        .dispatch(&request.method, &request.params, Encoding::Json)
+        .dispatch(&request.method, &request.params.0, Encoding::Json)
         .await;
-    reply(request.id, result)
+    reply(request.id.0, result)
 }
 
-fn valid_id(id: &Value) -> bool {
-    id.is_null() || id.is_string() || id.is_number()
+impl JsonRequest {
+    fn is_valid(&self) -> bool {
+        self.jsonrpc == "2.0" && !self.id.0.is_boolean()
+    }
 }
 
 async fn http_rpc<B: RpcBackend>(
@@ -684,18 +684,15 @@ async fn http_rpc<B: RpcBackend>(
 }
 
 async fn http_params(request: Request) -> Result<Params, RpcError> {
-    let Query(mut params) = Query::<BTreeMap<String, String>>::try_from_uri(request.uri())
+    let Query(FlatParams(mut params)) = Query::<FlatParams>::try_from_uri(request.uri())
         .map_err(|error| RpcError::invalid(error.body_text()))?;
     if request.method() == Method::POST && has_form_content_type(&request) {
-        let Form(form) = Form::<BTreeMap<String, String>>::from_request(request, &())
+        let Form(FlatParams(form)) = Form::<FlatParams>::from_request(request, &())
             .await
             .map_err(|error| RpcError::invalid(error.body_text()))?;
         params.extend(form);
     }
-    Ok(params
-        .into_iter()
-        .map(|(key, value)| (key, Value::String(value)))
-        .collect())
+    Ok(params)
 }
 
 fn has_form_content_type(request: &Request) -> bool {
