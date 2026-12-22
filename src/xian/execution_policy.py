@@ -28,7 +28,7 @@ VM_EXECUTION_MODE = "xian_vm_v2"
 # node calls in xian_vm_core. The VM bumps it whenever any of that changes
 # signature or semantics; the node starts only on an exact match. Not part of
 # the chain's execution schedule.
-VM_HOST_API_REVISION = "xvm-host-api-1"
+VM_HOST_API_REVISION = "xvm-host-api-2"
 EXECUTION_POLICY_KEY = "__execution_policy"
 LATEST_BLOCK_KEY = "__latest_block"
 GOVERNANCE_CONTRACT = "governance"

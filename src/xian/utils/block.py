@@ -12,6 +12,9 @@ from xian.constants import Constants as c
 from xian.log_safety import error_fields
 from xian.state_root import exported_nonce_items
 
+# The FinalizeBlock event that carries the block's own receipt (vm-core
+# ``chain_record``): what the chain itself changed, as receipt JSON.
+SYSTEM_RECEIPT_EVENT = "SystemReceipt"
 LATEST_BLOCK_DEFAULT = {"hash": "", "height": 0, "nanos": 0}
 LATEST_BLOCK_READ_RETRIES = 8
 LATEST_BLOCK_READ_RETRY_DELAY_SECONDS = 0.01

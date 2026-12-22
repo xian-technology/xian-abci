@@ -87,6 +87,13 @@ worker scheduling. The worker must exit before cancellation rolls back
 the overlay and staged root. Only the session holds the detached writes
 while the driver serves the committed parent.
 
+What the chain itself changes in a block is in no transaction receipt:
+penalties, epoch rebalances, time records, governed patches and the node's own
+records. FinalizeBlock returns it as one `SystemReceipt` event whose `data`
+attribute is a receipt with `events` and `state`. Both applications take it
+from the VM overlay, and the indexer projects it after the block's
+transactions and patches.
+
 Each proposal and finalization pass creates a new admission context for
 the current account registry, fee policy and sender nonces. Batch input
 preparation can reuse exact wire documents without reusing a decision.

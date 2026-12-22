@@ -18,7 +18,7 @@ class BdsTransactionPayload:
     tx_result: dict[str, Any]
 
 
-SPOOL_FORMAT_VERSION = 3
+SPOOL_FORMAT_VERSION = 4
 
 
 def _protocol(value) -> int:
@@ -37,6 +37,8 @@ class BdsBlockPayload:
     transactions: list[BdsTransactionPayload] = field(default_factory=list)
     state_patches: list[dict[str, Any]] = field(default_factory=list)
     state_patch_hash: str | None = None
+    # What the chain itself changed: the "events" and "state" of a receipt.
+    system_receipt: dict[str, Any] | None = None
 
     def __post_init__(self):
         _protocol(self.protocol)
@@ -59,6 +61,7 @@ class BdsBlockPayload:
             ],
             "state_patches": _canonical_json_value(self.state_patches),
             "state_patch_hash": self.state_patch_hash,
+            "system_receipt": _canonical_json_value(self.system_receipt),
         }
 
     @classmethod
@@ -81,4 +84,5 @@ class BdsBlockPayload:
             ],
             state_patches=decode_wire_numbers(data.get("state_patches", [])),
             state_patch_hash=data.get("state_patch_hash"),
+            system_receipt=decode_wire_numbers(data["system_receipt"]),
         )

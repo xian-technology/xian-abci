@@ -177,6 +177,37 @@ class _StateWrite(NamedTuple):
     origin: str
 
 
+def _system_transaction(payload: BdsBlockPayload, tx_index: int) -> BdsTransactionPayload:
+    """The pseudo-transaction of what the chain itself changed in a block.
+
+    The receipt repeats the changes of the block's patches. Those are indexed
+    from their bundles, which say which patch made them.
+    """
+    patched = {
+        (change["key"], _jsonb_param(change["value"]))
+        for execution in payload.state_patches
+        for change in execution.get("changes", [])
+    }
+    receipt = payload.system_receipt
+    call = {"sender": "sys", "nonce": 0, "contract": "SYSTEM", "function": "SYSTEM", "kwargs": {}}
+    return BdsTransactionPayload(
+        tx_index=tx_index,
+        envelope={"kind": "system"},
+        payload=call,
+        tx_result={
+            "hash": f"SYSTEM_{payload.block_meta['height']}",
+            "status": 0,
+            "chi_used": 0,
+            "events": receipt["events"],
+            "state": [
+                change
+                for change in receipt["state"]
+                if (change["key"], _jsonb_param(change["value"])) not in patched
+            ],
+        },
+    )
+
+
 async def _write_state_changes(
     connection,
     block_meta: dict[str, Any],
@@ -1100,9 +1131,9 @@ class BDS:
                 tx=tx,
             )
 
+        # RPC can preserve sparse positions when a transaction has no receipt.
+        patch_tx_index = max((tx.tx_index for tx in payload.transactions), default=-1) + 1
         if state_patches:
-            # RPC can preserve sparse positions when a transaction has no receipt.
-            patch_tx_index = max((tx.tx_index for tx in payload.transactions), default=-1) + 1
             await self._persist_state_patches(
                 connection,
                 block_meta=payload.block_meta,
@@ -1112,6 +1143,22 @@ class BDS:
                 state_patch_hash=payload.state_patch_hash
                 or f"STATE_PATCH_{payload.block_meta['height']}",
                 tx_index=patch_tx_index,
+            )
+
+        if payload.system_receipt is not None:
+            # Its values are the block's final ones, so it comes last.
+            system = _system_transaction(payload, patch_tx_index + bool(state_patches))
+            await connection.execute(
+                sql.insert_transaction(),
+                *self._transaction_values(payload.block_meta, created_at, system),
+            )
+            await self._project_transaction(
+                connection,
+                block_meta=payload.block_meta,
+                block_time=created_at,
+                batches=batches,
+                tx=system,
+                origin="system",
             )
 
         await batches.flush(connection)
@@ -1198,6 +1245,7 @@ class BDS:
         block_time: datetime,
         batches: _BlockProjectionBatches,
         tx: BdsTransactionPayload,
+        origin: str = "transaction",
     ) -> None:
         tx_result = tx.tx_result
         payload = tx.payload
@@ -1224,7 +1272,7 @@ class BDS:
                 write_index,
                 postgres_text(change["key"]),
                 _jsonb_param(change["value"]),
-                "transaction",
+                origin,
             )
             for write_index, change in enumerate(tx_result["state"])
         )

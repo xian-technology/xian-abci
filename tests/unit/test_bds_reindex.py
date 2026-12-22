@@ -8,9 +8,10 @@ from types import SimpleNamespace
 from unittest import mock
 
 from contracting.storage.driver import Driver
+from schedule_support import genesis_schedule, genesis_schedule_text
+from xian_runtime_types.encoding import decode_wire_numbers
 
 from xian.constants import Constants
-from schedule_support import genesis_schedule, genesis_schedule_text
 from xian.services.bds.bds import BDS
 from xian.services.bds.payloads import BdsBlockPayload
 from xian.services.bds.reindex import (
@@ -345,6 +346,46 @@ class BdsReindexerTests(unittest.IsolatedAsyncioTestCase):
         payload = await reindexer.build_payload(4)
 
         self.assertEqual(payload.transactions, [])
+
+    async def test_the_system_receipt_of_a_block_reaches_the_index(self):
+        stake = {"__fixed__": "9007199254740993.5"}
+        receipt = {
+            "events": [{"contract": "currency", "event": "Transfer", "data": {"amount": stake}}],
+            "state": [{"key": "validators.statuses:abc", "value": "jailed"}],
+        }
+
+        empty = {"height": "12", "app_hash": base64.b64encode(b"a" * 32).decode()}
+
+        def results(receipt):
+            attribute = {"key": "data", "value": json.dumps(receipt), "index": False}
+            event = {"type": "SystemReceipt", "attributes": [attribute]}
+            return {**empty, "finalize_block_events": [event]}
+
+        source = _FakeBlockSource()
+        source.blocks[12] = {
+            "block_id": {"hash": "BLOCK-12"},
+            "block": {"header": {"height": "12", "time": "2026-01-01T00:00:12Z"}},
+        }
+        source.block_results_map[12] = results(receipt)
+        reindexer = BdsReindexer(
+            bds=_FakeBds(indexed_height=0),
+            block_source=source,
+            state_patch_manager=_FakeStatePatchManager(),
+        )
+
+        payload = await reindexer.build_payload(12)
+
+        self.assertEqual(payload.system_receipt, decode_wire_numbers(receipt))
+        spooled = json.loads(json.dumps(payload.to_spool_dict()))
+        self.assertEqual(BdsBlockPayload.from_spool_dict(spooled), payload)
+
+        source.block_results_map[12] = empty
+        self.assertIsNone((await reindexer.build_payload(12)).system_receipt)
+
+        changed = {**receipt, "state": [{"key": "validators.statuses:abc", "value": "active"}]}
+        with self.assertRaisesRegex(ValueError, "system receipt mismatch"):
+            reindexer._verify_finalized_results(12, results(receipt), results(changed))
+        reindexer._verify_finalized_results(12, results(receipt), results(receipt))
 
     async def test_build_payload_rejects_tx_result_count_mismatch(self):
         source = _FakeBlockSource()

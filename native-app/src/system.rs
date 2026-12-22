@@ -48,6 +48,7 @@ pub fn before<'a>(
         baseline: validators::Baseline::read(view)?,
         required: 0,
     };
+    view.record_chain(true);
     evidence::apply(&host, &req.misbehavior, parent_nanos)?;
     if checkpoints_due(|key| get(view, key), height)? {
         host.run(
@@ -67,6 +68,7 @@ pub fn before<'a>(
             format!("stake-time-anchor-batch:{height}"),
         )?;
     }
+    view.record_chain(false);
     Ok(host)
 }
 
@@ -145,6 +147,7 @@ impl System<'_> {
         self,
         patches: &crate::patches::Inventory,
     ) -> Result<(Vec<ValidatorUpdate>, ConsensusParams)> {
+        self.view.record_chain(true);
         self.finish_queues()?;
         let updates = self.baseline.stage(self.view)?;
         let retention = patches.apply(self.view, self.height, self.meta)?;

@@ -182,6 +182,10 @@ Indexed state and token queries:
 - `/state_for_tx/<hash>`
 - `/state_for_block/<height-or-hash>`
 
+Changes the chain makes itself (penalties, epoch rebalances, time records,
+patch and protocol-change records) have `origin_type` `system` and the hash
+`SYSTEM_<height>`.
+
 State-patch queries:
 
 - `/state_patches`

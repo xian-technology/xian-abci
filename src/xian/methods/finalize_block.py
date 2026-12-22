@@ -17,6 +17,7 @@ from xian.methods._stake_time import maybe_process_time_anchors
 from xian.methods._time_checkpoints import maybe_process_time_checkpoints
 from xian.methods.batch_admission import admit_decided
 from xian.utils.block import (
+    SYSTEM_RECEIPT_EVENT,
     get_nanotime_from_block_time,
 )
 from xian.utils.encoding import (
@@ -511,6 +512,12 @@ class _BlockHost:
         response.validator_updates.extend(validators)
         response.consensus_param_updates.CopyFrom(consensus)
         response.app_hash = self.app.merkle_root_hash
+
+    def system_receipt(self, response, receipt):
+        """Publish what the chain itself changed: no transaction receipt has it."""
+        response.events.append(
+            Event(type=SYSTEM_RECEIPT_EVENT, attributes=[EventAttribute(key="data", value=receipt)])
+        )
 
 
 def _require_block_protocol(self, height: int) -> None:
