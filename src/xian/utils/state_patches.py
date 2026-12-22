@@ -31,9 +31,17 @@ from xian.fee_policy import (
 )
 from xian.runtime_features import require_runtime_feature_support, runtime_feature_change
 from xian.utils.encoding import hash_bytes
+from xian.validator_keys import CONSENSUS_VALIDATORS_KEY
 
 STATE_PATCH_BUNDLE_VERSION = 1
 DEFAULT_GOVERNANCE_CONTRACT = GOVERNANCE_CONTRACT
+# Records only the node writes, or that are fixed at genesis.
+NODE_KEYS = {
+    EXECUTION_POLICY_KEY: "patch the protected execution policy",
+    "validators.consensus_key_type": "change the validator authority suite",
+    CONSENSUS_VALIDATORS_KEY: "patch the node's consensus validator record",
+    EVIDENCE_POLICY_KEY: "patch the protected evidence policy",
+}
 PATCH_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{2,127}$")
 
 
@@ -105,12 +113,8 @@ def _validate_patch_key(bundle_file: Path, key: str) -> None:
         )
     if key.startswith("_accounts.") and key != POLICY_KEY:
         raise ValueError(f"{bundle_file} cannot patch account registry records or code")
-    if key == EXECUTION_POLICY_KEY:
-        raise ValueError(f"{bundle_file} cannot patch the protected execution policy")
-    if key == "validators.consensus_key_type":
-        raise ValueError(f"{bundle_file} cannot change the validator authority suite")
-    if key == EVIDENCE_POLICY_KEY:
-        raise ValueError(f"{bundle_file} cannot patch the protected evidence policy")
+    if key in NODE_KEYS:
+        raise ValueError(f"{bundle_file} cannot {NODE_KEYS[key]}")
     if key.endswith(".__code__"):
         raise ValueError(f"{bundle_file} cannot patch __code__ directly; use __source__")
     if key.endswith(f".{XIAN_VM_V1_IR_KEY}"):

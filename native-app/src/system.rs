@@ -4,7 +4,7 @@ pub(crate) mod evidence;
 mod retention;
 #[cfg(test)]
 pub(crate) mod tests;
-mod validators;
+pub(crate) mod validators;
 
 use crate::wire::{ConsensusParams, RequestFinalizeBlock, ValidatorUpdate};
 use anyhow::{Context, Result, anyhow, bail, ensure};

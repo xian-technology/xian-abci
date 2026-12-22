@@ -121,7 +121,8 @@ This file records the runtime properties that must hold before an
   selection preserves the last effective nonempty consensus set.
 - Node-managed `validators.__consensus__` records that effective set in the
   same committed state and app hash as the block. Contracts cannot declare
-  this reserved metadata name or write it through foreign state access.
+  this reserved metadata name or write it through foreign state access, and
+  no state patch may write it.
 ## Validator Penalties And Queries
 
 - The agreed block's duplicate-vote penalties are applied before user

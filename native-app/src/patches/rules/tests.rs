@@ -20,6 +20,7 @@ fn protected_keys_and_source_artifacts_are_excluded() {
         "_accounts.records:alice",
         "_accounts.__source__",
         "validators.consensus_key_type",
+        "validators.__consensus__",
         "__execution_policy",
         "__evidence_policy",
         "__runtime_features.matrict",

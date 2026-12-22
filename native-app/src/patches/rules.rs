@@ -9,6 +9,7 @@ use crate::{
     system::{
         evidence::{PERIOD, required},
         get,
+        validators::CONSENSUS,
     },
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -28,7 +29,7 @@ fn storable(key: &str) -> Result<()> {
 }
 
 fn protected(key: &str) -> bool {
-    matches!(key, EXECUTION | SUITE | "__evidence_policy")
+    matches!(key, EXECUTION | SUITE | CONSENSUS | "__evidence_policy")
         || matrict::protected(key)
         || (key.starts_with("_accounts.") && key != POLICY_KEY)
 }
