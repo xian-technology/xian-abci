@@ -232,7 +232,7 @@ impl Store {
             if let Some(saved) = saved {
                 ensure!(
                     saved == binding,
-                    "node identity differs from initialized node"
+                    "this home was first started with another peer identity or validator role; use a fresh home"
                 );
             } else {
                 ensure!(

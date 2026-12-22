@@ -17,19 +17,19 @@ from xian.state_root import merkle_root_from_items
 
 LOCAL = policy.ScheduleLimits(min_lead_blocks=20, cancel_cutoff_blocks=5)
 LEGACY_POLICY = {
-    "execution_revision": "xvm-execution-22",
+    "execution_revision": "xvm-execution-23",
     "gas_schedule": "xvm-gas-8",
     "bytecode_version": "xvm-2",
     "set_codec": "xian-set-1",
-    "compiler_admission_revision": "xian-admission-10",
+    "compiler_admission_revision": "xian-admission-11",
     "tx_admission_revision": "xian-fastpath-admission-6",
     "account_authorization_revision": "xian-account-authorization-3",
 }
 P1_TEXT = (
     '{"version":1,"min_lead_blocks":20,"cancel_cutoff_blocks":5,"entries":[{"from_height":1,'
-    '"protocol":1,"components":{"execution_revision":"xvm-execution-22","gas_schedule":'
+    '"protocol":1,"components":{"execution_revision":"xvm-execution-23","gas_schedule":'
     '"xvm-gas-8","bytecode_version":"xvm-2","set_codec":"xian-set-1",'
-    '"compiler_admission_revision":"xian-admission-10","tx_admission_revision":'
+    '"compiler_admission_revision":"xian-admission-11","tx_admission_revision":'
     '"xian-fastpath-admission-6","account_authorization_revision":'
     '"xian-account-authorization-3","state_root":"xian-state-root-v4"}}]}'
 )
@@ -410,7 +410,7 @@ def test_startup_requires_the_launch_protocol_and_matching_compiler():
             compiler_version=lambda: {"admission_revisions": {"xian_vm_v2": revision}}
         )
 
-    execution_engine.validate_admission_runtimes(info, compiler=compiler("xian-admission-10"))
+    execution_engine.validate_admission_runtimes(info, compiler=compiler("xian-admission-11"))
     for previous in ("xian-admission-9", None):
         with pytest.raises(ValueError, match="compiler admission"):
             execution_engine.validate_admission_runtimes(info, compiler=compiler(previous))
@@ -421,4 +421,4 @@ def test_installed_native_runtime_runs_the_launch_protocol():
 
     runtime = build_vm_runtime()
     assert 1 in runtime.runtime_info["supported_protocols"]
-    assert xian_vm_core.protocol_components(1)["execution_revision"] == "xvm-execution-22"
+    assert xian_vm_core.protocol_components(1)["execution_revision"] == "xvm-execution-23"

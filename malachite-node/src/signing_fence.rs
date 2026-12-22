@@ -137,7 +137,7 @@ impl SigningFence {
             }
             ensure!(
                 (height, round, step as u8) > watermark(&table)?,
-                "refusing a stale consensus signature"
+                "refusing a stale consensus signature; the same key may be running on another node"
             );
             table.insert(step as u8, (height, round, &digest))?;
         }
