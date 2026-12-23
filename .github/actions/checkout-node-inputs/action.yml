@@ -21,7 +21,7 @@ runs:
       uses: actions/checkout@v7
       with:
         repository: xian-technology/xian-contracts
-        ref: dfd903272b1906c4e03317d783fca6d2fb2b8540
+        ref: 552c3d6cf20db1fbdf8687db1910b99be32469a2
         path: xian-contracts
 
     - name: Check out xian-stack
