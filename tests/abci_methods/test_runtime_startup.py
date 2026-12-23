@@ -6,7 +6,7 @@ import pytest
 from xian.runtime_features import RuntimeFeatureUnsupportedError
 from xian.utils.block import (
     get_latest_block_height,
-    set_latest_block,
+    write_latest_block,
     stage_latest_block,
 )
 from xian.xian_abci import (
@@ -149,12 +149,7 @@ class RuntimeStartupTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_startup_uses_authoritative_marker_when_mirror_repair_fails(self):
         storage_home = self.app.client.raw_driver.storage_home
-        set_latest_block(
-            block_hash=bytes.fromhex("99" * 32),
-            height=13,
-            nanos=1300,
-            storage_home=storage_home,
-        )
+        write_latest_block({"hash": "99" * 32, "height": 13, "nanos": 1300}, storage_home)
         from xian.evidence_policy import EVIDENCE_POLICY_KEY, EvidencePolicy
 
         self.app.client.raw_driver.set(

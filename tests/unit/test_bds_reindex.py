@@ -19,8 +19,7 @@ from xian.services.bds.reindex import (
     MalachiteRpcClient,
     ReindexPlan,
     _verified_archive_height,
-    datetime_to_nanos,
-    parse_rfc3339_nano,
+    _rpc_timestamp,
     resolve_rpc_url,
     run_bds_reindex,
 )
@@ -525,33 +524,17 @@ class BdsReindexerTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(is_indexable({"status": 0, "state": [], "chi_used": 0}))
 
 
-class ParseRfc3339NanoTests(unittest.TestCase):
-    def test_parses_z_suffix_without_fraction(self):
-        parsed = parse_rfc3339_nano("2026-01-01T00:00:04Z")
-
-        self.assertEqual(parsed.isoformat(), "2026-01-01T00:00:04+00:00")
-
-    def test_truncates_nanosecond_fraction(self):
-        parsed = parse_rfc3339_nano("2026-01-01T00:00:04.123456789Z")
-
-        self.assertEqual(parsed.microsecond, 123456)
-
-    def test_parses_explicit_positive_offset(self):
-        parsed = parse_rfc3339_nano("2026-01-01T02:00:04.5+02:00")
-
-        self.assertEqual(parsed.isoformat(), "2026-01-01T00:00:04.500000+00:00")
-
-    def test_parses_explicit_negative_offset(self):
-        parsed = parse_rfc3339_nano("2025-12-31T22:00:04.25-02:00")
-
-        self.assertEqual(parsed.isoformat(), "2026-01-01T00:00:04.250000+00:00")
-
-    def test_datetime_to_nanos_round_trips(self):
-        parsed = parse_rfc3339_nano("2026-01-01T00:00:04.123456Z")
-
-        nanos = datetime_to_nanos(parsed)
-
-        self.assertEqual(nanos, 1767225604123456000)
+class RpcTimestampTests(unittest.TestCase):
+    def test_reads_fractions_and_offsets_as_utc_nanoseconds(self):
+        whole = 1_767_225_604_000_000_000
+        for text, fraction in {
+            "2026-01-01T00:00:04Z": 0,
+            "2026-01-01T00:00:04.123456789Z": 123_456_789,
+            "2026-01-01T02:00:04.5+02:00": 500_000_000,
+            "2025-12-31T22:00:04.25-02:00": 250_000_000,
+        }.items():
+            with self.subTest(text):
+                self.assertEqual(_rpc_timestamp(text).ToNanoseconds(), whole + fraction)
 
 
 class MalachiteRpcClientTests(unittest.IsolatedAsyncioTestCase):

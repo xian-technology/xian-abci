@@ -19,8 +19,6 @@ from xian.utils.block import (
     get_latest_block_height,
     get_latest_block_nanos,
     reconcile_latest_block,
-    set_latest_block,
-    set_latest_block_hash,
     stage_latest_block,
     try_write_latest_block,
     write_latest_block,
@@ -40,16 +38,11 @@ class LatestBlockUtilsTests(unittest.TestCase):
 
         self.assertEqual(latest_block, LATEST_BLOCK_DEFAULT)
 
-    def test_set_latest_block_updates_all_fields(self):
+    def test_write_latest_block_updates_all_fields(self):
         with TemporaryDirectory() as tmpdir:
             storage_home = Path(tmpdir)
 
-            set_latest_block(
-                block_hash=bytes.fromhex("ab" * 32),
-                height=27,
-                nanos=123456789,
-                storage_home=storage_home,
-            )
+            write_latest_block({"hash": "ab" * 32, "height": 27, "nanos": 123456789}, storage_home)
 
             latest_block = json.loads(
                 (storage_home / "__latest_block.json").read_text(encoding="utf-8")
@@ -61,24 +54,6 @@ class LatestBlockUtilsTests(unittest.TestCase):
             )
             self.assertEqual(get_latest_block_height(storage_home), 27)
             self.assertEqual(get_latest_block_nanos(storage_home), 123456789)
-
-    def test_partial_update_preserves_other_latest_block_fields(self):
-        with TemporaryDirectory() as tmpdir:
-            storage_home = Path(tmpdir)
-
-            set_latest_block(
-                block_hash=bytes.fromhex("12" * 32),
-                height=5,
-                nanos=999,
-                storage_home=storage_home,
-            )
-            set_latest_block_hash(bytes.fromhex("34" * 32), storage_home)
-            self.assertEqual(
-                get_latest_block_hash(storage_home),
-                bytes.fromhex("34" * 32),
-            )
-            self.assertEqual(get_latest_block_height(storage_home), 5)
-            self.assertEqual(get_latest_block_nanos(storage_home), 999)
 
     def test_read_retries_after_transient_partial_json(self):
         with TemporaryDirectory() as tmpdir:

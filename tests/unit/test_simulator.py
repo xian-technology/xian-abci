@@ -24,7 +24,7 @@ from xian.simulator import (
     _estimated_transaction_size,
     estimate_chi_supply,
 )
-from xian.utils.block import set_latest_block_nanos
+from xian.utils.block import write_latest_block
 from xian.utils.tx import transaction_bytes
 
 
@@ -78,7 +78,7 @@ class SimulatorTests(unittest.TestCase):
         with TemporaryDirectory() as tmpdir:
             storage_home = Path(tmpdir)
             expected_nanos = 1_710_000_000_123_000_000
-            set_latest_block_nanos(expected_nanos, storage_home)
+            write_latest_block({"nanos": expected_nanos}, storage_home)
 
             simulator = _simulator(_driver(storage_home))
 

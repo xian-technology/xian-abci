@@ -5,7 +5,7 @@ import base64
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC
 from typing import Any, Protocol
 
 import aiohttp
@@ -27,7 +27,6 @@ from xian.perf import NoopPerfTracker
 from xian.services.bds.bds import BDS, initial_block_height
 from xian.services.bds.payloads import BdsBlockPayload, BdsTransactionPayload
 from xian.services.bds.runtime import resolve_bds_config
-from xian.services.bds.serializer import utc_datetime
 from xian.utils.block import SYSTEM_RECEIPT_EVENT
 from xian.utils.config import (
     load_genesis_data,
@@ -63,16 +62,6 @@ def _rpc_timestamp(value: str) -> Timestamp:
     timestamp = Timestamp()
     timestamp.FromJsonString(value)
     return timestamp
-
-
-def parse_rfc3339_nano(value: str) -> datetime:
-    return _rpc_timestamp(value).ToDatetime(UTC)
-
-
-def datetime_to_nanos(value: datetime) -> int:
-    timestamp = Timestamp()
-    timestamp.FromDatetime(utc_datetime(value))
-    return timestamp.ToNanoseconds()
 
 
 def resolve_rpc_url(

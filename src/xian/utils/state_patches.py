@@ -278,20 +278,6 @@ def _bundle_target(
     return governance_contract, chain_id
 
 
-def hash_from_state_changes(state_changes: list[dict[str, Any]]) -> str:
-    serialized_changes = []
-    for change in state_changes:
-        serialized_changes.append(
-            {
-                "key": change["key"],
-                "value": json.dumps(change["value"], sort_keys=True),
-            }
-        )
-
-    serialized_changes.sort(key=lambda item: item["key"])
-    return _hash_text(_canonical_json(serialized_changes))
-
-
 def _hash_from_bundle_payload(payload: dict[str, Any]) -> str:
     canonical_changes = sorted(
         (_canonical_change(change) for change in payload["changes"]),

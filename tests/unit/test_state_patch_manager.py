@@ -7,7 +7,6 @@ from pathlib import Path
 from xian.utils.state_patches import (
     StatePatchManager,
     _validate_authority_changes,
-    hash_from_state_changes,
 )
 
 
@@ -641,15 +640,6 @@ class StatePatchManagerTests(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             self.manager.apply_patches_for_block(12, 123456)
-
-    def test_hash_from_state_changes_ignores_comments(self):
-        hash_one = hash_from_state_changes(
-            [{"key": "a", "value": 1, "comment": "first"}]
-        )
-        hash_two = hash_from_state_changes(
-            [{"key": "a", "value": 1, "comment": "second"}]
-        )
-        self.assertEqual(hash_one, hash_two)
 
 
 if __name__ == "__main__":

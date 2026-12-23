@@ -14,7 +14,7 @@ from xian_runtime_types.time import Datetime
 
 from abci.malachite.v1.types_pb2 import RequestQuery
 from xian.simulator import PreparedSimulation
-from xian.utils.block import set_latest_block, stage_latest_block
+from xian.utils.block import stage_latest_block, write_latest_block
 from xian.xian_abci import Xian
 
 logging.disable(logging.CRITICAL)
@@ -481,12 +481,7 @@ class TestQuery(unittest.IsolatedAsyncioTestCase):
         driver = self.app.client.raw_driver
         stage_latest_block(driver, block_hash=b"\x11" * 32, height=12, nanos=1200)
         driver.commit()
-        set_latest_block(
-            block_hash=b"\x22" * 32,
-            height=9,
-            nanos=900,
-            storage_home=driver.storage_home,
-        )
+        write_latest_block({"hash": "22" * 32, "height": 9, "nanos": 900}, driver.storage_home)
         stage_latest_block(driver, block_hash=b"\x33" * 32, height=13, nanos=1300)
         self.app.current_block_meta["height"] = 13
 
@@ -726,7 +721,7 @@ class TestQuery(unittest.IsolatedAsyncioTestCase):
             driver, block_hash=b"1" * 32, height=100, nanos=1_710_000_000_000_000_000
         )
         driver.commit()
-        set_latest_block(block_hash=b"0" * 32, height=4, nanos=0, storage_home=driver.storage_home)
+        write_latest_block({"hash": "30" * 32, "height": 4, "nanos": 0}, driver.storage_home)
         self.app.current_block_meta = None
         payload = {"sender": "alice", "contract": "con_height", "function": "gated", "kwargs": {}}
         encoded = json.dumps(payload).encode().hex()
@@ -1268,7 +1263,7 @@ def fallback(value: list[int]):
         driver = self.app.client.raw_driver
         stage_latest_block(driver, block_hash=b"1" * 32, height=14, nanos=1)
         driver.commit()
-        set_latest_block(block_hash=b"0" * 32, height=4, nanos=0, storage_home=driver.storage_home)
+        write_latest_block({"hash": "30" * 32, "height": 4, "nanos": 0}, driver.storage_home)
         response = await self.app.query(RequestQuery(path="/bds_status"))
 
         self.assertEqual(response.code, self.constants.OkCode)
