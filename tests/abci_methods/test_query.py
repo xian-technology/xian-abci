@@ -112,6 +112,15 @@ owner = Variable()
 routes = Hash(default_value=None)
 
 
+@construct
+def seed():
+    owner.set(ctx.caller)
+
+
+def leg_count(metadata: dict):
+    return len(metadata["legs"])
+
+
 @export(typecheck=True)
 def typed_route(
     active: bool,
@@ -126,7 +135,7 @@ def typed_route(
     delay: datetime.timedelta,
 ) -> dict[str, int]:
     routes[label] = path
-    return {"path": len(path), "legs": len(metadata["legs"])}
+    return {"path": len(path), "legs": leg_count(metadata)}
 """.strip()
 
 ACCOUNT = "c93dee52d7dc6cc43af44007c3b1dae5b730ccf18a9e6fb43521f8e4064561e6"
@@ -1022,10 +1031,6 @@ class TestQuery(unittest.IsolatedAsyncioTestCase):
             json.loads(response.value),
             {
                 "methods": [
-                    {
-                        "name": "seed",
-                        "arguments": [{"name": "vk", "type": "str"}],
-                    },
                     {
                         "name": "balance_of",
                         "arguments": [{"name": "account", "type": "str"}],
