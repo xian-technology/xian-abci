@@ -38,10 +38,13 @@ use crate::consensus::{
     SignerStart, XianCodec, XianContext, XianSigner, XianVerifier,
 };
 use crate::peer_tls::Transport;
+use crate::peer_wait::wait_for_quorum;
 use crate::signing_fence::SigningFence;
 use crate::store::{ChainState, Reader, Store, StoreIdentity};
 
 const BLOCK_INTERVAL: Duration = Duration::from_secs(1);
+/// As long as the first proposal timeout, which a start without peers would waste.
+const PEER_WAIT: Duration = Duration::from_secs(3);
 const MAX_PROPOSAL_BYTES: usize = crate::config::MAX_BLOCK_BYTES + 512 * 1024;
 const MAX_TRACKED_VALUES: usize = 96;
 
@@ -385,6 +388,7 @@ impl Host {
                         wait_for_genesis_clock(self.state.time_nanos).await?;
                     }
                     block_in_place(|| self.backend.store().mark_started())?;
+                    wait_for_quorum(&channels.net_requests, PEER_WAIT).await;
                     let _ = reply.send((self.height(), self.params()));
                 }
                 AppMsg::StartedRound {

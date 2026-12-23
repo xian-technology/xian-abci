@@ -5518,6 +5518,7 @@ dependencies = [
  "anyhow",
  "arc-malachitebft-app-channel",
  "arc-malachitebft-core-types",
+ "arc-malachitebft-network",
  "arc-malachitebft-signing",
  "arc-malachitebft-signing-ed25519",
  "arc-malachitebft-sync",

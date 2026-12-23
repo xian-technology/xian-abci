@@ -110,8 +110,15 @@ interfaces and firewall limits in place.
 
 ## Consensus and durable state
 
-The node waits until the scheduled genesis time before starting consensus. A
-live proposal may be up to five seconds ahead of the receiving validator's
+The node waits until the scheduled genesis time before starting consensus. On
+every start it then waits until enough entries of `peers` are connected to form
+a quorum with it, counting all of them as validators of equal power. Consensus
+sends its first proposal and votes only once and repeats votes after five
+seconds, so messages sent to nobody could delay the first block by about eleven
+seconds. After three seconds the node starts anyway and logs a warning, which
+`RUST_LOG=xian_malachite=warn` shows.
+
+A live proposal may be up to five seconds ahead of the receiving validator's
 clock. When a certified parent is already beyond that limit, a proposal may
 advance its time by one nanosecond. Synchronization and replay validate
 monotonic committed time so historical verification stays independent of the
