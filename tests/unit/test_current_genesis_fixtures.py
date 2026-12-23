@@ -36,11 +36,11 @@ def test_current_genesis_fixture_policy_and_canonical_hash():
     assert genesis["app_hash"] == root
 
 
-def test_genesis_installs_current_currency_and_token_factory():
+def test_genesis_installs_current_system_contracts():
     rows = json.loads(GENESIS.read_bytes())["abci_genesis"]["genesis"]
     entries = {item["key"]: item["value"] for item in rows}
     contracts = Path(__file__).resolve().parents[3] / "xian-configs/contracts"
-    for name in ("currency", "token_factory"):
+    for name in ("currency", "token_factory", "governance"):
         expected = compile_contract_source(
             module_name=name, source=(contracts / f"{name}.s.py").read_text()
         )
@@ -49,3 +49,12 @@ def test_genesis_installs_current_currency_and_token_factory():
     assert "currency.metadata:operator" not in entries
     assert "currency.metadata:permit_authorizer" not in entries
     assert not any(key.startswith("permit_authorizer.") for key in entries)
+
+
+def test_governance_upgrade_delays_match_the_fixture_schedule():
+    rows = json.loads(GENESIS.read_bytes())["abci_genesis"]["genesis"]
+    entries = {item["key"]: item["value"] for item in rows}
+    floor = entries["__execution_policy"]["min_lead_blocks"]
+    assert entries["governance.metadata:upgrade_lead_floor_blocks"] == floor
+    assert entries["governance.metadata:emergency_upgrade_delay_blocks"] == 86_400
+    assert entries["governance.metadata:min_upgrade_delay_blocks"] == 1_209_600
