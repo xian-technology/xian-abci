@@ -313,6 +313,7 @@ impl Replica {
         stage_nonces(view, batch)?;
         let (validator_updates, params) = services.after(&self.patches)?;
         Ok(wire::ResponseFinalizeBlock {
+            events: receipt::system(view)?,
             tx_results,
             validator_updates,
             consensus_param_updates: Some(params),

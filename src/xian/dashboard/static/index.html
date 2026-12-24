@@ -1235,7 +1235,6 @@ function renderValidatorVotes(){
   if(!container) return;
 
   const snapshot = latestValidatorDashboardSnapshot || {};
-  const localAccount = snapshot.local_account || null;
   const votes = Array.isArray(snapshot.open_votes) ? snapshot.open_votes : [];
 
   if(!votes.length){
@@ -1245,8 +1244,6 @@ function renderValidatorVotes(){
 
   let html = '<table><thead><tr><th>ID</th><th>Type</th><th>Argument</th><th>Yes</th><th>No</th><th>Need</th><th>Expires</th><th>You</th></tr></thead><tbody>';
   votes.forEach(vote=>{
-    const voters = Array.isArray(vote.voters) ? vote.voters : [];
-    const voted = localAccount ? voters.includes(localAccount) : false;
     const argText = compactText(vote.arg, 72);
     html += '<tr>'+
       '<td>'+renderAmount(vote.proposal_id)+'</td>'+
@@ -1256,7 +1253,7 @@ function renderValidatorVotes(){
       '<td>'+renderAmount(vote.no_weight ?? 0)+' ('+renderAmount(vote.no ?? 0)+')</td>'+
       '<td>'+renderAmount(vote.required_yes_weight)+' ('+renderAmount(vote.required_yes_votes)+')</td>'+
       '<td>'+copyableValue(vote.expiry || "\u2014",{left:16,right:10})+'</td>'+
-      '<td>'+escHtml(voted ? "voted" : "\u2014")+'</td>'+
+      '<td>'+escHtml(vote.local_vote ? "voted" : "\u2014")+'</td>'+
     '</tr>';
   });
   html += '</tbody></table>';

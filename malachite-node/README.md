@@ -110,8 +110,15 @@ interfaces and firewall limits in place.
 
 ## Consensus and durable state
 
-The node waits until the scheduled genesis time before starting consensus. A
-live proposal may be up to five seconds ahead of the receiving validator's
+The node waits until the scheduled genesis time before starting consensus. On
+every start it then waits until enough entries of `peers` are connected to form
+a quorum with it, counting all of them as validators of equal power. Consensus
+sends its first proposal and votes only once and repeats votes after five
+seconds, so messages sent to nobody could delay the first block by about eleven
+seconds. After three seconds the node starts anyway and logs a warning, which
+`RUST_LOG=xian_malachite=warn` shows.
+
+A live proposal may be up to five seconds ahead of the receiving validator's
 clock. When a certified parent is already beyond that limit, a proposal may
 advance its time by one nanosecond. Synchronization and replay validate
 monotonic committed time so historical verification stays independent of the
@@ -190,10 +197,22 @@ blocks and receipts. Start the application again for a repeat import or to
 run the replica after import, since the application shuts down when its
 exclusive native writer disconnects.
 
-RPC requests that read stored blocks (`block`, `block_results`, `tx`,
-`commit` and `committed_blocks`) share 64 slots and read the store on the
-blocking thread pool. A request that finds every slot taken gets a retryable
-`too many pending committed block requests` error instead of waiting.
+The RPC listener bounds the file handles and memory its clients can hold:
+
+- 512 connections, or half of the process's file handle limit if that is
+  lower. Further clients wait to be accepted. The metrics listener has 16
+  connections of its own. Allow the process at least 1,024 file handles.
+- 75 seconds for the next request on an open connection, 30 seconds for a
+  request body to arrive, and 30 seconds without progress on a reply.
+- 256 MiB for request and reply bodies over 64 KiB. A request that finds the
+  budget taken gets a retryable HTTP 503.
+- 16 flat parameters per request. Nested parameter values are refused.
+- 64 slots for the requests that read stored blocks (`block`,
+  `block_results`, `tx`, `commit`, `blockchain`, `validators` and
+  `committed_blocks`), of which four read at the same time. A request that
+  finds every slot taken gets a retryable `too many pending committed block
+  requests` error.
+- 64 WebSocket connections, of which eight receive a block at the same time.
 
 Public application reads use separate bounded sessions so they can close or
 wait on an indexer independently of consensus. The RPC only returns
@@ -390,7 +409,8 @@ Existing subscribers can connect to `/websocket` and subscribe with
 `xian.event='Tx' AND EventName.contract='contract_name'`. The connection starts
 each subscription after the published tip and emits only committed data.
 Clients that need to resume after a disconnect can replay committed history with
-the paged feed. Slow WebSocket subscribers can be disconnected.
+the paged feed. A subscriber that takes more than two seconds to receive a
+block's events, or falls 64 blocks behind, is disconnected.
 
 Append up to three exact indexed predicates to the contract query, for example
 `xian.event='Tx' AND Transfer.contract='currency' AND Transfer.to='bob'`.

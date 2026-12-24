@@ -26,6 +26,9 @@ use crate::rpc::{project_block_meta, project_header};
 use crate::store::{ChainState, Decision, Reader, Store, TransactionIndex, tx_hash};
 
 pub const MAX_PENDING_BYTES: usize = 64 * 1024 * 1024;
+/// What one sender may keep pending once the pool is half full: 1/128 of it.
+const SENDER_PENDING_TXS: usize = MAX_BLOCK_TXS / 128;
+const SENDER_PENDING_BYTES: usize = MAX_PENDING_BYTES / 128;
 const MAX_PENDING_AGE: Duration = Duration::from_secs(300);
 /// How long a proposer waits for a nonce that may still be relayed to it
 /// before a sender's later transaction may skip it.
@@ -112,7 +115,10 @@ impl Backend {
             moniker,
             network,
             outbound,
-            pool: RwLock::new(Pool::new(MAX_BLOCK_TXS, MAX_PENDING_BYTES, MAX_PENDING_AGE)),
+            pool: RwLock::new(
+                Pool::new(MAX_BLOCK_TXS, MAX_PENDING_BYTES, MAX_PENDING_AGE)
+                    .limit_senders(SENDER_PENDING_TXS, SENDER_PENDING_BYTES),
+            ),
             read_slots: Arc::new(Semaphore::new(MAX_PENDING_READS)),
             catching_up: AtomicBool::new(true),
             protocol: Default::default(),
@@ -281,6 +287,8 @@ impl Backend {
             }
             Insert::Duplicate => result,
             Insert::Conflict(_) => reject(PENDING_NONCE),
+            // Clients wait and retry on exactly this text, so a sender above
+            // its share gets the same answer.
             Insert::Full => reject("transaction pool is full"),
         })
     }
@@ -609,7 +617,8 @@ impl RpcBackend for Backend {
         page: usize,
         per_page: usize,
     ) -> Result<Value, RpcError> {
-        let (height, set) = self.validator_set(height).map_err(internal)?;
+        let (height, set) =
+            tokio::task::block_in_place(|| self.validator_set(height)).map_err(internal)?;
         let validators: Vec<_> = set
             .validators()
             .iter()

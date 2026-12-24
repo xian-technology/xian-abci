@@ -11,8 +11,10 @@ use sha3::{Digest, Sha3_256};
 use xian_fastpath_core::{ACCOUNT_TX_FORMAT, canonical_json, compact_account as compact};
 use xian_vm_core::{
     VmValue as V,
-    validator::{ascii_json_size, call_kwargs, parse_wire_json, write_json},
+    validator::{ascii_json_size, call_kwargs, decode_stored_value, parse_wire_json, write_json},
 };
+
+const NAMED_ARGUMENTS: &str = "simulation payload kwargs must be a JSON object";
 
 #[derive(Clone, Copy)]
 pub enum Envelope {
@@ -49,8 +51,17 @@ fn normalize(raw: &Value) -> Result<Input, String> {
     call.sort_all_objects();
     let hash = payload_hash(&call);
     // Invalid wrapper tags make the entire ABCI response unencodable,
-    // including the payload that a simulation failure would echo.
-    let kwargs = call_kwargs(&call["kwargs"]).ok_or_else(String::new)?;
+    // including the payload that a simulation failure would echo. A valid
+    // one spells a single value instead of named arguments.
+    let kwargs = call_kwargs(&call["kwargs"]).ok_or_else(|| {
+        let single = canonical(&call["kwargs"])
+            .is_ok_and(|kwargs| decode_stored_value(kwargs.as_bytes()).is_ok());
+        if single {
+            NAMED_ARGUMENTS.to_owned()
+        } else {
+            String::new()
+        }
+    })?;
     let payload = echoed(call, nonce)?;
     Ok(Input {
         payload,
@@ -72,7 +83,7 @@ fn normalized_source(source: &Value) -> Result<&Value, String> {
         return Err("simulation payload must resolve to a JSON object".into());
     }
     if !matches!(raw["kwargs"], Value::Null | Value::Object(_)) {
-        return Err("simulation payload kwargs must be a JSON object".into());
+        return Err(NAMED_ARGUMENTS.into());
     }
     Ok(raw)
 }

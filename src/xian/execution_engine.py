@@ -96,13 +96,15 @@ def vm_call_context(
     environment: dict[str, Any],
 ) -> dict[str, Any]:
     """The VM context of an external call from ``sender`` in ``environment``
-    (the executor reads the owner itself)."""
+    (the executor reads the owner itself). A submission's name is in it when
+    it is text, as in a block."""
+    name = kwargs.get("name") if contract_name == "submission" else None
     return {
         "signer": sender,
         "caller": sender,
         "this": contract_name,
         "entry": (contract_name, function_name),
-        "submission_name": (kwargs.get("name") if contract_name == "submission" else None),
+        "submission_name": name if isinstance(name, str) else None,
         "now": environment.get("now"),
         "block_num": environment.get("block_num"),
         "block_hash": environment.get("block_hash"),

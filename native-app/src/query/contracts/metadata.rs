@@ -21,19 +21,17 @@ impl Metadata {
     }
 
     fn method(&mut self, name: &str, arguments: impl Iterator<Item = V>) {
-        if !name.starts_with("__") {
-            self.methods.push(dict([
-                ("name", text(name)),
-                ("arguments", V::List(arguments.collect())),
-            ]));
-        }
+        self.methods.push(dict([
+            ("name", text(name)),
+            ("arguments", V::List(arguments.collect())),
+        ]));
     }
 
+    /// Only what a transaction can call: neither helpers nor the constructor.
     fn load_methods(&mut self, ir: &Value) -> Result<(), String> {
         for function in entries(ir, "functions")? {
-            if let Some(name) = function["name"]
-                .as_str()
-                .filter(|name| !name.starts_with("__"))
+            if function["visibility"] == "export"
+                && let Some(name) = function["name"].as_str()
             {
                 let args = entries(function, "parameters")?.iter().filter_map(|arg| {
                     Some(argument(arg["name"].as_str()?, arg["annotation"].as_str()))
@@ -105,4 +103,27 @@ fn from_ir(ir: &Value, methods: bool) -> Result<V, String> {
         data.load_storage(ir)?;
     }
     Ok(data.value(methods))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn methods_are_those_a_transaction_can_call() {
+        let ir = json!({"functions": [
+            {"name": "seed", "visibility": "construct"},
+            {"name": "helper", "visibility": "private"},
+            {"name": "plain", "visibility": "export"},
+            {"name": "checked", "visibility": "export"},
+        ]});
+        let source = "@construct\ndef seed():\n    pass\n\ndef helper():\n    pass\n\n\
+            @export\ndef plain():\n    pass\n\n@export(typecheck=True)\ndef checked():\n    pass\n";
+        let parsed = source::parse("con_x", source.into()).unwrap();
+        let method = |name| dict([("name", text(name)), ("arguments", V::List(vec![]))]);
+        let callable = dict([("methods", V::List(vec![method("plain"), method("checked")]))]);
+        assert_eq!(from_ir(&ir, true).unwrap(), callable);
+        assert_eq!(parsed.value(true), callable);
+    }
 }

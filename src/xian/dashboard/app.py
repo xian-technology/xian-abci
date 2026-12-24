@@ -599,44 +599,36 @@ class SubscriptionManager:
     def _subscribe(self, ws: web.WebSocketResponse, data: dict) -> dict:
         sub_type = data.get("type")
         if sub_type == "state":
-            key = data.get("key", "")
-            if not key:
-                return {"status": "error", "message": "missing key"}
-            subs = self._state_subs.setdefault(ws, set())
-            if key not in subs and self._state_limit_reached(ws):
-                return {
-                    "status": "error",
-                    "message": "state subscription limit reached",
-                }
-            subs.add(key)
-            return {
-                "status": "ok",
-                "action": "subscribe",
-                "type": "state",
-                "key": key,
-            }
+            return self._subscribe_state(ws, data)
         elif sub_type == "state_v2":
             return self._update_state_v2(ws, data, subscribe=True)
         elif sub_type == "event":
-            contract = data.get("contract", "*")
-            event = data.get("event")
-            entry = {"contract": contract, "event": event}
-            subs = self._event_subs.setdefault(ws, [])
-            if entry not in subs and len(subs) >= self._max_event_subscriptions_per_client:
-                return {
-                    "status": "error",
-                    "message": "event subscription limit reached",
-                }
-            if entry not in subs:
-                subs.append(entry)
-            return {
-                "status": "ok",
-                "action": "subscribe",
-                "type": "event",
-                **entry,
-            }
+            return self._subscribe_event(ws, data)
         else:
             return {"status": "error", "message": f"unknown type: {sub_type}"}
+
+    def _subscribe_state(self, ws: web.WebSocketResponse, data: dict) -> dict:
+        key = data.get("key")
+        if not isinstance(key, str) or not key:
+            return {"status": "error", "message": "key must be a non-empty string"}
+        subs = self._state_subs.setdefault(ws, set())
+        if key not in subs and self._state_limit_reached(ws):
+            return {"status": "error", "message": "state subscription limit reached"}
+        subs.add(key)
+        return {"status": "ok", "action": "subscribe", "type": "state", "key": key}
+
+    def _subscribe_event(self, ws: web.WebSocketResponse, data: dict) -> dict:
+        contract = data.get("contract", "*")
+        event = data.get("event")
+        if not isinstance(contract, str) or not isinstance(event, str | None):
+            return {"status": "error", "message": "contract and event must be strings"}
+        entry = {"contract": contract, "event": event}
+        subs = self._event_subs.setdefault(ws, [])
+        if entry not in subs:
+            if len(subs) >= self._max_event_subscriptions_per_client:
+                return {"status": "error", "message": "event subscription limit reached"}
+            subs.append(entry)
+        return {"status": "ok", "action": "subscribe", "type": "event", **entry}
 
     def _unsubscribe(self, ws: web.WebSocketResponse, data: dict) -> dict:
         sub_type = data.get("type")
@@ -1192,6 +1184,12 @@ async def handle_validators(request: web.Request) -> web.Response:
         return web.json_response({"error": "Validator set unavailable"}, status=502)
 
 
+async def _with_local_vote(session, rpc, proposal: dict, account: str) -> dict:
+    """Add how the local validator voted on an open proposal, or None."""
+    path = f"get/validators.vote_records:{proposal['proposal_id']}:{account}"
+    return {**proposal, "local_vote": await _abci_query(session, rpc, path)}
+
+
 async def handle_validator_dashboard(request: web.Request) -> web.Response:
     session = request.app["session"]
     rpc = await _request_rpc_url(request)
@@ -1242,6 +1240,9 @@ async def handle_validator_dashboard(request: web.Request) -> web.Response:
                     cursor=unbonds_cursor,
                     items_key="unbonds",
                 ),
+            )
+            open_votes = await asyncio.gather(
+                *(_with_local_vote(session, rpc, vote, local_account) for vote in open_votes)
             )
 
         return web.json_response(

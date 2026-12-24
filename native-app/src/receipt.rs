@@ -6,7 +6,7 @@ use anyhow::{Error, Result};
 use serde_json::Value;
 use sha3::{Digest, Sha3_256};
 use xian_vm_core::validator::{
-    BlockMeta, TxOutcome, encode_receipt, encode_stored_value, write_json,
+    BlockMeta, StateView, TxOutcome, encode_receipt, encode_stored_value, write_json,
 };
 use xian_vm_core::{VmEvent, VmValue};
 
@@ -46,6 +46,18 @@ pub(crate) fn paid(
         events,
         ..Default::default()
     })
+}
+
+/// The block's receipt for what the chain itself changed, if anything.
+pub(crate) fn system(view: &StateView) -> Result<Vec<Event>> {
+    let receipt = view.take_chain_receipt().map_err(Error::msg)?;
+    Ok(receipt
+        .map(|receipt| Event {
+            r#type: "SystemReceipt".into(),
+            attributes: vec![attribute("data", receipt, false)],
+        })
+        .into_iter()
+        .collect())
 }
 
 // tx_hash_from_tx hashes sorted ASCII JSON with b_meta. The admitted document

@@ -7,7 +7,7 @@ import pytest
 from abci.malachite.v1.types_pb2 import RequestFinalizeBlock
 from xian.utils.block import (
     get_latest_block_height,
-    set_latest_block,
+    write_latest_block,
 )
 from xian.xian_abci import Xian
 
@@ -46,12 +46,7 @@ class TestCommit(unittest.IsolatedAsyncioTestCase):
 
     async def test_commit_persists_state_before_advancing_json_mirror(self):
         storage_home = self.app.client.raw_driver.storage_home
-        set_latest_block(
-            block_hash=bytes.fromhex("11" * 32),
-            height=3,
-            nanos=300,
-            storage_home=storage_home,
-        )
+        write_latest_block({"hash": "11" * 32, "height": 3, "nanos": 300}, storage_home)
         self.app.current_block_meta = {"height": 4, "nanos": 400}
         self.app.merkle_root_hash = bytes.fromhex("22" * 32)
         original_commit = self.app.client.raw_driver.commit
@@ -75,12 +70,7 @@ class TestCommit(unittest.IsolatedAsyncioTestCase):
 
     async def test_commit_failure_keeps_old_metadata_and_retryable_writes(self):
         storage_home = self.app.client.raw_driver.storage_home
-        set_latest_block(
-            block_hash=bytes.fromhex("33" * 32),
-            height=5,
-            nanos=500,
-            storage_home=storage_home,
-        )
+        write_latest_block({"hash": "33" * 32, "height": 5, "nanos": 500}, storage_home)
         self.app.current_block_meta = {"height": 6, "nanos": 600}
         self.app.merkle_root_hash = bytes.fromhex("44" * 32)
         self.app.client.raw_driver.apply_writes({"currency.balances:alice": 10})
@@ -139,12 +129,7 @@ class TestCommit(unittest.IsolatedAsyncioTestCase):
 
     async def test_json_mirror_failure_does_not_fail_durable_commit(self):
         storage_home = self.app.client.raw_driver.storage_home
-        set_latest_block(
-            block_hash=bytes.fromhex("55" * 32),
-            height=7,
-            nanos=700,
-            storage_home=storage_home,
-        )
+        write_latest_block({"hash": "55" * 32, "height": 7, "nanos": 700}, storage_home)
         self.app.current_block_meta = {"height": 8, "nanos": 800}
         self.app.merkle_root_hash = bytes.fromhex("66" * 32)
         self.app.client.raw_driver.apply_writes({"currency.balances:alice": 20})

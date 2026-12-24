@@ -7,8 +7,10 @@ use crate::{
     },
     matrict,
     system::{
+        CHECKPOINTS, checkpoints_due,
         evidence::{PERIOD, required},
-        get,
+        get, validate_checkpoint,
+        validators::CONSENSUS,
     },
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -28,7 +30,7 @@ fn storable(key: &str) -> Result<()> {
 }
 
 fn protected(key: &str) -> bool {
-    matches!(key, EXECUTION | SUITE | "__evidence_policy")
+    matches!(key, EXECUTION | SUITE | CONSENSUS | "__evidence_policy")
         || matrict::protected(key)
         || (key.starts_with("_accounts.") && key != POLICY_KEY)
 }
@@ -72,7 +74,7 @@ pub(crate) fn validate(key: &str, value: &V) -> Result<()> {
                     "unsupported runtime feature {key}"
                 );
             }
-            Ok(())
+            validate_checkpoint(key, value).with_context(|| format!("invalid value for {key}"))
         }
     }
 }
@@ -87,6 +89,13 @@ pub(crate) fn check(view: &StateView, changes: &[(String, V)]) -> Result<()> {
             Some(value) => Ok(Some(value.clone())),
             None => view.get(key).map_err(anyhow::Error::msg),
         })?;
+    }
+    if changes.iter().any(|(key, _)| key.starts_with(CHECKPOINTS)) {
+        // The queue the next block reads, including records already on chain.
+        checkpoints_due(
+            |key| candidate(key).map_or_else(|| get(view, key), |value| Ok(value.clone())),
+            0,
+        )?;
     }
     if changes
         .iter()

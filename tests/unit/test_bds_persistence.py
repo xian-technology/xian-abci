@@ -337,6 +337,70 @@ class BdsPersistenceTests(unittest.IsolatedAsyncioTestCase):
         ]
         self.assertEqual(tx_indices, [("TX-1", 1), ("PATCH-12", 2)])
 
+    async def test_the_system_receipt_is_indexed_after_transactions_and_patches(self):
+        bds = BDS(BdsConfig())
+        connection = _FakeConnection()
+        bds.db.pool = _FakePool(connection)
+        status, patch = "validators.statuses:abc", "governance.patches:zeta:status"
+        tx_data = {"sender": "alice", "nonce": 1, "contract": "validators", "function": "leave"}
+        tx = BdsTransactionPayload(
+            tx_index=0,
+            envelope={"payload": tx_data},
+            payload=tx_data,
+            tx_result={
+                "hash": "TX-0",
+                "status": 0,
+                "chi_used": 12,
+                "state": [{"key": status, "value": "leaving"}],
+            },
+        )
+        event = {"contract": "currency", "event": "Transfer", "data": {"to": "foundation"}}
+        block = BdsBlockPayload(
+            block_meta={"height": 12, "hash": "BLOCK-12", "nanos": 12},
+            block_time=datetime(2026, 1, 1, tzinfo=UTC),
+            app_hash="APP-12",
+            protocol=1,
+            transactions=[tx],
+            state_patches=[
+                {
+                    "changes": [
+                        {"key": "con_settings.limit", "value": 5},
+                        {"key": patch, "value": "approved"},
+                    ]
+                }
+            ],
+            state_patch_hash="PATCH-12",
+            system_receipt={
+                "events": [event],
+                "state": [
+                    {"key": "con_settings.limit", "value": 5},
+                    {"key": patch, "value": "applied"},
+                    {"key": status, "value": "jailed"},
+                ],
+            },
+        )
+
+        self.assertTrue(await bds.persist_block(block))
+
+        changes = next(
+            args[4:]
+            for query, args in connection.execute_calls
+            if query == sql.write_state_changes()
+        )
+        self.assertEqual(
+            list(zip(*changes, strict=True)),
+            [
+                ("TX-0", 0, 0, status, '"leaving"', "transaction"),
+                ("PATCH-12", 1, 0, "con_settings.limit", "5", "state_patch"),
+                ("PATCH-12", 1, 1, patch, '"approved"', "state_patch"),
+                # The bundle's own change is not repeated.
+                ("SYSTEM_12", 2, 0, patch, '"applied"', "system"),
+                ("SYSTEM_12", 2, 1, status, '"jailed"', "system"),
+            ],
+        )
+        [events] = [rows for query, rows in connection.batches if query == sql.insert_event()]
+        self.assertEqual([row[1:6] for row in events], [("SYSTEM_12", 2, 0, "currency", "Transfer")])
+
     def test_xsc001_detection_accepts_formatted_standard_surface(self):
         bds = BDS(BdsConfig())
 

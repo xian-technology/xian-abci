@@ -8,6 +8,7 @@ mod gossip;
 mod host;
 mod mempool;
 mod peer_tls;
+mod peer_wait;
 mod protocol;
 mod recovery;
 mod rpc;

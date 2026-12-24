@@ -21,6 +21,7 @@ use super::{
 };
 use crate::config::{Genesis, generate_seed, output_directory, read_seed};
 use crate::consensus::{SignatureSuite, VoteBody};
+use crate::gossip::accept;
 
 const VERSION: u8 = 1;
 const KEY: &str = "validator.key";
@@ -118,7 +119,7 @@ pub async fn signer_serve(args: &SignerHome) -> Result<()> {
     let path = args.home.join(SOCKET);
     let listener = bind(&path).await?;
     let result = tokio::select! {
-        result = server.run(listener) => result,
+        () = server.run(listener) => Ok(()),
         result = tokio::signal::ctrl_c() => result.map_err(Into::into),
     };
     let _ = std::fs::remove_file(path);
@@ -276,9 +277,9 @@ impl Server {
         })
     }
 
-    async fn run(&self, listener: UnixListener) -> Result<()> {
+    async fn run(&self, listener: UnixListener) {
         loop {
-            let (stream, _) = listener.accept().await?;
+            let (stream, _) = accept(|cx| listener.poll_accept(cx)).await;
             let mut session = std::pin::pin!(self.session(stream));
             loop {
                 tokio::select! {
@@ -290,10 +291,8 @@ impl Server {
                         }
                         break;
                     }
-                    accepted = listener.accept() => {
-                        // A standby cannot evict the current signing owner.
-                        drop(accepted?.0);
-                    }
+                    // A standby cannot evict the current signing owner.
+                    standby = accept(|cx| listener.poll_accept(cx)) => drop(standby),
                 }
             }
         }
@@ -510,6 +509,70 @@ mod tests {
         }
         running.abort();
         let _ = running.await;
+    }
+
+    #[tokio::test]
+    async fn signer_survives_a_failing_listener() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = dir.path().join(JOURNAL);
+        let key = PrivateKey::from_seed(SignatureSuite::Ed25519, [7; 32]);
+        let address = Address::from_public_key(&key.public_key());
+        drop(SigningFence::open(&journal, [1; 32], address, b"peer", false).unwrap());
+        let server = Server::open(&journal, [1; 32], b"peer".to_vec(), key).unwrap();
+        // A readable socket that does not listen: every accept on it fails.
+        let (connected, mut client) = UnixStream::pair().unwrap();
+        client.write_all(b"x").await.unwrap();
+        let connected = std::os::fd::OwnedFd::from(connected.into_std().unwrap());
+        let listener = UnixListener::from_std(connected.into()).unwrap();
+        let serving = timeout(Duration::from_secs(1), server.run(listener)).await;
+        assert!(serving.is_err(), "an accept error ended the signer");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_late_answer_is_never_read_as_the_next_signature() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join(SOCKET);
+        let key = PrivateKey::from_seed(SignatureSuite::Ed25519, [7; 32]);
+        let address = Address::from_public_key(&key.public_key());
+        let listener = bind(&socket).await.unwrap();
+        // This signer answers its first request after the node stopped waiting.
+        let late = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            receive::<Hello>(&mut stream).await.unwrap();
+            send(&mut stream, &Ok::<_, String>(())).await.unwrap();
+            let Request::Consensus(bytes) = receive(&mut stream).await.unwrap() else {
+                panic!("expected a consensus request")
+            };
+            tokio::time::sleep(DEADLINE + Duration::from_millis(300)).await;
+            let signature = key.sign(&bytes).unwrap();
+            let sent = send(&mut stream, &Ok::<_, String>(signature)).await;
+            (sent.is_ok(), receive::<Request>(&mut stream).await.is_ok())
+        });
+        let client = Client::connect(
+            &socket,
+            [1; 32],
+            address,
+            b"peer".to_vec(),
+            0,
+            SignerStart::First,
+        )
+        .await
+        .unwrap();
+        let mut failure = client.failure();
+        // The second request queues behind the first and must not see its answer.
+        let (first, second) = tokio::join!(client.sign(b"first"), async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            client.sign(b"second").await
+        });
+        let reason = |result: Result<Signature>| result.err().unwrap().to_string();
+        assert!(reason(first).contains("timed out waiting"));
+        assert!(reason(second).contains("session is closed"));
+        timeout(DEADLINE, failure.wait_for(|&failed| failed))
+            .await
+            .unwrap()
+            .unwrap();
+        let (_, second_request) = late.await.unwrap();
+        assert!(!second_request, "a request followed a missed answer");
     }
 
     #[tokio::test(flavor = "multi_thread")]

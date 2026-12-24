@@ -5,13 +5,16 @@ import pytest
 from xian import toml_utils
 from xian.node_config import validate_node_config
 from xian.node_defaults import RUNTIME_DEFAULTS
-from xian.node_setup import DEFAULT_XIAN_CONFIG_TOML
+from xian.node_setup import write_toml
 from xian.services.bds.config import BdsConfig
 from xian.services.snapshot_limits import SnapshotLimits
 
 
-def test_generated_runtime_config_is_supported():
-    config = toml_utils.loads(DEFAULT_XIAN_CONFIG_TOML)
+def test_generated_runtime_config_is_supported(tmp_path):
+    path = tmp_path / "xian.toml"
+    defaults = {key: value for key, value in asdict(RUNTIME_DEFAULTS).items() if value is not None}
+    write_toml(path, defaults)
+    config = toml_utils.loads(path.read_text(encoding="utf-8"))
     config["bds"] = asdict(BdsConfig())
     config.update({"snapshot_" + key: value for key, value in asdict(SnapshotLimits()).items()})
     config["simulation_max_chi"] = 50000

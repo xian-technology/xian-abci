@@ -54,7 +54,11 @@ pub struct RemoteSignerSettings {
 
 impl Settings {
     pub fn read(path: &Path) -> Result<Self> {
-        let json = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+        Self::load(path).with_context(|| format!("node configuration {}", path.display()))
+    }
+
+    fn load(path: &Path) -> Result<Self> {
+        let json = std::fs::read(path)?;
         let mut settings: Self = serde_json::from_slice(&json)?;
         let base = path.parent().context("node configuration has no parent")?;
         for entry in [
@@ -222,6 +226,10 @@ pub struct Genesis {
 
 impl Genesis {
     pub fn read(path: &Path) -> Result<Self> {
+        Self::load(path).with_context(|| format!("genesis {}", path.display()))
+    }
+
+    fn load(path: &Path) -> Result<Self> {
         let document: Value = serde_json::from_slice(&std::fs::read(path)?)?;
         let chain_id = document["chain_id"]
             .as_str()
@@ -231,9 +239,11 @@ impl Genesis {
         let genesis_time = document["genesis_time"]
             .as_str()
             .context("missing genesis time")?;
-        let time_nanos = OffsetDateTime::parse(genesis_time, &Rfc3339)?
+        let time_nanos = OffsetDateTime::parse(genesis_time, &Rfc3339)
+            .context("invalid genesis time")?
             .unix_timestamp_nanos()
-            .try_into()?;
+            .try_into()
+            .context("invalid genesis time")?;
         let height = document
             .get("initial_height")
             .map(integer)
@@ -250,11 +260,12 @@ impl Genesis {
         let expected_app_hash = genesis_app_hash(&document["abci_genesis"])?;
         let validators = genesis_validators(&document)?;
         let block_bytes = genesis_block_limit(&document)?;
-        let evidence_bytes = usize::try_from(integer(
-            document
-                .pointer("/consensus_params/evidence/max_bytes")
-                .context("genesis requires an evidence byte limit")?,
-        )?)?;
+        let evidence_bytes = document
+            .pointer("/consensus_params/evidence/max_bytes")
+            .context("genesis requires an evidence byte limit")?;
+        let evidence_bytes = integer(evidence_bytes)
+            .and_then(|bytes| Ok(usize::try_from(bytes)?))
+            .context("invalid genesis evidence byte limit")?;
         let mut domain = Sha256::new();
         domain.update(b"xian-malachite/genesis/v2\0");
         domain.update(serde_json::to_vec(&document)?);
@@ -327,7 +338,9 @@ fn genesis_validators(document: &Value) -> Result<ValidatorSet> {
             .as_str()
             .context("missing genesis validator key")?;
         let key = PublicKey::decode(suite, &STANDARD.decode(key)?)?;
-        let power = u64::try_from(integer(&entry["power"])?)?;
+        let power = integer(&entry["power"])
+            .and_then(|power| Ok(u64::try_from(power)?))
+            .context("invalid genesis validator power")?;
         let validator = Validator::new(key, power);
         ensure!(
             seen.insert(validator.address),
@@ -530,6 +543,73 @@ mod identity_tests {
         )
         .unwrap();
         path
+    }
+
+    /// Every refusal names the file and says which value is wrong.
+    #[test]
+    fn wrong_or_contradictory_values_are_refused_with_their_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = settings(dir.path());
+        let node: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        for (field, value, reason) in [
+            ("rpc_port", json!(1), "rpc_port"),
+            ("rpc_addr", json!("localhost:1"), "socket address"),
+            ("rpc_addr", json!("127.0.0.1:70000"), "socket address"),
+            ("p2p_addr", json!("127.0.0.1:26656"), "multiaddr"),
+            ("signing_state", json!("s.redb"), "local validator key"),
+            (
+                "retention",
+                json!({"profile": "replica", "keep_blocks": -1, "archive_confirmed": true}),
+                "-1",
+            ),
+            (
+                "retention",
+                json!({"profile": "validator", "keep_blocks": 9, "archive_confirmed": true}),
+                "signing role",
+            ),
+            ("mempool_peers", json!(vec!["127.0.0.1:1"; 257]), "too many"),
+        ] {
+            let mut changed = node.clone();
+            changed[field] = value.clone();
+            std::fs::write(&path, changed.to_string()).unwrap();
+            let error = format!("{:#}", Settings::read(&path).err().expect(field));
+            assert!(error.contains(reason), "{field}={value}: {error}");
+            assert!(error.contains("node.json"), "{field}={value}: {error}");
+        }
+
+        let path = dir.path().join("genesis.json");
+        for (field, value, reason) in [
+            ("/genesis_time", json!("yesterday"), "genesis time"),
+            (
+                "/genesis_time",
+                json!("1960-01-01T00:00:00Z"),
+                "genesis time",
+            ),
+            (
+                "/consensus_params/evidence/max_bytes",
+                json!(-1),
+                "evidence",
+            ),
+            (
+                "/consensus_params/evidence/max_bytes",
+                json!("x"),
+                "evidence",
+            ),
+            ("/validators/0/power", json!("-1"), "power"),
+            ("/validators/0/power", json!(1.5), "power"),
+            ("/validators/0/power", json!(0), "power"),
+            ("/validators/0/pub_key/value", json!("AAAA"), "key"),
+        ] {
+            let mut document = test_genesis_document();
+            *document.pointer_mut(field).unwrap() = value.clone();
+            std::fs::write(&path, document.to_string()).unwrap();
+            let error = format!("{:#}", Genesis::read(&path).err().expect(field));
+            assert!(error.contains(reason), "{field}={value}: {error}");
+            assert!(error.contains("genesis.json"), "{field}={value}: {error}");
+        }
+        std::fs::remove_file(&path).unwrap();
+        let error = format!("{:#}", Genesis::read(&path).err().unwrap());
+        assert!(error.contains("genesis.json"), "{error}");
     }
 
     fn key(path: &Path, seed: u8) {

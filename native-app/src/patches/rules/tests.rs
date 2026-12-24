@@ -20,6 +20,7 @@ fn protected_keys_and_source_artifacts_are_excluded() {
         "_accounts.records:alice",
         "_accounts.__source__",
         "validators.consensus_key_type",
+        "validators.__consensus__",
         "__execution_policy",
         "__evidence_policy",
         "__runtime_features.matrict",
@@ -109,6 +110,73 @@ fn governed_values_must_already_be_canonical() {
     ] {
         validate(key, &vm(value)).unwrap();
     }
+}
+
+#[test]
+fn time_checkpoint_records_must_be_ones_every_block_can_read() {
+    let check_value = |name: &str, value: &Value| {
+        validate(&format!("time_checkpoints.{name}"), &vm(value.clone())).is_ok()
+    };
+    let max = json!({"__big_int__": i64::MAX.to_string()});
+    let too_large = json!({"__big_int__": "9223372036854775808"});
+    for (name, good, bad) in [
+        (
+            "protocol_version",
+            vec![json!(1)],
+            vec![json!(true), json!(0), json!(2), json!("1")],
+        ),
+        (
+            "keeper_ready",
+            vec![json!(true), json!(false)],
+            vec![json!(0), json!(1), json!("true")],
+        ),
+        (
+            "queue_head",
+            vec![json!(0), max.clone()],
+            vec![json!(-1), json!(true), json!("0")],
+        ),
+        (
+            "job_heights:4",
+            vec![json!(1), max.clone()],
+            vec![json!(0), json!(true), json!("4")],
+        ),
+        (
+            "job_next:4",
+            vec![json!(0), max],
+            vec![json!(-1), json!(true), json!("0")],
+        ),
+        ("anchors:4", vec![json!("x")], vec![]),
+    ] {
+        assert!(good.iter().all(|value| check_value(name, value)), "{name}");
+        assert!(check_value(name, &Value::Null), "{name}");
+        assert!(!bad.iter().any(|value| check_value(name, value)), "{name}");
+        assert_eq!(
+            check_value(name, &too_large),
+            name.starts_with("anchors"),
+            "{name}"
+        );
+    }
+    validate("my_time_checkpoints.queue_head", &vm(json!(-1))).unwrap();
+}
+
+#[test]
+fn activation_refuses_a_queue_head_without_a_job() {
+    let view = fixture();
+    let apply = |items: &[(&str, Value)]| check(&view, &changes(items));
+    let (head, job3, job4) = (
+        "time_checkpoints.queue_head",
+        "time_checkpoints.job_heights:3",
+        "time_checkpoints.job_heights:4",
+    );
+    stage(&view, "time_checkpoints.protocol_version", json!(1));
+    stage(&view, "time_checkpoints.keeper_ready", json!(true));
+    stage(&view, head, json!(0));
+    stage(&view, job3, json!(9));
+    apply(&[(head, json!(3))]).unwrap();
+    apply(&[(head, json!(4)), (job4, json!(9))]).unwrap();
+    apply(&[(job3, Value::Null)]).unwrap();
+    assert!(apply(&[(head, json!(4))]).is_err());
+    assert!(apply(&[(head, json!(3)), (job3, Value::Null)]).is_err());
 }
 
 fn stage(view: &StateView, key: &str, value: Value) {

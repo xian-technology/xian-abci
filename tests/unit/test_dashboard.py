@@ -685,6 +685,38 @@ class DashboardRouteTests(unittest.IsolatedAsyncioTestCase):
                     await asyncio.wait_for(rejected.wait(), timeout=1)
                     self.assertEqual((await browser.receive_json(timeout=1))["status"], "offline")
 
+    async def test_malformed_filters_of_one_client_do_not_stop_the_others(self) -> None:
+        subscriptions = SubscriptionManager()
+        hostile, viewer = object(), object()
+        subscriptions.add_client(hostile)
+        subscriptions.add_client(viewer)
+        for client, request in [
+            (hostile, {"type": "state"}),
+            (hostile, {"type": "state", "key": ""}),
+            (hostile, {"type": "state", "key": 5}),
+            (hostile, {"type": "state", "key": ["currency.*"]}),
+            (hostile, {"type": "event", "contract": 5}),
+            (hostile, {"type": "event", "contract": None}),
+            (hostile, {"type": "event", "contract": "*", "event": 5}),
+            (viewer, {"type": "state", "key": "currency.*"}),
+            (viewer, {"type": "event", "contract": "currency"}),
+        ]:
+            reply = subscriptions.handle_message(client, {"action": "subscribe", **request})
+            self.assertEqual(reply["status"], "ok" if client is viewer else "error")
+        attribute = {"key": "currency_balances__alice", "value": "1"}
+        events = [
+            {"type": "StateChange", "attributes": [attribute]},
+            {"type": "Transfer", "attributes": [{"key": "contract", "value": "currency"}]},
+        ]
+        value = {"TxResult": {"result": {"events": events}}}
+        with patch("xian.dashboard.app._queue_dashboard_ws_message") as queue:
+            await _handle_node_event(
+                {"subscriptions": subscriptions},
+                {"result": {"data": {"type": "xian/event/Tx", "value": value}}},
+            )
+        sent = [(call.args[1], json.loads(call.args[2])["type"]) for call in queue.call_args_list]
+        self.assertEqual(sent, [(viewer, "state_change"), (viewer, "contract_event")])
+
     async def test_dashboard_state_v2_uses_exact_receipt_keys_and_values(self) -> None:
         key = "con_token.rows:[]?*"
         other_key = "con_token.rows:other_key"
@@ -1209,9 +1241,13 @@ class DashboardRouteTests(unittest.IsolatedAsyncioTestCase):
                 "validators_active": [{"account": validator_pubkey_hex}],
                 "validators_candidates": [{"account": "candidate-1"}],
                 "validators_open_votes_page/limit=25": {
-                    "items": [{"proposal_id": 7, "type": "update_policy"}],
+                    "items": [
+                        {"proposal_id": 7, "type": "update_policy"},
+                        {"proposal_id": 6, "type": "topic_vote"},
+                    ],
                     "next_cursor": None,
                 },
+                f"get/validators.vote_records:7:{validator_pubkey_hex}": "no",
                 f"validators_validator/{validator_pubkey_hex}": {
                     "account": validator_pubkey_hex,
                     "status": "active",
@@ -1238,6 +1274,12 @@ class DashboardRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["policy"]["selection_mode"], "manual")
         self.assertEqual(payload["active_validators"][0]["account"], validator_pubkey_hex)
         self.assertEqual(payload["pending_candidates"][0]["account"], "candidate-1")
-        self.assertEqual(payload["open_votes"][0]["proposal_id"], 7)
+        self.assertEqual(
+            payload["open_votes"],
+            [
+                {"proposal_id": 7, "type": "update_policy", "local_vote": "no"},
+                {"proposal_id": 6, "type": "topic_vote", "local_vote": None},
+            ],
+        )
         self.assertEqual(payload["local_validator"]["status"], "active")
         self.assertEqual(payload["local_pending_unbonds"][0]["unbond_id"], 4)

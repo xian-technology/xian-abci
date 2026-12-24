@@ -4,19 +4,14 @@ import errno
 import hashlib
 import os
 import tempfile
-from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from xian_runtime_types.encoding import encode_wire, loads_wire_json
+from xian_runtime_types.encoding import encode_wire
 
 from xian import toml_utils
 from xian.execution_policy import VM_EXECUTION_MODE
 from xian.node_defaults import RUNTIME_DEFAULTS
-
-DEFAULT_XIAN_CONFIG_TOML = toml_utils.dumps(
-    {name: value for name, value in asdict(RUNTIME_DEFAULTS).items() if value is not None}
-).strip()
 
 SUPPORTED_APP_LOG_LEVELS = {
     "TRACE",
@@ -62,10 +57,6 @@ def resolve_app_logging_settings(
         "max_file_mb": max_file_mb,
         "max_total_mb": max_total_mb,
     }
-
-
-def load_genesis(path: Path) -> dict[str, Any]:
-    return loads_wire_json(path.read_bytes())
 
 
 SECRET_FILE_MODE = 0o600

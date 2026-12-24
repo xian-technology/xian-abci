@@ -5,7 +5,7 @@ import base64
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC
 from typing import Any, Protocol
 
 import aiohttp
@@ -27,7 +27,7 @@ from xian.perf import NoopPerfTracker
 from xian.services.bds.bds import BDS, initial_block_height
 from xian.services.bds.payloads import BdsBlockPayload, BdsTransactionPayload
 from xian.services.bds.runtime import resolve_bds_config
-from xian.services.bds.serializer import utc_datetime
+from xian.utils.block import SYSTEM_RECEIPT_EVENT
 from xian.utils.config import (
     load_genesis_data,
     normalize_rpc_url,
@@ -62,16 +62,6 @@ def _rpc_timestamp(value: str) -> Timestamp:
     timestamp = Timestamp()
     timestamp.FromJsonString(value)
     return timestamp
-
-
-def parse_rfc3339_nano(value: str) -> datetime:
-    return _rpc_timestamp(value).ToDatetime(UTC)
-
-
-def datetime_to_nanos(value: datetime) -> int:
-    timestamp = Timestamp()
-    timestamp.FromDatetime(utc_datetime(value))
-    return timestamp.ToNanoseconds()
 
 
 def resolve_rpc_url(
@@ -186,6 +176,15 @@ def _indexed_receipt_fields(block_results: dict[str, Any]) -> list[tuple[int, st
         (int(receipt["code"]), receipt.get("data") or None, int(receipt.get("gas_used", 0)))
         for receipt in block_results.get("txs_results") or []
     ]
+
+
+def _system_receipt(block_results: dict[str, Any]) -> dict[str, Any] | None:
+    """What the chain itself changed in the block, or None if nothing."""
+    for event in block_results.get("finalize_block_events") or []:
+        if event["type"] == SYSTEM_RECEIPT_EVENT:
+            [attribute] = event["attributes"]
+            return decode_wire_numbers(loads_wire_json(attribute["value"]))
+    return None
 
 
 async def read_finalized_checkpoint(
@@ -412,6 +411,7 @@ class BdsReindexer:
             transactions=transactions,
             state_patches=applied_patches,
             state_patch_hash=patch_hash,
+            system_receipt=_system_receipt(block_results),
         )
 
     async def _read_block_and_results(self, height: int) -> tuple[dict, dict]:
@@ -468,6 +468,8 @@ class BdsReindexer:
             raise ValueError(f"block {height} finalized app hash mismatch")
         if _indexed_receipt_fields(block_results) != _indexed_receipt_fields(trusted_results):
             raise ValueError(f"block {height} transaction receipt mismatch")
+        if _system_receipt(block_results) != _system_receipt(trusted_results):
+            raise ValueError(f"block {height} system receipt mismatch")
 
     @staticmethod
     def _extract_block_txs(block: dict[str, Any]) -> list[str]:

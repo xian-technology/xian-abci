@@ -27,19 +27,19 @@ pub(crate) fn fixture() -> StateView {
 #[test]
 fn checkpoints_validate_markers_and_only_consume_older_jobs() {
     let v = fixture();
-    assert!(!checkpoints_due(&v, 3).unwrap());
+    assert!(!checkpoints_due(|key| get(&v, key), 3).unwrap());
     write(&v, "time_checkpoints.protocol_version", int(1)).unwrap();
-    assert!(checkpoints_due(&v, 3).is_err());
+    assert!(checkpoints_due(|key| get(&v, key), 3).is_err());
     write(&v, "time_checkpoints.keeper_ready", V::Bool(false)).unwrap();
     write(&v, "time_checkpoints.queue_head", int(0)).unwrap();
-    assert!(checkpoints_due(&v, 3).unwrap());
+    assert!(checkpoints_due(|key| get(&v, key), 3).unwrap());
     write(&v, "time_checkpoints.keeper_ready", V::Bool(true)).unwrap();
-    assert!(!checkpoints_due(&v, 3).unwrap());
+    assert!(!checkpoints_due(|key| get(&v, key), 3).unwrap());
     write(&v, "time_checkpoints.queue_head", int(1)).unwrap();
-    assert!(checkpoints_due(&v, 3).is_err());
+    assert!(checkpoints_due(|key| get(&v, key), 3).is_err());
     write(&v, "time_checkpoints.job_heights:1", int(3)).unwrap();
-    assert!(!checkpoints_due(&v, 3).unwrap());
-    assert!(checkpoints_due(&v, 4).unwrap());
+    assert!(!checkpoints_due(|key| get(&v, key), 3).unwrap());
+    assert!(checkpoints_due(|key| get(&v, key), 4).unwrap());
 }
 
 #[test]
@@ -244,12 +244,31 @@ def process_pending_slashes():
     assert_eq!(get(&v, "validator_penalties.stage").unwrap(), int(33));
 }
 
+/// Governance can store any positive interval, a state patch any value.
 #[test]
-fn epoch_interval_uses_positive_whole_units() {
-    let fraction = V::Decimal(xian_vm_core::VmDecimal::from_str_literal("3.9").unwrap());
-    assert_eq!(rebalance_interval(fraction).unwrap(), 3);
-    assert_eq!(rebalance_interval(text(" 8 ")).unwrap(), 8);
-    assert_eq!(rebalance_interval(text("invalid")).unwrap(), 1);
-    assert_eq!(rebalance_interval(int(-9)).unwrap(), 1);
-    assert_eq!(rebalance_interval(V::None).unwrap(), 1);
+fn odd_rebalance_records_never_fail_a_block() {
+    let v = fixture();
+    let decimal = V::Decimal(xian_vm_core::VmDecimal::from_str_literal("3.9").unwrap());
+    write(&v, "validators.config:selection_mode", text("hybrid")).unwrap();
+    write(&v, "validators.last_rebalance_epoch", int(0)).unwrap();
+    let due = |interval: V| {
+        write(&v, "validators.config:rebalance_interval", interval).unwrap();
+        rebalance_due(&v, 7).unwrap()
+    };
+    let wide = |sign: &str| V::Int(format!("{sign}{}0", i64::MAX).parse().unwrap());
+    assert!(due(int(7)) && !due(int(8)) && !due(wide("")));
+    for every_block in [
+        int(0),
+        int(-9),
+        wide("-"),
+        decimal.clone(),
+        text("8"),
+        V::None,
+    ] {
+        assert!(due(every_block));
+    }
+    for (last, expected) in [(wide(""), false), (wide("-"), true), (decimal, true)] {
+        write(&v, "validators.last_rebalance_epoch", last).unwrap();
+        assert_eq!(due(int(1)), expected);
+    }
 }

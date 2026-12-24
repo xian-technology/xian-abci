@@ -46,6 +46,19 @@ adds.
 
 ## Approved changes since the corpora were frozen
 
+The built-in submission contract checks for whitespace at either end of
+runtime owners and uses cheaper name and metadata checks. Three captures
+agreed. All 37 changed transaction costs fell, including the paid owner
+transfer from 2,657 to 2,648 chi and developer transfer from 2,632 to 2,624.
+The two empty-owner errors now mention whitespace. Statuses, events, reward
+recipients and non-balance writes are unchanged. Fee and reward amounts,
+later balances and state roots reflect the new program. Only the roots
+and their serialized copies changed in the nine system blocks.
+
+Two captures of the companion scans and logs agreed. The paid deployment
+fell from 57,779 to 57,708 chi. The four metered simulations saved 17–126
+chi, and the missing-source check fell from 97 to 88 chi.
+
 The application hash moves from the `xian-state-root-v3` treap to the
 `xian-state-root-v4` binary trie (vm-core README, "State root"). Two
 captures under distinct Python hash seeds agreed. Contract views and
@@ -441,3 +454,18 @@ with the con_probe record it accounts for the unchanged 3.98 XIAN credit.
   eight block files, `simulations.json` and `contract_views.json` are
   unchanged (readonly calls now run under the protocol of a committed
   schedule, which the corpus installs before simulating).
+
+### Execution revision 23 and admission revision 11
+
+Two captures under distinct Python hash seeds matched, for these fixtures and
+for `tests/fixtures/golden`. Annotated arguments and long literals are charged
+by size, which adds 1 chi to 32 recorded calls. Fees, rewards, balances and
+hashes follow from that, and the node genesis names the new revisions. Every
+status, event, error and other write is unchanged.
+
+A second capture under the same revisions covers two later changes. An event
+costs the work of its fields instead of the cube of their count, which lowers
+341 recorded chi values by 2 to 102. Fees, rewards, balances and hashes follow
+from that. FinalizeBlock returns a `SystemReceipt` in the 6 recorded system
+blocks, whose application hashes stay the same. Every status, event, error and
+other write is unchanged.

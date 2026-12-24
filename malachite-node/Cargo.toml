@@ -17,6 +17,8 @@ clap = { version = "4.5", features = ["derive"] }
 curve25519-dalek-ng = "4.1"
 futures-util = "0.3"
 hex = "0.4"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["service", "tokio"] }
 libc = "0.2"
 libp2p-noise = "=0.47.0"
 libcrux-ml-dsa = { version = "=0.0.12", default-features = false, features = ["mldsa65"] }
@@ -31,7 +33,7 @@ postcard = { version = "1.1", default-features = false, features = ["alloc"] }
 prost = "0.13"
 prost-types = "0.13"
 redb = "2.6.3"
-rustix = { version = "1.1", features = ["fs"] }
+rustix = { version = "1.1", features = ["fs", "process"] }
 serde = { version = "1", features = ["derive"] }
 serde_bytes = "0.11"
 
@@ -53,6 +55,7 @@ protoc-bin-vendored = "3"
 
 [dev-dependencies]
 libp2p-core = "0.44"
+malachitebft-network = { package = "arc-malachitebft-network", version = "=0.9.0" }
 tokio-tungstenite = "0.29"
 tower = { version = "0.5", features = ["util"] }
 

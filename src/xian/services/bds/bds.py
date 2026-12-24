@@ -29,7 +29,6 @@ from xian.services.bds.payloads import BdsBlockPayload, BdsTransactionPayload
 from xian.services.bds.serializer import (
     canonical_decimal,
     canonical_json_text,
-    canonical_json_value,
     postgres_json,
     postgres_text,
     projected_row,
@@ -77,23 +76,21 @@ def _receipt_rewards(
             yield reward_type, postgres_text(recipient_key), None, canonical_decimal(value)
 
 
-def _normalize_json_text(value: Any) -> str | None:
-    if value is None:
+def _json_text(document: str | None) -> str | None:
+    """A stored JSON document as text: a string without its quotes, null as nothing."""
+    if document is None:
         return None
-    if isinstance(value, str):
-        return value
-    if isinstance(value, (int, float, Decimal)):
-        return str(value)
-    return json.dumps(canonical_json_value(value), separators=(",", ":"))
+    value = json.loads(document)
+    return value if value is None or isinstance(value, str) else document
 
 
 def _normalize_token_balance(
-    raw_value: Any,
+    raw_value: str | None,
     numeric_value: Decimal | None,
 ) -> str | None:
     if numeric_value is not None:
         return str(numeric_value)
-    return _normalize_json_text(raw_value)
+    return _json_text(raw_value)
 
 
 def _is_name_call(node: ast.AST, name: str) -> bool:
@@ -175,6 +172,37 @@ class _StateWrite(NamedTuple):
     key: str
     value: str
     origin: str
+
+
+def _system_transaction(payload: BdsBlockPayload, tx_index: int) -> BdsTransactionPayload:
+    """The pseudo-transaction of what the chain itself changed in a block.
+
+    The receipt repeats the changes of the block's patches. Those are indexed
+    from their bundles, which say which patch made them.
+    """
+    patched = {
+        (change["key"], _jsonb_param(change["value"]))
+        for execution in payload.state_patches
+        for change in execution.get("changes", [])
+    }
+    receipt = payload.system_receipt
+    call = {"sender": "sys", "nonce": 0, "contract": "SYSTEM", "function": "SYSTEM", "kwargs": {}}
+    return BdsTransactionPayload(
+        tx_index=tx_index,
+        envelope={"kind": "system"},
+        payload=call,
+        tx_result={
+            "hash": f"SYSTEM_{payload.block_meta['height']}",
+            "status": 0,
+            "chi_used": 0,
+            "events": receipt["events"],
+            "state": [
+                change
+                for change in receipt["state"]
+                if (change["key"], _jsonb_param(change["value"])) not in patched
+            ],
+        },
+    )
 
 
 async def _write_state_changes(
@@ -1100,9 +1128,9 @@ class BDS:
                 tx=tx,
             )
 
+        # RPC can preserve sparse positions when a transaction has no receipt.
+        patch_tx_index = max((tx.tx_index for tx in payload.transactions), default=-1) + 1
         if state_patches:
-            # RPC can preserve sparse positions when a transaction has no receipt.
-            patch_tx_index = max((tx.tx_index for tx in payload.transactions), default=-1) + 1
             await self._persist_state_patches(
                 connection,
                 block_meta=payload.block_meta,
@@ -1112,6 +1140,22 @@ class BDS:
                 state_patch_hash=payload.state_patch_hash
                 or f"STATE_PATCH_{payload.block_meta['height']}",
                 tx_index=patch_tx_index,
+            )
+
+        if payload.system_receipt is not None:
+            # Its values are the block's final ones, so it comes last.
+            system = _system_transaction(payload, patch_tx_index + bool(state_patches))
+            await connection.execute(
+                sql.insert_transaction(),
+                *self._transaction_values(payload.block_meta, created_at, system),
+            )
+            await self._project_transaction(
+                connection,
+                block_meta=payload.block_meta,
+                block_time=created_at,
+                batches=batches,
+                tx=system,
+                origin="system",
             )
 
         await batches.flush(connection)
@@ -1198,6 +1242,7 @@ class BDS:
         block_time: datetime,
         batches: _BlockProjectionBatches,
         tx: BdsTransactionPayload,
+        origin: str = "transaction",
     ) -> None:
         tx_result = tx.tx_result
         payload = tx.payload
@@ -1224,7 +1269,7 @@ class BDS:
                 write_index,
                 postgres_text(change["key"]),
                 _jsonb_param(change["value"]),
-                "transaction",
+                origin,
             )
             for write_index, change in enumerate(tx_result["state"])
         )
@@ -1399,9 +1444,9 @@ class BDS:
                     "last_tx_hash": record.get("last_tx_hash"),
                     "submitted_at_block": record.get("submitted_at_block"),
                     "submitted_at": record.get("submitted_at"),
-                    "name": _normalize_json_text(record.get("token_name")),
-                    "symbol": _normalize_json_text(record.get("token_symbol")),
-                    "logo_url": _normalize_json_text(record.get("token_logo_url")),
+                    "name": _json_text(record.get("token_name")),
+                    "symbol": _json_text(record.get("token_symbol")),
+                    "logo_url": _json_text(record.get("token_logo_url")),
                 }
             )
 
@@ -1555,9 +1600,9 @@ class BDS:
                     "last_tx_hash": record.get("last_tx_hash"),
                     "last_block_height": record.get("last_block_height"),
                     "updated_at": record.get("updated_at"),
-                    "name": _normalize_json_text(record.get("token_name")),
-                    "symbol": _normalize_json_text(record.get("token_symbol")),
-                    "logo_url": _normalize_json_text(record.get("token_logo_url")),
+                    "name": _json_text(record.get("token_name")),
+                    "symbol": _json_text(record.get("token_symbol")),
+                    "logo_url": _json_text(record.get("token_logo_url")),
                 }
             )
 

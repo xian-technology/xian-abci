@@ -39,7 +39,6 @@ impl PageRequest {
 
 impl<B: RpcBackend> Rpc<B> {
     pub(super) async fn committed_blocks(&self, params: &Params) -> Result<Value, RpcError> {
-        let _slot = self.history_slot()?;
         let mut commits = self.backend.committed_heights();
         let mut status = self.backend.status().await?;
         let latest = header_height(status.latest.as_ref());
@@ -59,6 +58,7 @@ impl<B: RpcBackend> Rpc<B> {
         let earliest = header_height(status.earliest.as_ref());
         let latest = header_height(status.latest.as_ref());
         let end = request.end(earliest, latest)?;
+        let _read = self.block_read().await?;
         let mut blocks = Vec::new();
         for height in (request.after..end).map(|height| height + 1) {
             let block = self.published_block(height).await?;

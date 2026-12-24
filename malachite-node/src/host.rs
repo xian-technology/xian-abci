@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -37,10 +38,13 @@ use crate::consensus::{
     SignerStart, XianCodec, XianContext, XianSigner, XianVerifier,
 };
 use crate::peer_tls::Transport;
+use crate::peer_wait::wait_for_quorum;
 use crate::signing_fence::SigningFence;
 use crate::store::{ChainState, Reader, Store, StoreIdentity};
 
 const BLOCK_INTERVAL: Duration = Duration::from_secs(1);
+/// As long as the first proposal timeout, which a start without peers would waste.
+const PEER_WAIT: Duration = Duration::from_secs(3);
 const MAX_PROPOSAL_BYTES: usize = crate::config::MAX_BLOCK_BYTES + 512 * 1024;
 const MAX_TRACKED_VALUES: usize = 96;
 
@@ -125,12 +129,12 @@ pub async fn run(settings: Settings) -> Result<()> {
         },
     };
 
-    let rpc_listener = TcpListener::bind(settings.rpc_addr).await?;
+    let rpc_listener = listen("rpc_addr", settings.rpc_addr).await?;
     let metrics_listener = match settings.metrics_addr {
-        Some(addr) => Some(TcpListener::bind(addr).await?),
+        Some(addr) => Some(listen("metrics_addr", addr).await?),
         None => None,
     };
-    let mempool_listener = TcpListener::bind(settings.mempool_addr).await?;
+    let mempool_listener = listen("mempool_addr", settings.mempool_addr).await?;
     let store = Store::open(&settings.data_dir)?;
     let wal = settings.data_dir.join("consensus.wal");
     let binding = match validator {
@@ -263,6 +267,12 @@ pub async fn run(settings: Settings) -> Result<()> {
     result
 }
 
+async fn listen(setting: &str, addr: SocketAddr) -> Result<TcpListener> {
+    TcpListener::bind(addr)
+        .await
+        .with_context(|| format!("listening on {setting} {addr}"))
+}
+
 async fn remote_signer_failure(failure: Option<watch::Receiver<bool>>) -> Result<()> {
     let Some(mut failure) = failure else {
         return std::future::pending().await;
@@ -378,6 +388,7 @@ impl Host {
                         wait_for_genesis_clock(self.state.time_nanos).await?;
                     }
                     block_in_place(|| self.backend.store().mark_started())?;
+                    wait_for_quorum(&channels.net_requests, PEER_WAIT).await;
                     let _ = reply.send((self.height(), self.params()));
                 }
                 AppMsg::StartedRound {

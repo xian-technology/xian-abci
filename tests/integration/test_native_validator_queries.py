@@ -68,14 +68,14 @@ def test_validator_views_and_unbond_cursor(tmp_path):
     asyncio.run(run())
 
 
-def test_validator_vote_records_keep_snapshot_order_and_legacy_voters(tmp_path):
+def test_validator_vote_records_keep_snapshot_order(tmp_path):
     async def run():
         rows = {
             "validators.total_votes": 1000,
             "validators.votes:4": {"status": "pending", "member_snapshot": ["B", 2, "A"]},
             "validators.votes:3": {"status": "pending", "finalized": True},
             "validators.votes:2": {"status": "approved"},
-            "validators.votes:1": {"status": "pending", "voters": ["A"], "proposal_id": -1},
+            "validators.votes:1": {"status": "pending", "proposal_id": -1},
             "validators.vote_records:4:B": "yes",
             "validators.vote_weights:4:B": 10,
         }
@@ -92,7 +92,7 @@ def test_validator_vote_records_keep_snapshot_order_and_legacy_voters(tmp_path):
             records = await value(chain, "vote_records/4")
             assert [v["voter"] for v in records] == ["B", "A"]
             assert [v["weight"] for v in records] == [10, 0]
-            assert (await value(chain, "vote_records/1"))[0]["voter"] == "A"
+            assert await value(chain, "vote_records/1") == []
             assert await value(chain, "vote_records/2") == []
             assert await value(chain, "vote_records/99") == []
 

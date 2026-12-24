@@ -849,9 +849,7 @@ def select_transactions_by_contract():
     """
 
 
-def select_events_for_tx():
-    return """
-    SELECT
+_EVENT_COLUMNS = """\
         id,
         block_height,
         tx_hash,
@@ -863,7 +861,13 @@ def select_events_for_tx():
         caller,
         data_indexed,
         data,
-        created_at
+        created_at"""
+
+
+def select_events_for_tx():
+    return f"""
+    SELECT
+{_EVENT_COLUMNS}
     FROM events
     WHERE tx_hash = $1
     ORDER BY event_index ASC;
@@ -873,18 +877,7 @@ def select_events_for_tx():
 def select_events_by_contract_event():
     return f"""
     SELECT
-        id,
-        block_height,
-        tx_hash,
-        tx_index,
-        event_index,
-        contract,
-        event,
-        signer,
-        caller,
-        data_indexed,
-        data,
-        created_at
+{_EVENT_COLUMNS}
     FROM events
     WHERE contract = $1 AND {_matches_name("event", "$2")}
     ORDER BY block_height DESC, tx_index DESC, event_index DESC
@@ -895,18 +888,7 @@ def select_events_by_contract_event():
 def select_events_by_contract_event_after_id():
     return f"""
     SELECT
-        id,
-        block_height,
-        tx_hash,
-        tx_index,
-        event_index,
-        contract,
-        event,
-        signer,
-        caller,
-        data_indexed,
-        data,
-        created_at
+{_EVENT_COLUMNS}
     FROM events
     WHERE contract = $1 AND {_matches_name("event", "$2")} AND id > $3
     ORDER BY id ASC
@@ -919,20 +901,9 @@ def select_dex_candles():
 
 
 def select_recent_events():
-    return """
+    return f"""
     SELECT
-        id,
-        block_height,
-        tx_hash,
-        tx_index,
-        event_index,
-        contract,
-        event,
-        signer,
-        caller,
-        data_indexed,
-        data,
-        created_at
+{_EVENT_COLUMNS}
     FROM events
     ORDER BY created_at DESC, id DESC
     LIMIT $1 OFFSET $2;

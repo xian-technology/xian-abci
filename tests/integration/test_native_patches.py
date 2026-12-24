@@ -204,3 +204,15 @@ def test_native_patch_rejects_conflicting_effective_limits(tmp_path):
             await refuses(chain, [update(3, 4999)], ValueError, "min_tx_chi exceeds max_tx_chi")
 
     asyncio.run(run())
+
+
+def test_native_patch_refuses_a_checkpoint_queue_the_next_block_cannot_read(tmp_path):
+    async def run():
+        async with history(tmp_path, genesis()) as chain:
+            # The value alone is valid. Only the state shows that no job 4 exists.
+            bundles = inventory(6000)
+            bundles[1]["changes"].append({"key": "time_checkpoints.queue_head", "value": 4})
+            await prepare(chain, bundles)
+            await refuses(chain, [update(3, 4999)], RuntimeError, "time-checkpoint")
+
+    asyncio.run(run())

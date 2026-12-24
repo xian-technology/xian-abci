@@ -22,10 +22,11 @@ pub(crate) fn failure(outcome: &TxOutcome) -> String {
         }
         (value, _) => exception_arg(value),
     };
-    match repr.split_once(" at 0x") {
+    let text = match repr.split_once(" at 0x") {
         Some((prefix, _)) => format!("{prefix}>"),
-        None => repr.chars().take(1024).collect(),
-    }
+        None => repr,
+    };
+    text.chars().take(1024).collect()
 }
 
 fn supported(name: &str) -> bool {
