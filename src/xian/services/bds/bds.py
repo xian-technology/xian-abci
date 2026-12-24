@@ -29,7 +29,6 @@ from xian.services.bds.payloads import BdsBlockPayload, BdsTransactionPayload
 from xian.services.bds.serializer import (
     canonical_decimal,
     canonical_json_text,
-    canonical_json_value,
     postgres_json,
     postgres_text,
     projected_row,
@@ -77,23 +76,21 @@ def _receipt_rewards(
             yield reward_type, postgres_text(recipient_key), None, canonical_decimal(value)
 
 
-def _normalize_json_text(value: Any) -> str | None:
-    if value is None:
+def _json_text(document: str | None) -> str | None:
+    """A stored JSON document as text: a string without its quotes, null as nothing."""
+    if document is None:
         return None
-    if isinstance(value, str):
-        return value
-    if isinstance(value, (int, float, Decimal)):
-        return str(value)
-    return json.dumps(canonical_json_value(value), separators=(",", ":"))
+    value = json.loads(document)
+    return value if value is None or isinstance(value, str) else document
 
 
 def _normalize_token_balance(
-    raw_value: Any,
+    raw_value: str | None,
     numeric_value: Decimal | None,
 ) -> str | None:
     if numeric_value is not None:
         return str(numeric_value)
-    return _normalize_json_text(raw_value)
+    return _json_text(raw_value)
 
 
 def _is_name_call(node: ast.AST, name: str) -> bool:
@@ -1447,9 +1444,9 @@ class BDS:
                     "last_tx_hash": record.get("last_tx_hash"),
                     "submitted_at_block": record.get("submitted_at_block"),
                     "submitted_at": record.get("submitted_at"),
-                    "name": _normalize_json_text(record.get("token_name")),
-                    "symbol": _normalize_json_text(record.get("token_symbol")),
-                    "logo_url": _normalize_json_text(record.get("token_logo_url")),
+                    "name": _json_text(record.get("token_name")),
+                    "symbol": _json_text(record.get("token_symbol")),
+                    "logo_url": _json_text(record.get("token_logo_url")),
                 }
             )
 
@@ -1603,9 +1600,9 @@ class BDS:
                     "last_tx_hash": record.get("last_tx_hash"),
                     "last_block_height": record.get("last_block_height"),
                     "updated_at": record.get("updated_at"),
-                    "name": _normalize_json_text(record.get("token_name")),
-                    "symbol": _normalize_json_text(record.get("token_symbol")),
-                    "logo_url": _normalize_json_text(record.get("token_logo_url")),
+                    "name": _json_text(record.get("token_name")),
+                    "symbol": _json_text(record.get("token_symbol")),
+                    "logo_url": _json_text(record.get("token_logo_url")),
                 }
             )
 
