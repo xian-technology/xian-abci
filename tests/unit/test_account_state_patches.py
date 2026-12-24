@@ -12,6 +12,20 @@ def test_governed_patches_cannot_replace_account_authority(key):
         _validate_patch_key(Path("governed.json"), key)
 
 
+@pytest.mark.parametrize(
+    ("key", "reason"),
+    [
+        ("validators.__consensus__", "consensus validator record"),
+        ("validators.consensus_key_type", "authority suite"),
+        ("__evidence_policy", "evidence policy"),
+        ("__execution_policy", "execution policy"),
+    ],
+)
+def test_governed_patches_cannot_replace_the_nodes_own_records(key, reason):
+    with pytest.raises(ValueError, match=reason):
+        _validate_patch_key(Path("governed.json"), key)
+
+
 def test_genesis_records_require_policy_and_strict_genesis_disables_zk():
     from xian.execution_policy import validate_genesis_execution_policy
 

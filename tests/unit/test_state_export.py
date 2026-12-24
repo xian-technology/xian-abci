@@ -269,7 +269,7 @@ def test_export_uses_durable_block_marker_when_json_mirror_is_stale(tmp_path):
     from contracting.storage.driver import Driver
     from xian.state_export import load_exported_state
     from xian.state_root import compute_driver_state_root
-    from xian.utils.block import set_latest_block, stage_latest_block
+    from xian.utils.block import write_latest_block, stage_latest_block
 
     with Driver(vm_profile="xian_vm_v2", storage_home=tmp_path) as driver:
         driver.set(EXECUTION_POLICY_KEY, genesis_schedule())
@@ -277,7 +277,7 @@ def test_export_uses_durable_block_marker_when_json_mirror_is_stale(tmp_path):
         root = compute_driver_state_root(driver)
         stage_latest_block(driver, block_hash=root, height=42, nanos=123)
         driver.commit()
-    set_latest_block(block_hash=bytes.fromhex("ff" * 32), height=1, storage_home=tmp_path)
+    write_latest_block({"hash": "ff" * 32, "height": 1}, tmp_path)
     path = export_state(output_dir=tmp_path / "exports", storage_home=tmp_path)
     exported = load_exported_state(path)
     assert exported["hash"] == root.hex()

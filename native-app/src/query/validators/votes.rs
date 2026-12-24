@@ -77,12 +77,10 @@ pub(super) fn proposal(ctx: &Context<'_>) -> Answer {
 }
 
 fn voters(record: &V) -> &[V] {
-    for name in ["member_snapshot", "voters"] {
-        if let V::List(snapshot) = field(record, name) {
-            return snapshot;
-        }
+    match field(record, "member_snapshot") {
+        V::List(snapshot) => snapshot,
+        _ => &[],
     }
-    &[]
 }
 
 pub(super) fn ballots(ctx: &Context<'_>) -> Answer {

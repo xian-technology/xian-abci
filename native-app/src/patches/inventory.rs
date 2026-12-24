@@ -18,6 +18,7 @@ use xian_vm_core::{
 };
 
 use super::rules;
+use crate::system::validate_checkpoint_markers;
 use wire::Object;
 pub(crate) use wire::json as wire_json;
 mod wire;
@@ -199,6 +200,7 @@ impl Changes {
         for item in items {
             changes.add(&Object::read(item)?)?;
         }
+        validate_checkpoint_markers(|key| changes.expanded.get(key).map(|(_, value)| value))?;
         Ok(changes)
     }
 

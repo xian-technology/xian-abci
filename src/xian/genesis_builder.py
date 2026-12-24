@@ -76,6 +76,9 @@ DEFAULT_CONSENSUS_PARAMS = {
         "pub_key_types": ["ed25519"],
     },
 }
+GENESIS_DEPLOYER = "sys"
+# Who deployed a contract. Every genesis contract names the deployer here.
+DEPLOYMENT_RECORDS = (".__developer__", ".__deployer__", ".__initiator__")
 DEFAULT_PRESET_GENESIS_PRIVATE_KEY = (
     "1111111111111111111111111111111111111111111111111111111111111111"
 )
@@ -169,7 +172,7 @@ def _deploy_native_genesis_contract(
     submission_time: Datetime,
 ) -> None:
     call = {
-        "sender": "sys",
+        "sender": GENESIS_DEPLOYER,
         "contract_name": "submission",
         "function_name": "submit_contract",
         "kwargs": {
@@ -309,6 +312,7 @@ def deploy_bundle_contracts(
     driver.set(FEE_POLICY_KEY, resolved_fee_policy)
     driver.set(CHI_MINIMUMS_KEY, minimums)
     _require_chi_rate(driver)
+    _refuse_deployer_roles(driver)
     stage_account_genesis(driver, policy, records)
 
 
@@ -381,6 +385,19 @@ def _require_chi_rate(driver: Driver) -> None:
         validated_chi_rate(driver.get(CHI_RATE_KEY))
     except ValueError as exc:
         raise ValueError(f"genesis: {exc}") from exc
+
+
+def _refuse_deployer_roles(driver: Driver) -> None:
+    """Refuse a contract that gave its deployer a role or a balance: genesis
+    contracts are deployed by "sys", an account nobody can sign for."""
+    for key, value in driver.pending_items():
+        if key.endswith(DEPLOYMENT_RECORDS):
+            continue
+        if value == GENESIS_DEPLOYER or GENESIS_DEPLOYER in key.split(":")[1:]:
+            raise ValueError(
+                f"genesis: {key} belongs to {GENESIS_DEPLOYER!r}, for which nobody can sign; "
+                "name an account in the contract's constructor_args"
+            )
 
 
 def _stage_genesis_evidence_policy(driver: Driver, *, nanos: int | None, height: int) -> None:
@@ -745,6 +762,20 @@ def _local_currency_args(bundle: dict, founder: str) -> dict:
     return {}
 
 
+def _local_founder_roles(bundle: dict, founder: str) -> dict[str, dict[str, str]]:
+    """The preset founder's roles, such as managing a registry, on a fresh localnet."""
+    presets = [
+        contract["local_founder_account"]
+        for contract in bundle["contracts"]
+        if "local_founder_account" in contract
+    ]
+    return {
+        contract["name"]: {name: founder for name, value in args.items() if value in presets}
+        for contract in bundle["contracts"]
+        if (args := contract.get("constructor_args"))
+    }
+
+
 def build_local_network_genesis(
     *,
     chain_id: str,
@@ -805,6 +836,7 @@ def build_local_network_genesis(
         network=network,
         contracts_dir=contracts_dir,
         constructor_overrides={
+            **_local_founder_roles(contract_config, founder_wallet.public_key),
             "currency": _local_currency_args(contract_config, founder_wallet.public_key),
             "foundation": {"vk": founder_wallet.public_key},
             "validators": dict(validator_overrides),

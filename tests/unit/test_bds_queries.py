@@ -231,9 +231,9 @@ class BdsQueryTests(unittest.IsolatedAsyncioTestCase):
                     "last_tx_hash": "TX-1",
                     "last_block_height": 12,
                     "updated_at": datetime(2026, 1, 1, tzinfo=UTC),
-                    "token_name": "Xian",
-                    "token_symbol": "XIAN",
-                    "token_logo_url": "https://example.com/xian.svg",
+                    "token_name": '"Xian"',
+                    "token_symbol": '"XIAN"',
+                    "token_logo_url": '"https://example.com/xian.svg"',
                     "total_count": 1,
                 }
             ]
@@ -250,7 +250,40 @@ class BdsQueryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["total"], 1)
         self.assertEqual(result["items"][0]["contract"], "currency")
         self.assertEqual(result["items"][0]["balance"], "12.5")
+        self.assertEqual(result["items"][0]["name"], "Xian")
         self.assertEqual(result["items"][0]["symbol"], "XIAN")
+        self.assertEqual(result["items"][0]["logo_url"], "https://example.com/xian.svg")
+
+    async def test_token_rows_show_stored_values_as_text(self):
+        cases = [
+            (None, None),
+            ("null", None),
+            ('""', ""),
+            (r'"say \"hi\" \u00fc"', 'say "hi" ü'),
+            ("7", "7"),
+            ('{"a":1}', '{"a":1}'),
+        ]
+        for stored, shown in cases:
+            with self.subTest(stored=stored):
+                bds = BDS(BdsConfig())
+                bds.db = _FakeDb(
+                    [
+                        {
+                            "contract": "con_token",
+                            "balance": stored,
+                            "balance_numeric": None,
+                            "token_name": stored,
+                            "token_symbol": stored,
+                            "token_logo_url": stored,
+                            "total_count": 1,
+                        }
+                    ]
+                )
+
+                [item] = (await bds.get_token_balances("alice"))["items"]
+
+                fields = ("balance", "name", "symbol", "logo_url")
+                self.assertEqual([item[field] for field in fields], [shown] * 4)
 
     async def test_get_token_contracts_returns_standard_token_rows(self):
         bds = BDS(BdsConfig())
@@ -261,9 +294,9 @@ class BdsQueryTests(unittest.IsolatedAsyncioTestCase):
                     "last_tx_hash": "TX-CREATE",
                     "submitted_at_block": 0,
                     "submitted_at": datetime(1970, 1, 1, tzinfo=UTC),
-                    "token_name": "Xian",
-                    "token_symbol": "XIAN",
-                    "token_logo_url": "https://example.com/xian.svg",
+                    "token_name": '"Xian"',
+                    "token_symbol": '"XIAN"',
+                    "token_logo_url": '"https://example.com/xian.svg"',
                     "total_count": 1,
                 }
             ]
@@ -278,7 +311,9 @@ class BdsQueryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["available"])
         self.assertEqual(result["total"], 1)
         self.assertEqual(result["items"][0]["contract"], "currency")
+        self.assertEqual(result["items"][0]["name"], "Xian")
         self.assertEqual(result["items"][0]["symbol"], "XIAN")
+        self.assertEqual(result["items"][0]["logo_url"], "https://example.com/xian.svg")
 
     async def test_get_state_previous_returns_current_and_previous_value(self):
         bds = BDS(BdsConfig())

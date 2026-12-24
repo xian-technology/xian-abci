@@ -245,6 +245,10 @@ def test_a_failure_after_the_validator_set_changed_pays_the_new_set(chain):
 
 def test_supply_shrinks_only_by_the_burn_share_and_the_unused_chi_charge(chain):
     run, driver, used = chain
+    # Reading a longer balance costs more. Start with as many digits as the
+    # fees of the block leave, so ``used`` measures what the block charges.
+    driver.set("currency.balances:alice", ContractingDecimal("999.95"))
+    driver.commit()
     supply = _supply(driver)
     transfer = _tx(
         "alice",

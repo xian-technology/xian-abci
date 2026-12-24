@@ -11,7 +11,7 @@ from abci.malachite.v1.types_pb2 import (
 )
 from xian.utils.block import (
     get_latest_block_height,
-    set_latest_block,
+    write_latest_block,
     stage_latest_block,
 )
 from xian.xian_abci import Xian
@@ -55,12 +55,7 @@ class TestInfo(unittest.IsolatedAsyncioTestCase):
 
     async def test_info_reconciles_crash_after_state_commit(self):
         storage_home = self.app.client.raw_driver.storage_home
-        set_latest_block(
-            block_hash=bytes.fromhex("55" * 32),
-            height=9,
-            nanos=900,
-            storage_home=storage_home,
-        )
+        write_latest_block({"hash": "55" * 32, "height": 9, "nanos": 900}, storage_home)
         stage_latest_block(
             self.app.client.raw_driver,
             block_hash=bytes.fromhex("66" * 32),
@@ -81,12 +76,7 @@ class TestInfo(unittest.IsolatedAsyncioTestCase):
 
     async def test_info_uses_authoritative_marker_when_mirror_repair_fails(self):
         storage_home = self.app.client.raw_driver.storage_home
-        set_latest_block(
-            block_hash=bytes.fromhex("77" * 32),
-            height=11,
-            nanos=1100,
-            storage_home=storage_home,
-        )
+        write_latest_block({"hash": "77" * 32, "height": 11, "nanos": 1100}, storage_home)
         stage_latest_block(
             self.app.client.raw_driver,
             block_hash=bytes.fromhex("88" * 32),

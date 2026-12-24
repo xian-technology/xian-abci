@@ -30,7 +30,7 @@ from xian.genesis_builder import (
     write_genesis_block,
 )
 from xian.state_root import StateRootCache
-from xian.utils.block import store_genesis_block
+from xian.utils.block import apply_state_changes_from_block
 
 
 CURRENCY_SOURCE = """allocations = Variable()
@@ -70,7 +70,7 @@ class GenesisBuilderTests(unittest.TestCase):
                 client = ContractingClient(vm_profile="xian_vm_v2", storage_home=Path(tmp_dir))
                 self.addCleanup(client.close)
                 client.raw_driver.flush_full()
-                await store_genesis_block(
+                apply_state_changes_from_block(
                     client,
                     loaded_genesis,
                 )

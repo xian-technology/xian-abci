@@ -128,6 +128,7 @@ fn invalid_bundle_fields_fail_at_load() {
         ("changes", json!([1])),
         ("changes", json!([{"key":""}])),
         ("changes", json!([{"key":"a.x"},{"key":"a.x"}])),
+        ("changes", json!([{"key":"time_checkpoints.keeper_ready"}])),
         (
             "changes",
             json!([{"key":"a.x","value":{"__big_int__":"1"}}]),

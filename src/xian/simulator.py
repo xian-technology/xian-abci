@@ -13,6 +13,7 @@ from contracting.local import ContractingClient
 from loguru import logger
 from xian_accounts import hybrid
 from xian_runtime_types.encoding import decode_wire_numbers, loads_wire_json
+from xian_runtime_types.set_codec import RESERVED_TAGS
 from xian_runtime_types.time import Datetime
 from xian_vm_core import TxRun, execute_tx
 
@@ -53,6 +54,18 @@ def decode_simulation_payload(encoded: str | bytes):
 
 DEFAULT_SIMULATION_CHI = 1_000_000
 NONCE_FILENAME = Constants.NONCE_FILENAME
+
+
+def _is_wire_wrapper(kwargs: dict) -> bool:
+    """Whether ``kwargs`` spells one tagged value (``{"__fixed__": "1.5"}``).
+    An invalid tag is left to the response, which cannot echo it."""
+    if kwargs.keys().isdisjoint(RESERVED_TAGS):
+        return False
+    try:
+        decode_wire_numbers(kwargs)
+    except (ValueError, TypeError):
+        return False
+    return True
 
 
 def _payload_nonce(payload: dict) -> int | None:
@@ -420,6 +433,8 @@ class TransactionSimulator:
             value = normalized.get(field)
             if not isinstance(value, str) or not value:
                 raise ValueError(f"simulation payload missing {field}")
+        if _is_wire_wrapper(kwargs):
+            raise ValueError("simulation payload kwargs must be a JSON object")
 
         simulated = {
             "sender": normalized["sender"],

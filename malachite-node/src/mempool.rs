@@ -16,7 +16,7 @@ pub enum Insert {
 }
 
 /// The sender and nonce the application reported for an admitted transaction.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NonceSlot {
     pub sender: String,
     pub nonce: u64,
@@ -42,20 +42,32 @@ impl Pending {
     }
 }
 
+/// The pending transactions of one sender.
+#[derive(Default)]
+struct Held {
+    /// Queue position by nonce.
+    nonces: HashMap<u64, u64>,
+    bytes: usize,
+}
+
 /// In-memory queue of admitted transactions, interpreted against the application
 /// state by the caller. The ordered index owns arrival order, and the reverse
 /// index permits immediate removal without scanning or leaving tombstones.
 /// Mempool policy, not a consensus rule: one pending transaction per sender
-/// and nonce, so a client learns at once that its nonce is taken.
+/// and nonce, so a client learns at once that its nonce is taken. Once the
+/// pool is half full, each sender is held to its share, so that a few senders
+/// cannot keep everyone else out.
 pub struct Pool {
     ordered: BTreeMap<u64, Pending>,
     positions: HashMap<Bytes, u64>,
-    slots: HashMap<NonceSlot, u64>,
+    senders: HashMap<String, Held>,
     next_position: u64,
     rechecked_through: Option<u64>,
     bytes: usize,
     max_count: usize,
     max_bytes: usize,
+    sender_count: usize,
+    sender_bytes: usize,
     recent: [TransactionIndex; 2],
     ttl: Duration,
 }
@@ -65,15 +77,24 @@ impl Pool {
         Self {
             ordered: BTreeMap::new(),
             positions: HashMap::new(),
-            slots: HashMap::new(),
+            senders: HashMap::new(),
             next_position: 0,
             rechecked_through: None,
             bytes: 0,
             max_count,
             recent: Default::default(),
             max_bytes,
+            sender_count: max_count,
+            sender_bytes: max_bytes,
             ttl,
         }
+    }
+
+    /// Set the share of one sender in a pool that is at least half full.
+    pub fn limit_senders(mut self, count: usize, bytes: usize) -> Self {
+        self.sender_count = count;
+        self.sender_bytes = bytes;
+        self
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -92,25 +113,39 @@ impl Pool {
         self.len() < self.max_count && size <= self.max_bytes - self.bytes
     }
 
+    /// One pending transaction always passes, whatever its size.
+    fn exceeds_share(&self, held: &Held, size: usize) -> bool {
+        let half_full = self.len() * 2 >= self.max_count || self.bytes * 2 >= self.max_bytes;
+        half_full
+            && !held.nonces.is_empty()
+            && (held.nonces.len() >= self.sender_count || held.bytes + size > self.sender_bytes)
+    }
+
     pub fn insert(&mut self, tx: Bytes, slot: Option<NonceSlot>, now: Instant) -> Insert {
         self.expire(now);
-        let can_fit = self.can_fit(tx.len());
-        let Entry::Vacant(reverse_entry) = self.positions.entry(tx.clone()) else {
+        if self.contains(&tx) {
             return Insert::Duplicate;
-        };
-        if let Some(position) = slot.as_ref().and_then(|slot| self.slots.get(slot)) {
+        }
+        let held = slot
+            .as_ref()
+            .and_then(|slot| self.senders.get(&slot.sender));
+        if let (Some(slot), Some(held)) = (&slot, held)
+            && let Some(position) = held.nonces.get(&slot.nonce)
+        {
             return Insert::Conflict(self.ordered[position].tx.clone());
         }
-        if !can_fit {
+        if !self.can_fit(tx.len()) || held.is_some_and(|held| self.exceeds_share(held, tx.len())) {
             return Insert::Full;
         }
 
         let position = self.next_position;
         self.next_position += 1;
         self.bytes += tx.len();
-        reverse_entry.insert(position);
+        self.positions.insert(tx.clone(), position);
         if let Some(slot) = &slot {
-            self.slots.insert(slot.clone(), position);
+            let held = self.senders.entry(slot.sender.clone()).or_default();
+            held.nonces.insert(slot.nonce, position);
+            held.bytes += tx.len();
         }
         self.ordered.insert(
             position,
@@ -243,8 +278,14 @@ impl Pool {
 
     fn release(&mut self, removed: Pending) {
         self.bytes -= removed.tx.len();
-        if let Some(slot) = removed.slot {
-            self.slots.remove(&slot);
+        if let Some(slot) = removed.slot
+            && let Entry::Occupied(mut held) = self.senders.entry(slot.sender)
+        {
+            held.get_mut().nonces.remove(&slot.nonce);
+            held.get_mut().bytes -= removed.tx.len();
+            if held.get().nonces.is_empty() {
+                held.remove();
+            }
         }
     }
 
@@ -480,6 +521,60 @@ mod tests {
     }
 
     #[test]
+    fn once_half_full_each_sender_keeps_only_its_share() {
+        let now = Instant::now();
+        let ttl = Duration::from_secs(10);
+        let mut pool = Pool::new(8, 800, ttl).limit_senders(2, 100);
+        let mut add = |name: &str, nonce, size: usize| {
+            let tx = Bytes::from(format!("{name}{nonce}") + &"x".repeat(size - 2));
+            pool.insert(tx, slot(name, nonce), now)
+        };
+        // A quiet node takes a whole batch.
+        for nonce in 0..4 {
+            assert_eq!(add("a", nonce, 10), Insert::Accepted);
+        }
+        assert_eq!(add("a", 4, 10), Insert::Full);
+        assert_eq!(add("b", 0, 10), Insert::Accepted);
+        assert_eq!(add("b", 1, 10), Insert::Accepted);
+        assert_eq!(add("b", 2, 10), Insert::Full);
+        // Leaving transactions free the sender's share again.
+        for nonce in 0..3 {
+            pool.remove(format!("a{nonce}xxxxxxxx").as_bytes());
+        }
+        assert_eq!(
+            pool.insert(Bytes::from_static(b"c"), None, now),
+            Insert::Accepted
+        );
+        assert_eq!(
+            pool.insert(Bytes::from_static(b"a4"), slot("a", 4), now),
+            Insert::Accepted
+        );
+        assert_eq!(
+            pool.insert(Bytes::from_static(b"a5"), slot("a", 5), now),
+            Insert::Full
+        );
+    }
+
+    #[test]
+    fn a_half_full_pool_also_shares_its_bytes() {
+        let now = Instant::now();
+        let mut pool = Pool::new(100, 800, Duration::from_secs(10)).limit_senders(50, 100);
+        let mut add = |name: &str, nonce, size: usize| {
+            let tx = Bytes::from(format!("{name}{nonce}") + &"x".repeat(size - 2));
+            pool.insert(tx, slot(name, nonce), now)
+        };
+        assert_eq!(add("a", 0, 399), Insert::Accepted);
+        assert_eq!(add("a", 1, 2), Insert::Accepted);
+        assert_eq!(add("a", 2, 2), Insert::Full);
+        // One large transaction always passes, a second one must fit the share.
+        assert_eq!(add("b", 0, 150), Insert::Accepted);
+        assert_eq!(add("b", 1, 2), Insert::Full);
+        assert_eq!(add("c", 0, 60), Insert::Accepted);
+        assert_eq!(add("c", 1, 41), Insert::Full);
+        assert_eq!(add("c", 1, 40), Insert::Accepted);
+    }
+
+    #[test]
     fn bytes_and_count_are_independent_limits() {
         let now = Instant::now();
         let mut pool = Pool::new(3, 5, Duration::from_secs(10));
@@ -595,5 +690,228 @@ mod tests {
             Insert::Accepted
         );
         assert_eq!(pool.recheck_candidates(3), [e]);
+    }
+
+    /// Repeatable pseudo-random numbers (xorshift64).
+    struct Random(u64);
+
+    impl Random {
+        fn below(&mut self, end: u64) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0 % end
+        }
+    }
+
+    /// The pool's rules over one plain list in arrival order.
+    #[derive(Default)]
+    struct Model {
+        entries: Vec<(Bytes, Option<NonceSlot>, Instant)>,
+        recent: [Vec<Bytes>; 2],
+    }
+
+    const COUNT: usize = 24;
+    const BYTES: usize = 160;
+    const SHARE: (usize, usize) = (4, 40);
+    const TTL: Duration = Duration::from_secs(40);
+    const GRACE: Duration = Duration::from_secs(3);
+
+    impl Model {
+        fn bytes(&self) -> usize {
+            self.entries.iter().map(|(tx, ..)| tx.len()).sum()
+        }
+
+        fn expire(&mut self, now: Instant) {
+            self.entries.retain(|(_, _, at)| now - *at < TTL);
+        }
+
+        fn insert(&mut self, tx: &Bytes, slot: &Option<NonceSlot>, now: Instant) -> Insert {
+            self.expire(now);
+            if self.entries.iter().any(|(held, ..)| held == tx) {
+                return Insert::Duplicate;
+            }
+            let taken =
+                |held: &&(Bytes, Option<NonceSlot>, Instant)| slot.is_some() && held.1 == *slot;
+            if let Some((held, ..)) = self.entries.iter().find(taken) {
+                return Insert::Conflict(held.clone());
+            }
+            if self.entries.len() == COUNT || self.bytes() + tx.len() > BYTES {
+                return Insert::Full;
+            }
+            if let Some(slot) = slot
+                && (self.entries.len() * 2 >= COUNT || self.bytes() * 2 >= BYTES)
+            {
+                let own = self
+                    .entries
+                    .iter()
+                    .filter(|(_, held, _)| held.as_ref().is_some_and(|s| s.sender == slot.sender));
+                let sizes: Vec<_> = own.map(|(held, ..)| held.len()).collect();
+                let bytes = sizes.iter().sum::<usize>() + tx.len();
+                if !sizes.is_empty() && (sizes.len() >= SHARE.0 || bytes > SHARE.1) {
+                    return Insert::Full;
+                }
+            }
+            self.entries.push((tx.clone(), slot.clone(), now));
+            Insert::Accepted
+        }
+
+        fn remove(&mut self, gone: &[Vec<u8>]) {
+            self.entries
+                .retain(|(tx, ..)| !gone.iter().any(|gone| gone == tx));
+        }
+
+        /// Every position takes its sender's lowest unused nonce.
+        fn proposal(&self, max_bytes: usize, now: Instant) -> (Vec<Bytes>, Vec<bool>) {
+            let nonces = |sender: &str| {
+                let mut own: Vec<_> = self
+                    .entries
+                    .iter()
+                    .filter(|(_, slot, _)| slot.as_ref().is_some_and(|s| s.sender == sender))
+                    .collect();
+                own.sort_by_key(|(_, slot, _)| slot.as_ref().unwrap().nonce);
+                own
+            };
+            let mut used = HashMap::<String, usize>::new();
+            let (mut txs, mut hold, mut left) = (vec![], vec![], max_bytes);
+            for entry in &self.entries {
+                let Some(slot) = &entry.1 else {
+                    if entry.0.len() <= left {
+                        left -= entry.0.len();
+                        txs.push(entry.0.clone());
+                        hold.push(false);
+                    }
+                    continue;
+                };
+                let own = nonces(&slot.sender);
+                let next = used.entry(slot.sender.clone()).or_default();
+                let Some((tx, _, at)) = own.get(*next) else {
+                    continue;
+                };
+                if tx.len() > left {
+                    *next = usize::MAX;
+                    continue;
+                }
+                left -= tx.len();
+                txs.push(tx.clone());
+                hold.push(*next > 0 || now - *at < GRACE);
+                *next += 1;
+            }
+            (txs, hold)
+        }
+    }
+
+    /// The pool answers like the model and its three indexes stay in step.
+    fn assert_same(pool: &Pool, model: &Model, now: Instant, budget: usize) {
+        let held: Vec<_> = model.entries.iter().map(|(tx, ..)| tx.clone()).collect();
+        assert_eq!(pool.first(usize::MAX), held);
+        assert_eq!((pool.len(), pool.bytes()), (held.len(), model.bytes()));
+        assert_eq!(pool.positions.len(), held.len());
+        let slots = model.entries.iter().filter(|(_, slot, _)| slot.is_some());
+        assert_eq!(
+            pool.senders
+                .values()
+                .map(|own| own.nonces.len())
+                .sum::<usize>(),
+            slots.count()
+        );
+        assert!(pool.senders.values().all(|own| !own.nonces.is_empty()));
+        assert_eq!(
+            pool.proposal(budget, now, GRACE),
+            model.proposal(budget, now)
+        );
+        let relayed = pool.candidates(budget);
+        assert!(relayed.iter().map(Bytes::len).sum::<usize>() <= budget);
+    }
+
+    #[test]
+    fn long_random_histories_match_a_plain_list_and_account_every_byte() {
+        for seed in 1..=60 {
+            let mut random = Random(0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(seed));
+            let mut pool = Pool::new(COUNT, BYTES, TTL).limit_senders(SHARE.0, SHARE.1);
+            let mut model = Model::default();
+            let mut now = Instant::now();
+            // Every transaction that stays pending is rechecked within one
+            // rotation, however many arrive or leave around it.
+            let mut unchecked = HashMap::<Bytes, usize>::new();
+            for _ in 0..1500 {
+                match random.below(10) {
+                    0..=5 => {
+                        let nonce = random.below(9);
+                        let sender = random.below(5);
+                        let slot = (sender > 0).then(|| NonceSlot {
+                            sender: format!("s{sender}"),
+                            nonce,
+                        });
+                        let size = 3 + random.below(20) as usize;
+                        let tx = format!("{sender}{nonce}{}", random.below(3)) + &"x".repeat(size);
+                        let tx = Bytes::from(tx);
+                        let fits = model.bytes() + tx.len() <= BYTES;
+                        assert_eq!(pool.can_fit(tx.len()), fits && model.entries.len() < COUNT);
+                        let expected = model.insert(&tx, &slot, now);
+                        assert_eq!(pool.insert(tx.clone(), slot.clone(), now), expected);
+                        // The admission path drops a holder that is no longer
+                        // valid and inserts the newcomer in its place.
+                        if let Insert::Conflict(holder) = expected
+                            && random.below(2) == 0
+                        {
+                            pool.remove(&holder);
+                            model.remove(&[holder.to_vec()]);
+                            let expected = model.insert(&tx, &slot, now);
+                            assert_eq!(pool.insert(tx, slot, now), expected);
+                        }
+                    }
+                    6 => {
+                        now += Duration::from_millis(random.below(12_000));
+                        pool.expire(now);
+                        model.expire(now);
+                    }
+                    7 | 8 => {
+                        let mut block: Vec<_> = pool
+                            .proposal(random.below(90) as usize, now, GRACE)
+                            .0
+                            .iter()
+                            .map(|tx| tx.to_vec())
+                            .collect();
+                        block.push(format!("elsewhere{}", random.below(9)).into_bytes());
+                        finish(&mut pool, &block);
+                        model.remove(&block);
+                        model.recent.rotate_right(1);
+                        model.recent[0] = block.into_iter().map(Bytes::from).collect();
+                        for tx in model.recent.iter().flatten() {
+                            assert!(pool.recently_committed(&crate::store::tx_hash(tx)));
+                            assert!(!pool.contains(tx) || model.recent[1].contains(tx));
+                        }
+                    }
+                    _ => {
+                        let limit = 1 + random.below(6) as usize;
+                        let checked = pool.recheck_candidates(limit);
+                        assert_eq!(checked.len(), limit.min(model.entries.len()));
+                        unchecked.retain(|tx, _| pool.contains(tx) && !checked.contains(tx));
+                        for (tx, ..) in &model.entries {
+                            if !checked.contains(tx) {
+                                let passed = unchecked.entry(tx.clone()).or_default();
+                                *passed += limit;
+                                assert!(
+                                    *passed < 2 * COUNT + 6,
+                                    "a transaction is never rechecked"
+                                );
+                            }
+                        }
+                        let refused: Vec<_> = checked
+                            .iter()
+                            .filter(|_| random.below(3) == 0)
+                            .map(|tx| tx.to_vec())
+                            .collect();
+                        for tx in &refused {
+                            pool.remove(tx);
+                        }
+                        model.remove(&refused);
+                    }
+                }
+                let budget = random.below(200) as usize;
+                assert_same(&pool, &model, now, budget);
+            }
+        }
     }
 }

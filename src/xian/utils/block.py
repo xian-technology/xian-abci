@@ -12,6 +12,9 @@ from xian.constants import Constants as c
 from xian.log_safety import error_fields
 from xian.state_root import exported_nonce_items
 
+# The FinalizeBlock event that carries the block's own receipt (vm-core
+# ``chain_record``): what the chain itself changed, as receipt JSON.
+SYSTEM_RECEIPT_EVENT = "SystemReceipt"
 LATEST_BLOCK_DEFAULT = {"hash": "", "height": 0, "nanos": 0}
 LATEST_BLOCK_READ_RETRIES = 8
 LATEST_BLOCK_READ_RETRY_DELAY_SECONDS = 0.01
@@ -216,11 +219,6 @@ def apply_state_changes_from_block(client, block):
     client.raw_driver.commit()
 
 
-async def store_genesis_block(client, genesis_block: dict):
-    if genesis_block is not None:
-        apply_state_changes_from_block(client, genesis_block)
-
-
 def create_latest_block_json_if_not_exists(
     storage_home: Path | None = None,
 ):
@@ -240,35 +238,6 @@ def get_latest_block_hash(storage_home: Path | None = None):
     return bytes.fromhex(latest_block.get("hash"))
 
 
-def set_latest_block(
-    *,
-    block_hash: bytes | None = None,
-    height: int | None = None,
-    nanos: int | None = None,
-    storage_home: Path | None = None,
-) -> None:
-    latest_block_path = _latest_block_path(storage_home)
-    latest_block = _load_latest_block(storage_home)
-
-    if block_hash is not None:
-        latest_block["hash"] = block_hash.hex()
-    if height is not None:
-        latest_block["height"] = int(height)
-    if nanos is not None:
-        latest_block["nanos"] = int(nanos)
-
-    _write_latest_block_json(
-        latest_block_path,
-        latest_block,
-        replace_existing=True,
-    )
-
-
-def set_latest_block_hash(h, storage_home: Path | None = None):
-    # Set the latest block hash in the json file
-    set_latest_block(block_hash=h, storage_home=storage_home)
-
-
 def get_latest_block_height(storage_home: Path | None = None):
     # Get the latest block height from the json file
     latest_block = _load_latest_block(storage_home)
@@ -278,12 +247,3 @@ def get_latest_block_height(storage_home: Path | None = None):
 def get_latest_block_nanos(storage_home: Path | None = None):
     latest_block = _load_latest_block(storage_home)
     return int(latest_block.get("nanos", 0) or 0)
-
-
-def set_latest_block_height(h, storage_home: Path | None = None):
-    # Set the latest block height in the json file
-    set_latest_block(height=h, storage_home=storage_home)
-
-
-def set_latest_block_nanos(nanos, storage_home: Path | None = None):
-    set_latest_block(nanos=nanos, storage_home=storage_home)

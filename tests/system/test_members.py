@@ -298,21 +298,20 @@ class TestMembersContract(unittest.TestCase):
 
         self.assertEqual(rewards.current_value(), requested_split)
 
-    def test_remove_member_rejects_inactive_approved_validator(self):
+    def test_remove_member_removes_inactive_approved_validator(self):
         self.approve_policy_update(
             environment={"block_num": 0},
             selection_mode="auto_top_n",
             max_validators=2,
         )
-
         self.assertEqual(self.members.statuses[NODE3], "approved")
         self.assertNotIn(NODE3, self.members.active_validators.get())
-        with self.assertRaisesRegex(AssertionError, "Active only"):
-            self.members.propose_vote(
-                type_of_vote="remove_member",
-                arg=NODE3,
-                signer=NODE1,
-            )
+
+        self.members.propose_vote(type_of_vote="remove_member", arg=NODE3, signer=NODE1)
+        self.members.vote(proposal_id=2, vote="yes", signer=NODE2)
+
+        self.assertEqual(self.members.statuses[NODE3], "removed")
+        self.assertNotIn(NODE3, self.members.candidates.get())
 
     def test_change_types_cannot_remove_recovery_vote_types(self):
         recovery_types = self.members.get_recovery_vote_types(signer=NODE1)

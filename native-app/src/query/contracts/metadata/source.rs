@@ -45,6 +45,14 @@ fn constructor(value: &Expr) -> Option<&str> {
     }
 }
 
+fn is_export(decorator: &Expr) -> bool {
+    let target = match decorator {
+        Expr::Call { func, .. } => func,
+        other => other,
+    };
+    matches!(target, Expr::Name { id, .. } if id == "export")
+}
+
 // ast.walk enumerates functions breadth-first.
 fn methods(output: &mut Metadata, body: &[Stmt]) {
     let mut queue = std::collections::VecDeque::from([body]);
@@ -53,18 +61,21 @@ fn methods(output: &mut Metadata, body: &[Stmt]) {
             match stmt {
                 Stmt::FunctionDef {
                     name,
+                    decorators,
                     parameters,
                     body,
                     ..
                 } => {
-                    let args = parameters
-                        .iter()
-                        .filter(|p| p.kind == SyntaxParameterKind::PositionalOrKeyword)
-                        .map(|p| {
-                            let kind = p.annotation.as_ref().and_then(|a| annotation(a, 0));
-                            argument(&p.name, kind.as_deref())
-                        });
-                    output.method(name, args);
+                    if decorators.iter().any(is_export) {
+                        let args = parameters
+                            .iter()
+                            .filter(|p| p.kind == SyntaxParameterKind::PositionalOrKeyword)
+                            .map(|p| {
+                                let kind = p.annotation.as_ref().and_then(|a| annotation(a, 0));
+                                argument(&p.name, kind.as_deref())
+                            });
+                        output.method(name, args);
+                    }
                     queue.push_back(body);
                 }
                 Stmt::If { body, orelse, .. }

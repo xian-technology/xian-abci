@@ -10,7 +10,7 @@ from xian.constants import Constants
 from xian.fee_policy import CHI_MINIMUMS_KEY, FEE_POLICY_KEY, ChiMinimums, TxFeePolicy
 from xian.genesis_builder import build_single_validator_genesis
 from xian.node_setup import write_json, write_toml
-from xian.utils.block import store_genesis_block
+from xian.utils.block import apply_state_changes_from_block
 from xian.utils.tx import transaction_bytes
 from xian.xian_abci import Xian
 
@@ -90,7 +90,7 @@ class FeePolicyFreshNetworkSetupTests(unittest.IsolatedAsyncioTestCase):
                 app = await Xian.create(constants=Constants(home))
                 try:
                     app.client.raw_driver.flush_full()
-                    await store_genesis_block(
+                    apply_state_changes_from_block(
                         app.client,
                         app.genesis["abci_genesis"],
                     )
@@ -189,7 +189,7 @@ class FeePolicyFreshNetworkSetupTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(app.tx_fee_policy.mode, "paid_metered")
                 self.assertEqual(app.simulator.max_chi, 50_000)
                 driver = app.client.raw_driver
-                await store_genesis_block(app.client, app.genesis["abci_genesis"])
+                apply_state_changes_from_block(app.client, app.genesis["abci_genesis"])
                 # A governed state change takes effect once it is committed.
                 free = TxFeePolicy.from_chain_state(
                     TxFeePolicy.free_metered(max_tx_chi=700, max_block_chi=7000).to_state(),

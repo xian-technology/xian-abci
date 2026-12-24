@@ -555,8 +555,8 @@ fn a_test_build_runs_test_protocol_two_from_its_height() {
     use xian_vm_core::protocols::{P1, TEST_P2};
     let f = Fixture::new();
     let upgraded = crate::protocol::tests::upgraded(50).encode().replace(
-        r#""protocol":3,"components":{"execution_revision":"xvm-execution-22","gas_schedule":"xvm-gas-8-test-3""#,
-        r#""protocol":2,"components":{"execution_revision":"xvm-execution-22","gas_schedule":"xvm-gas-8-test-2""#,
+        r#""protocol":3,"components":{"execution_revision":"xvm-execution-23","gas_schedule":"xvm-gas-8-test-3""#,
+        r#""protocol":2,"components":{"execution_revision":"xvm-execution-23","gas_schedule":"xvm-gas-8-test-2""#,
     );
     f.put_raw("__execution_policy", &upgraded);
     assert!(std::ptr::eq(policy(&f.view, 49).unwrap().rules, &P1.rules));

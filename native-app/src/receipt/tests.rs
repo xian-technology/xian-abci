@@ -171,6 +171,10 @@ fn opaque_errors_remain_quoted_and_follow_safe_repr_limits() {
         failure_result("ValueError('bad') at 0xff", "Custom", vec![]),
         r#""ValueError('bad')>"#
     );
+    assert_eq!(
+        failure_result(&format!("{} at 0xff", "a".repeat(2000)), "Custom", vec![]),
+        format!("'{}", "a".repeat(1023))
+    );
     let unicode = "é".repeat(1024);
     assert_eq!(
         failure_result(&unicode, "Custom", vec![]),

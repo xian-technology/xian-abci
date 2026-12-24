@@ -93,9 +93,20 @@ def test_native_contract_ir_preference_and_source_only_metadata(tmp_path):
         source = """__owner = Variable()
 routes = Hash()
 
+@construct
+def seed():
+    pass
+
+def helper(value: int):
+    return value
+
 @export
 def route(data: dict[str, list[int]], active: bool, now: datetime.datetime, item: "Thing", key: None):
     return data
+
+@export(typecheck=True)
+def checked():
+    return helper(1)
 """
         rows = {
             "con_source.__source__": source,
@@ -104,7 +115,12 @@ def route(data: dict[str, list[int]], active: bool, now: datetime.datetime, item
             "con_source.__xian_ir_v1__": "malformed",
             "con_ir.__xian_ir_v1__": json.dumps(
                 {
-                    "functions": [{"name": "read"}, {"name": "__private", "parameters": None}],
+                    "functions": [
+                        {"name": "read", "visibility": "export"},
+                        {"name": "seed", "visibility": "construct"},
+                        {"name": "helper", "visibility": "private"},
+                        {"name": "__private", "visibility": "private", "parameters": None},
+                    ],
                     "global_declarations": None,
                 }
             ),
@@ -115,7 +131,8 @@ def route(data: dict[str, list[int]], active: bool, now: datetime.datetime, item
                 "variables": ["owner"],
                 "hashes": ["routes"],
             }
-            method = json.loads(fallback["methods"].value)["methods"][0]
+            method, checked = json.loads(fallback["methods"].value)["methods"]
+            assert checked["name"] == "checked"
             assert method["arguments"][0]["type"] == "dict[str, list[int]]"
             assert json.loads(fallback["info"].value)["owner"] is None
             ir = await metadata(chain, "con_ir")

@@ -378,7 +378,7 @@ test('keeps exact contract amounts in validator, policy and vote panels', async 
             local_validator: { total_bond: stake, self_bond: stake, total_delegated: stake,
                 total_slashed: stake, power: weight, requested_power: weight },
             policy: { min_self_bond: stake, min_total_bond: stake },
-            open_votes: [{ type: 'add', arg: 'candidate', voters: [validator],
+            open_votes: [{ type: 'add', arg: 'candidate', local_vote: 'yes',
                 yes_weight: weight, required_yes_weight: weight }],
         },
     });
@@ -388,7 +388,7 @@ test('keeps exact contract amounts in validator, policy and vote panels', async 
     assert.ok(html('local-validator').includes(stake.__fixed__));
     assert.ok(html('validator-policy').includes(stake.__fixed__));
     assert.ok(html('validator-votes').includes(weight.__big_int__));
-    assert.match(html('validator-votes'), /voted/);
+    assert.match(html('validator-votes'), /<td>voted<\/td>/);
 });
 
 test('a fresh chain on the same RPC replaces the previous head', async () => {

@@ -410,8 +410,6 @@ def _validators_vote_records(raw_driver, proposal_id: int) -> list[dict]:
 
     snapshot = record.get("member_snapshot")
     if not isinstance(snapshot, list):
-        snapshot = record.get("voters")
-    if not isinstance(snapshot, list):
         snapshot = []
 
     records: list[dict] = []
@@ -450,12 +448,13 @@ def _contract_ir_for_metadata(raw_driver, contract_name: str) -> dict[str, Any] 
 
 
 def _methods_for_contract_ir(module_ir: dict[str, Any]) -> list[dict[str, Any]]:
+    """The functions a transaction can call, with their arguments."""
     methods: list[dict[str, Any]] = []
     for function in module_ir.get("functions", []):
         if not isinstance(function, dict):
             continue
         name = function.get("name")
-        if not isinstance(name, str) or name.startswith("__"):
+        if not isinstance(name, str) or function.get("visibility") != "export":
             continue
 
         arguments: list[dict[str, Any]] = []

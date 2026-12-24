@@ -15,7 +15,7 @@ dependencies = [
     "aiohttp>=3.14.5,<4",
     "asyncpg>=0.31.0,<0.33",
     "loguru>=0.8.0,<0.9",
-    "prometheus-client>=0.25.0,<0.27",
+    "prometheus-client>=0.25.0,<0.28",
     "protobuf==7.37.1",
     "pynacl>=1.6.2,<2",
     "xian-tech-accounts[hybrid]>=0.2.3,<0.3",

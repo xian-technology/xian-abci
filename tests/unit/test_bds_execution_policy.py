@@ -36,10 +36,10 @@ def payload(height=1, transactions=(), protocol=1):
     )
 
 
-def test_spool_v3_carries_the_block_protocol():
+def test_spool_v4_carries_the_block_protocol():
     encoded = payload(protocol=2).to_spool_dict()
-    assert SPOOL_FORMAT_VERSION == 3
-    assert encoded["version"] == 3
+    assert SPOOL_FORMAT_VERSION == 4
+    assert encoded["version"] == 4
     assert encoded["protocol"] == 2
     assert "execution_policy" not in encoded
     assert BdsBlockPayload.from_spool_dict(json.loads(json.dumps(encoded))).protocol == 2
@@ -58,7 +58,7 @@ def test_a_payload_requires_a_protocol_id(protocol):
         BdsBlockPayload.from_spool_dict(data)
 
 
-@pytest.mark.parametrize("version", [1, 2, 4, None])
+@pytest.mark.parametrize("version", [1, 2, 3, None])
 def test_spool_rejects_other_format_versions(version):
     data = payload().to_spool_dict()
     data["version"] = version

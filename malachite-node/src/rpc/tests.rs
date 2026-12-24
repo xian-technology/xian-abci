@@ -1,3 +1,6 @@
+use std::collections::BTreeMap;
+use std::time::Instant;
+
 use axum::body::{Body, to_bytes};
 use axum::extract::Request;
 use axum::http::{HeaderValue, Method, Uri};
@@ -15,11 +18,15 @@ struct TestChain {
     commits: Option<watch::Sender<u64>>,
     // Block and transaction reads wait for a permit here.
     held_reads: Option<Arc<Semaphore>>,
+    read_starts: std::sync::Mutex<Vec<Instant>>,
     protocol: Option<crate::protocol::ProtocolInfo>,
+    // Size of the transaction in every block, or a small default.
+    tx_bytes: usize,
 }
 
 impl TestChain {
     async fn stored_read(&self) {
+        self.read_starts.lock().unwrap().push(Instant::now());
         if let Some(gate) = &self.held_reads {
             gate.acquire().await.unwrap().forget();
         }
@@ -116,7 +123,10 @@ impl RpcBackend for TestChain {
             previous_app_hash: vec![3; 32],
             app_hash: vec![4; 32],
             proposer_address: "05".repeat(20),
-            txs: vec![b"7b7d".to_vec()],
+            txs: vec![match self.tx_bytes {
+                0 => b"7b7d".to_vec(),
+                size => vec![b'x'; size],
+            }],
             evidence: vec![],
             tx_results: vec![execution_result()],
             events: vec![json!({"type": "block", "attributes": []})],
@@ -587,7 +597,17 @@ async fn stored_block_reads_share_one_bounded_set_of_slots_with_commits() {
     })
     .await
     .expect("every held block or transaction read holds a slot");
-    for method in ["block", "block_results", "tx", "commit", "committed_blocks"] {
+    let started = rpc.backend.read_starts.lock().unwrap().len();
+    assert_eq!(started, MAX_BLOCK_READS, "reads that hold blocks in memory");
+    for method in [
+        "block",
+        "block_results",
+        "tx",
+        "commit",
+        "committed_blocks",
+        "blockchain",
+        "validators",
+    ] {
         let refused = tokio::time::timeout(Duration::from_secs(5), request(method))
             .await
             .unwrap_or_else(|_| panic!("{method} queued behind {MAX_FEED_REQUESTS} reads"));
@@ -670,6 +690,8 @@ async fn async_broadcast_returns_before_admission_and_respects_backpressure() {
         admission_bytes: Arc::new(Semaphore::new(MAX_PENDING_SUBMISSION_BYTES)),
         commit_waiters: Semaphore::new(MAX_COMMIT_WAITERS),
         feed_requests: Semaphore::new(MAX_FEED_REQUESTS),
+        block_reads: Semaphore::new(MAX_BLOCK_READS),
+        publishers: Semaphore::new(events::MAX_PUBLISHERS),
         subscribers: Arc::new(Semaphore::new(events::MAX_CONNECTIONS)),
     };
     let params = json!({"tx": BASE64.encode("next")});
@@ -1184,4 +1206,86 @@ async fn protocol_gauges_follow_the_application_schedule() {
     // Without an application answer the gauges are absent, not zero.
     let output = read(metrics_router(Arc::new(TestChain::default())), "/metrics").await;
     assert!(!output.contains("xian_protocol"));
+}
+
+#[tokio::test]
+async fn requests_take_only_a_few_flat_parameters() {
+    let send = |id: Value, params: Value| {
+        call(json_request(
+            json!({"jsonrpc": "2.0", "id": id, "method": "health", "params": params}),
+        ))
+    };
+    let flat = json!({"a": 1, "b": -1, "c": 1.5, "d": "x", "e": null, "f": true, "height": "9"});
+    assert_eq!(send(json!(4), flat).await["result"], json!({}));
+    let many: serde_json::Map<_, _> = (0..17).map(|n| (n.to_string(), json!(n))).collect();
+    let form = Request::post("/health")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(
+            (0..17).map(|n| format!("{n}=x&")).collect::<String>(),
+        ))
+        .unwrap();
+    for refused in [
+        send(json!(4), json!({"x": [0]})).await,
+        send(json!(4), json!({"x": {}})).await,
+        send(json!([0]), json!({})).await,
+        send(json!(4), Value::Object(many)).await,
+        call(form).await,
+    ] {
+        assert!(refused["error"]["code"].is_number(), "{refused}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn few_subscribers_hold_a_converted_block_at_the_same_time() {
+    let commits = watch::Sender::new(9);
+    let backend = Arc::new(TestChain {
+        commits: Some(commits.clone()),
+        tx_bytes: 1024 * 1024,
+        ..TestChain::default()
+    });
+    // Fixed small buffers on both ends: a block never fits, on any system.
+    let small_socket = || {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.set_send_buffer_size(16 * 1024).unwrap();
+        socket.set_recv_buffer_size(16 * 1024).unwrap();
+        socket
+    };
+    let listener = small_socket();
+    listener.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let listener = listener.listen(16).unwrap();
+    let address = listener.local_addr().unwrap();
+    let url = format!("ws://{address}/websocket");
+    let server = tokio::spawn(serve(listener, Arc::clone(&backend)));
+    // These clients read their subscription reply and then nothing.
+    let mut sockets = Vec::new();
+    for _ in 0..12 {
+        let stream = small_socket().connect(address).await.unwrap();
+        let (mut socket, _) = tokio_tungstenite::client_async(&url, stream).await.unwrap();
+        let command = json!({"jsonrpc": "2.0", "id": 1, "method": "subscribe",
+            "params": {"query": "xian.event='NewBlock'"}});
+        socket
+            .send(Message::Text(command.to_string().into()))
+            .await
+            .unwrap();
+        assert_eq!(socket_reply(&mut socket).await["result"], json!({}));
+        sockets.push(socket);
+    }
+    commits.send_replace(10);
+    let starts = timeout(Duration::from_secs(60), async {
+        loop {
+            let starts = backend.read_starts.lock().unwrap().clone();
+            if starts.len() == sockets.len() {
+                return starts;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("a dropped subscriber frees its place for the next one");
+    // A place is free only once a client that does not read has been dropped.
+    for (holder, next) in starts.iter().zip(&starts[events::MAX_PUBLISHERS..]) {
+        let waited = next.duration_since(*holder);
+        assert!(waited >= events::SEND_TIMEOUT, "waited only {waited:?}");
+    }
+    server.abort();
 }

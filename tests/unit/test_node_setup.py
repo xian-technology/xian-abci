@@ -4,10 +4,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from xian_runtime_types.encoding import loads_wire_json
+
 from xian.node_setup import (
     GenesisIntegrityError,
     genesis_sha256,
-    load_genesis,
     resolve_app_logging_settings,
     verify_genesis_sha256,
     write_json,
@@ -65,7 +66,7 @@ class NodeSetupTests(unittest.TestCase):
             source = Path(tmp_dir) / "source.json"
             source.write_text(json.dumps(genesis), encoding="utf-8")
             target = Path(tmp_dir) / "config/genesis.json"
-            loaded = load_genesis(source)
+            loaded = loads_wire_json(source.read_bytes())
             write_json(target, loaded)
             self.assertEqual(json.loads(target.read_text()), genesis)
             observed = hashlib.sha256(target.read_bytes()).hexdigest()

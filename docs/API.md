@@ -25,7 +25,7 @@ These paths do not require BDS:
 - `/get_next_nonce/<address>` returns the committed nonce plus one, or zero for a sender with no committed nonce.
 - `/contract_source/<name>`
 - `/contract_ir/<name>`
-- `/contract_methods/<name>`
+- `/contract_methods/<name>` lists the functions a transaction can call, with their arguments. Helpers and the constructor are only in the IR.
 - `/contract_vars/<name>`
 - `/contract_info/<name>`
 - `/contracts/limit=<n>/offset=<n>/sort=<submitted_at|name>/order=<asc|desc>`
@@ -181,6 +181,10 @@ Indexed state and token queries:
 - `/state_history/<key>`
 - `/state_for_tx/<hash>`
 - `/state_for_block/<height-or-hash>`
+
+Changes the chain makes itself (penalties, epoch rebalances, time records,
+patch and protocol-change records) have `origin_type` `system` and the hash
+`SYSTEM_<height>`.
 
 State-patch queries:
 

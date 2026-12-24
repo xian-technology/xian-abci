@@ -5,7 +5,8 @@ use anyhow::{Result, bail, ensure};
 use sha2::{Digest, Sha256};
 use xian_vm_core::validator::StateView;
 
-const CONSENSUS: &str = "validators.__consensus__";
+/// The validator set consensus runs with, written by the node only.
+pub(crate) const CONSENSUS: &str = "validators.__consensus__";
 const MAX_POWER: i64 = i64::MAX / 8;
 type Members = Vec<(String, i64)>;
 

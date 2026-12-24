@@ -6,8 +6,6 @@ from unittest.mock import patch
 from xian.config_paths import (
     resolve_configs_dir,
     resolve_contracts_dir,
-    resolve_genesis_source,
-    resolve_network_genesis_file,
 )
 
 
@@ -29,28 +27,6 @@ class ConfigPathsTests(unittest.TestCase):
                 self.assertEqual(resolve_configs_dir(), configs_dir.resolve())
                 self.assertEqual(
                     resolve_contracts_dir(), contracts_dir.resolve()
-                )
-
-    def test_resolve_genesis_source_prefers_network_first_layout(self):
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            configs_dir = Path(tmp_dir) / "xian-configs"
-            network_dir = configs_dir / "networks" / "mainnet"
-            network_dir.mkdir(parents=True)
-            genesis_file = network_dir / "genesis.json"
-            genesis_file.write_text("{}", encoding="utf-8")
-
-            with patch.dict("os.environ", {"XIAN_CONFIGS_DIR": str(configs_dir)}):
-                self.assertEqual(
-                    resolve_network_genesis_file("mainnet"),
-                    genesis_file.resolve(),
-                )
-                self.assertEqual(
-                    resolve_genesis_source("mainnet"),
-                    genesis_file.resolve(),
-                )
-                self.assertEqual(
-                    resolve_genesis_source("networks/mainnet/genesis.json"),
-                    genesis_file.resolve(),
                 )
 
 

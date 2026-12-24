@@ -26,8 +26,7 @@ from xian.state_root import compute_driver_state_root
 from xian.utils.block import (
     get_latest_block_hash,
     get_latest_block_height,
-    set_latest_block_hash,
-    set_latest_block_height,
+    write_latest_block,
     stage_latest_block,
 )
 from schedule_support import genesis_schedule
@@ -477,8 +476,7 @@ class StateSnapshotTests(unittest.TestCase):
         )
         stage_latest_block(driver, block_hash=compute_driver_state_root(driver), height=42, nanos=0)
         driver.commit()
-        set_latest_block_hash(compute_driver_state_root(driver), storage_home)
-        set_latest_block_height(42, storage_home)
+        write_latest_block({"hash": compute_driver_state_root(driver).hex(), "height": 42}, storage_home)
         driver.close()
 
 

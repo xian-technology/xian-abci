@@ -168,8 +168,9 @@ def test_simulation_distinguishes_query_and_payload_failures(tmp_path):
             ]:
                 refused = await chain.query(path, data)
                 assert refused.code == 1 and "single simulation payload" in refused.log
-            invalid_tag = encode(payment({"__fixed__": "0.500"}))
-            assert (await chain.query(ROUTE, invalid_tag)).code == 1
+            invalid_tag = {"__fixed__": "0.500"}
+            for call in (payment(invalid_tag), dict(payment(), kwargs=invalid_tag)):
+                assert (await chain.query(ROUTE, encode(call))).code == 1
             for body in [
                 b"bad",
                 b"[]",
@@ -180,6 +181,8 @@ def test_simulation_distinguishes_query_and_payload_failures(tmp_path):
                 encode(dict(payment(), nonce=True)),
                 encode(dict(payment(), nonce=-1)),
                 encode(dict(payment(), kwargs=[])),
+                encode(dict(payment(), kwargs={"__fixed__": "1.5"})),
+                encode(dict(payment(), kwargs={"__time__": [2026, 11, 15]})),
                 raw.ljust(131073),
             ]:
                 response = await chain.query(ROUTE, body)
@@ -191,5 +194,19 @@ def test_simulation_distinguishes_query_and_payload_failures(tmp_path):
             assert json.loads(bad_hex.value)["status"] == 1
             accepted = await chain.query(ROUTE, raw.ljust(131072))
             assert json.loads(accepted.value)["status"] == 0
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("name", [True, 7, None, ["con_a"], "con_a"])
+def test_simulated_submission_reports_any_name(tmp_path, name):
+    """A name of another type is an argument like any other: the call runs and
+    fails by the contract's rules in both applications."""
+
+    async def run():
+        async with history(tmp_path, local_genesis()) as chain:
+            call = dict(payment(), contract="submission", function="submit_contract")
+            quote = await simulate(chain, dict(call, kwargs={"name": name, "code": "x = 1\n"}))
+            assert quote["status"] == 1 and quote["chi_used"] > 0
 
     asyncio.run(run())
