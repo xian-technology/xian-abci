@@ -1241,9 +1241,13 @@ class DashboardRouteTests(unittest.IsolatedAsyncioTestCase):
                 "validators_active": [{"account": validator_pubkey_hex}],
                 "validators_candidates": [{"account": "candidate-1"}],
                 "validators_open_votes_page/limit=25": {
-                    "items": [{"proposal_id": 7, "type": "update_policy"}],
+                    "items": [
+                        {"proposal_id": 7, "type": "update_policy"},
+                        {"proposal_id": 6, "type": "topic_vote"},
+                    ],
                     "next_cursor": None,
                 },
+                f"get/validators.vote_records:7:{validator_pubkey_hex}": "no",
                 f"validators_validator/{validator_pubkey_hex}": {
                     "account": validator_pubkey_hex,
                     "status": "active",
@@ -1270,6 +1274,12 @@ class DashboardRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["policy"]["selection_mode"], "manual")
         self.assertEqual(payload["active_validators"][0]["account"], validator_pubkey_hex)
         self.assertEqual(payload["pending_candidates"][0]["account"], "candidate-1")
-        self.assertEqual(payload["open_votes"][0]["proposal_id"], 7)
+        self.assertEqual(
+            payload["open_votes"],
+            [
+                {"proposal_id": 7, "type": "update_policy", "local_vote": "no"},
+                {"proposal_id": 6, "type": "topic_vote", "local_vote": None},
+            ],
+        )
         self.assertEqual(payload["local_validator"]["status"], "active")
         self.assertEqual(payload["local_pending_unbonds"][0]["unbond_id"], 4)

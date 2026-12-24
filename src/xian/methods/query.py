@@ -410,8 +410,6 @@ def _validators_vote_records(raw_driver, proposal_id: int) -> list[dict]:
 
     snapshot = record.get("member_snapshot")
     if not isinstance(snapshot, list):
-        snapshot = record.get("voters")
-    if not isinstance(snapshot, list):
         snapshot = []
 
     records: list[dict] = []
