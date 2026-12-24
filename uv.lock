@@ -712,7 +712,6 @@ name = "xian-tech-contracting"
 version = "1.4.0"
 source = { editable = "../xian-contracting" }
 dependencies = [
-    { name = "pynacl" },
     { name = "xian-tech-compiler-core" },
     { name = "xian-tech-runtime-types" },
     { name = "xian-tech-vm-core" },
@@ -720,7 +719,6 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "pynacl", specifier = ">=1.5.0,<2" },
     { name = "xian-tech-compiler-core", directory = "../xian-contracting/packages/xian-compiler-core" },
     { name = "xian-tech-runtime-types", editable = "../xian-contracting/packages/xian-runtime-types" },
     { name = "xian-tech-vm-core", directory = "../xian-contracting/packages/xian-vm-core" },
@@ -731,6 +729,7 @@ provides-extras = ["v2"]
 dev = [
     { name = "hypothesis", specifier = ">=6.170.15,<7" },
     { name = "lmdb", specifier = ">=3.0.0,<4" },
+    { name = "pynacl", specifier = ">=1.5.0,<2" },
     { name = "pytest", specifier = ">=9.2.0,<10" },
     { name = "pytest-cov", specifier = ">=7.1.0,<8" },
     { name = "ruff", specifier = ">=0.17.5,<0.18" },
