@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from aiohttp import web
+from aiohttp import ClientError, web
 from aiohttp.test_utils import TestClient, TestServer
 from google.protobuf.json_format import MessageToDict
 from nacl.signing import SigningKey
@@ -586,6 +586,23 @@ class DashboardRouteTests(unittest.IsolatedAsyncioTestCase):
                 await handle_abci_query(request)
                 # The node decodes a quoted path as JSON.
                 self.assertEqual(json.loads(rpc.call_args.args[3]["path"]), f"/get/{key}")
+
+    async def test_abci_query_shows_the_key_as_text_and_reports_failures(self):
+        request = SimpleNamespace(app={"session": object()}, match_info={"path": "get/con_a.x"})
+        key = base64.b64encode(b"con_a.x").decode()
+        for answer, status, expected in (
+            ({"response": {"key": key}}, 200, {"response": {"key": "con_a.x"}}),
+            (RuntimeError("no answer"), 500, {"error": "no answer"}),
+            (ClientError("down"), 502, {"error": "Node RPC unavailable: down"}),
+        ):
+            with (
+                self.subTest(status=status),
+                patch("xian.dashboard.app._request_rpc_url", return_value="http://node:26657"),
+                patch("xian.dashboard.app._raw_rpc", side_effect=[answer]),
+            ):
+                response = await handle_abci_query(request)
+                self.assertEqual(response.status, status)
+                self.assertEqual(json.loads(response.text), expected)
 
     async def test_only_configured_rpc_and_its_dns_aliases_are_allowed(self):
         request = self.node_request()
