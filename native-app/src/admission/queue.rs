@@ -4,6 +4,7 @@ use super::{Batch, Failure, Progress, Wire, account_wire, committed_nonce, decod
 use crate::wire::ResponseCheckTx;
 use anyhow::{Context, Result};
 use serde_json::Value;
+use xian_vm_core::VmValue;
 use xian_vm_core::validator::{
     CHI_RATE_KEY, Gap, ProposalOrder, check_chi, check_reservation, validate_nonce,
 };
@@ -72,9 +73,13 @@ impl Batch<'_> {
 
     fn reserve(&self, sender: &str, supplied: u64) -> Result<(), Failure> {
         let balance = read(self.view, &format!("currency.balances:{sender}"))?;
+        // A state patch can leave another value behind. Execution refuses it too.
+        if !matches!(balance, None | Some(VmValue::Int(_) | VmValue::Decimal(_))) {
+            return Err(Failure::Invalid("Sender balance is not a number.".into()));
+        }
         let rate = read(self.view, CHI_RATE_KEY)?.context("missing chi rate")?;
         check_reservation(balance.as_ref(), rate, supplied)
-            .context("invalid committed balance or chi rate")?
+            .context("invalid committed chi rate")?
             .map_err(Failure::Invalid)
     }
 

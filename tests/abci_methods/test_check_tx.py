@@ -394,6 +394,18 @@ class TestCheckTx(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(admitted.code, expected, admitted.log)
                         self.assertEqual(self.app.nonce_storage.get_nonce(SENDER), VALID_NONCE - 1)
 
+    async def test_a_balance_that_is_no_number_pays_for_nothing(self):
+        # A state patch can leave one behind; execution refuses it the same way.
+        tx = make_signed_tx_bytes(nonce=VALID_NONCE, function="approve")
+        for balance in ("x", True, [5], {"a": 5}):
+            with self.subTest(balance=balance):
+                self.app.client.raw_driver.set(f"currency.balances:{SENDER}", balance)
+                response = await self.app.check_tx(tx)
+                self.assertEqual(response.code, self.constants.ErrorCode)
+                self.assertEqual(
+                    response.log, "TransactionException: Sender balance is not a number."
+                )
+
     async def test_check_tx_free_metered_accepts_zero_balance_sender(self):
         self.app.tx_fee_policy = TxFeePolicy.free_metered(
             max_tx_chi=100,

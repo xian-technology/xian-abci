@@ -11,6 +11,8 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 - State patches can't write records only the node writes, such as the nonce of
   an account. A nonce that is no number stopped both applications when that
   account sent a transaction.
+- The native application refuses a transaction whose sender has a balance that
+  is no number, like the Python application. Before, it ended.
 
 ## 0.14.0 - 2026-12-25
 

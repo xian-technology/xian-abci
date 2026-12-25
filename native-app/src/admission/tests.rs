@@ -400,6 +400,24 @@ fn check_tx_is_independent_and_compares_exact_fee_reservations() {
 }
 
 #[test]
+fn a_balance_that_is_no_number_pays_for_nothing() {
+    // A state patch can leave one behind. It must not end the application.
+    let f = Fixture::new();
+    let sender = hex::encode(SigningKey::from_bytes(&[1; 32]).verifying_key().to_bytes());
+    f.put("chi_cost.S:value", json!(1000));
+    for value in [json!("x"), json!(true), json!([5]), json!({"a":5})] {
+        f.put(&format!("currency.balances:{sender}"), value);
+        let batch = Batch::for_chain(&f.view, "local").unwrap();
+        let refused = batch.check_tx(&wire(1, 0, 250), false).unwrap();
+        assert_eq!(refused.code, 1);
+        assert_eq!(
+            refused.log,
+            "TransactionException: Sender balance is not a number."
+        );
+    }
+}
+
+#[test]
 fn accepted_checks_name_the_sender_and_nonce_for_the_mempool() {
     let f = Fixture::new();
     let sender = hex::encode(SigningKey::from_bytes(&[1; 32]).verifying_key().to_bytes());

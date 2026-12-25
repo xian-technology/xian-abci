@@ -48,6 +48,7 @@ def canonical_transaction_size_bytes(tx: dict) -> int:
     return len(encode_wire(tx_dict, vm_profile=VM_EXECUTION_MODE).encode("utf-8"))
 
 
+INVALID_BALANCE = "Sender balance is not a number."
 INSUFFICIENT_FEE_BALANCE = (
     "Transaction sender's balance cannot cover the chi_supplied fee reservation"
 )
@@ -71,6 +72,8 @@ def admission_cache_for_chain(cache, chain_id):
 
 def check_enough_chi(balance: int | ContractingDecimal, chi_per_tau: int, chi_supplied: int):
     """Cover the fee reservation. Execution checks the contract's spending."""
+    if type(balance) is not int and not isinstance(balance, ContractingDecimal):
+        raise TransactionException(INVALID_BALANCE)
     if isinstance(balance, ContractingDecimal):
         # Match the VM's exact comparison even when balance * rate would
         # exceed the range of a ContractingDecimal.
