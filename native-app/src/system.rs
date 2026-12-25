@@ -59,7 +59,7 @@ pub fn before<'a>(
             format!("time-checkpoint-batch:{height}"),
         )?;
     }
-    if anchors_due(view, height)? {
+    if anchors_due(|key| get(view, key), height)? {
         host.run(
             "__stake_time_driver__",
             "validator_penalties",
@@ -222,16 +222,38 @@ pub(crate) fn checkpoints_due(read: impl Fn(&str) -> Result<V>, height: i64) -> 
     Ok(number(&requested, 1)? < height || !ready)
 }
 
-fn anchors_due(view: &StateView, height: i64) -> Result<bool> {
-    let head = get(view, "validator_penalties.time_anchor_head")?;
+const ANCHOR_HEAD: &str = "validator_penalties.time_anchor_head";
+const ANCHOR_JOBS: &str = "validator_penalties.time_anchor_jobs:";
+
+pub(crate) fn anchor_record(key: &str) -> bool {
+    key == ANCHOR_HEAD || key.starts_with(ANCHOR_JOBS)
+}
+
+fn anchor_height(job: &V) -> Result<i64> {
+    number(field(job, "height")?, 0)
+}
+
+/// Refuse a patched staking clock record that no later block could read.
+/// Deleting one is a repair.
+pub(crate) fn validate_anchor(key: &str, value: &V) -> Result<()> {
+    if *value == V::None || !anchor_record(key) {
+        return Ok(());
+    }
+    if key == ANCHOR_HEAD {
+        number(value, 1).map(drop)
+    } else {
+        anchor_height(value).map(drop)
+    }
+}
+
+/// Whether this block runs a batch. Fails on records it cannot read.
+pub(crate) fn anchors_due(read: impl Fn(&str) -> Result<V>, height: i64) -> Result<bool> {
+    let head = read(ANCHOR_HEAD)?;
     if head == V::None {
         return Ok(false);
     }
-    let job = get(
-        view,
-        &format!("validator_penalties.time_anchor_jobs:{}", number(&head, 1)?),
-    )?;
-    Ok(number(field(&job, "height")?, 0)? < height)
+    let job = read(&format!("{ANCHOR_JOBS}{}", number(&head, 1)?))?;
+    Ok(anchor_height(&job)? < height)
 }
 
 fn rebalance_due(view: &StateView, height: i64) -> Result<bool> {

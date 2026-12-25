@@ -70,7 +70,9 @@ This file records the runtime properties that must hold before an
   `keeper_ready`, `queue_head`) and the job the head names, and halts on a
   record it cannot use. A node refuses to load a state patch bundle that writes
   such a value or deletes only some markers. At activation it also refuses a
-  queue whose head has no job. Repairs to the queue stay possible.
+  queue whose head has no job. Repairs to the queue stay possible. The same
+  holds for the staking clock queue (`validator_penalties.time_anchor_head` and
+  the job it names).
 - A runtime feature (`__runtime_features.<feature>`) is chain state, read on
   every contract preparation and deployment, never from a node-local copy. A
   governed state patch may switch a supported feature on or off, but only to a

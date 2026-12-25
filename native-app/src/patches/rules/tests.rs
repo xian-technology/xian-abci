@@ -179,6 +179,87 @@ fn activation_refuses_a_queue_head_without_a_job() {
     assert!(apply(&[(head, json!(3)), (job3, Value::Null)]).is_err());
 }
 
+#[test]
+fn staking_clock_records_must_be_ones_every_block_can_read() {
+    let head = "validator_penalties.time_anchor_head";
+    let job = "validator_penalties.time_anchor_jobs:4";
+    let max = json!({"__big_int__": i64::MAX.to_string()});
+    let too_large = json!({"__big_int__": "9223372036854775808"});
+    let decimal = json!({"__fixed__": "4"});
+    for value in [
+        json!(0),
+        json!(-1),
+        json!(true),
+        json!("1"),
+        json!({"height": 4}),
+        decimal.clone(),
+        too_large.clone(),
+    ] {
+        assert!(validate(head, &vm(value.clone())).is_err(), "{value}");
+    }
+    for value in [
+        json!(7),
+        json!("x"),
+        json!([]),
+        json!({}),
+        json!({"kind": "exit"}),
+    ] {
+        assert!(validate(job, &vm(value.clone())).is_err(), "{value}");
+    }
+    for height in [
+        json!(-1),
+        json!(true),
+        json!("4"),
+        Value::Null,
+        decimal,
+        too_large,
+    ] {
+        let value = json!({ "height": height });
+        assert!(validate(job, &vm(value.clone())).is_err(), "{value}");
+    }
+    for (key, value) in [
+        (head, json!(1)),
+        (head, max.clone()),
+        (head, Value::Null),
+        (
+            job,
+            json!({"kind": "exit", "reference": "alice", "height": 0}),
+        ),
+        (job, json!({ "height": max })),
+        (job, Value::Null),
+        ("validator_penalties.time_anchor_counter", json!(0)),
+        ("my_validator_penalties.time_anchor_head", json!("x")),
+    ] {
+        validate(key, &vm(value)).unwrap();
+    }
+}
+
+#[test]
+fn activation_refuses_a_staking_clock_head_without_a_job() {
+    let view = fixture();
+    let apply = |items: &[(&str, Value)]| check(&view, &changes(items));
+    let (head, job3, job4, job5) = (
+        "validator_penalties.time_anchor_head",
+        "validator_penalties.time_anchor_jobs:3",
+        "validator_penalties.time_anchor_jobs:4",
+        "validator_penalties.time_anchor_jobs:5",
+    );
+    let job = json!({"height": 9});
+    stage(&view, head, json!(3));
+    stage(&view, job3, job.clone());
+    stage(&view, job5, job.clone());
+    apply(&[(head, json!(5))]).unwrap();
+    apply(&[(head, json!(4)), (job4, job)]).unwrap();
+    apply(&[(job5, Value::Null)]).unwrap();
+    apply(&[(head, Value::Null), (job3, Value::Null)]).unwrap();
+    assert!(apply(&[(head, json!(4))]).is_err());
+    assert!(apply(&[(job3, Value::Null)]).is_err());
+    // A chain that is already stuck on a bad record only accepts its repair.
+    stage(&view, head, json!("x"));
+    apply(&[(head, Value::Null)]).unwrap();
+    apply(&[("other.key", json!(1))]).unwrap();
+}
+
 fn stage(view: &StateView, key: &str, value: Value) {
     write(view, key, vm(value)).unwrap();
 }

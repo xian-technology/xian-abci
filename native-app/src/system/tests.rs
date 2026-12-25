@@ -45,17 +45,22 @@ fn checkpoints_validate_markers_and_only_consume_older_jobs() {
 #[test]
 fn staking_anchors_and_epochs_only_run_when_due() {
     let v = fixture();
-    assert!(!anchors_due(&v, 6).unwrap());
+    assert!(!anchors_due(|key| get(&v, key), 6).unwrap());
+    // Job numbers start at 1, so a job at 0 does not make this head valid.
+    let job = V::Dict(vec![(text("height"), int(5))]);
+    write(&v, "validator_penalties.time_anchor_jobs:0", job).unwrap();
+    write(&v, "validator_penalties.time_anchor_head", int(0)).unwrap();
+    assert!(anchors_due(|key| get(&v, key), 6).is_err());
     write(&v, "validator_penalties.time_anchor_head", int(2)).unwrap();
-    assert!(anchors_due(&v, 6).is_err());
+    assert!(anchors_due(|key| get(&v, key), 6).is_err());
     write(
         &v,
         "validator_penalties.time_anchor_jobs:2",
         V::Dict(vec![(text("height"), int(6))]),
     )
     .unwrap();
-    assert!(!anchors_due(&v, 6).unwrap());
-    assert!(anchors_due(&v, 7).unwrap());
+    assert!(!anchors_due(|key| get(&v, key), 6).unwrap());
+    assert!(anchors_due(|key| get(&v, key), 7).unwrap());
     assert!(!rebalance_due(&v, 6).unwrap());
     write(&v, "validators.config:selection_mode", text("stake")).unwrap();
     assert!(rebalance_due(&v, 6).unwrap());

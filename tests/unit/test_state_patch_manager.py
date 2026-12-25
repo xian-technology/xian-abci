@@ -573,6 +573,44 @@ class StatePatchManagerTests(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaisesRegex(RuntimeError, "requested"):
                 activate(changes)
 
+    def test_bundle_staking_clock_records_must_be_ones_every_block_can_read(self):
+        head = "validator_penalties.time_anchor_head"
+        job = "validator_penalties.time_anchor_jobs:4"
+        too_large = {"__big_int__": str(2**63)}
+        refused = [
+            *({head: value} for value in (0, True, "1", too_large)),
+            *({job: value} for value in (7, "x", {}, {"kind": "exit"})),
+            *({job: {"height": value}} for value in (-1, True, "4", too_large)),
+        ]
+        accepted = [
+            {head: {"__big_int__": str(2**63 - 1)}},
+            {head: 4, job: {"kind": "exit", "reference": "alice", "height": 0}},
+            {head: None, job: None},
+            {"validator_penalties.time_anchor_counter": 0, "my_" + head: "x"},
+        ]
+        for changes in refused:
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "time-anchor"):
+                self._load_changes(changes)
+        for changes in accepted:
+            with self.subTest(changes=changes):
+                self._load_changes(changes)
+
+    def test_activation_refuses_a_staking_clock_head_without_a_job(self):
+        head = "validator_penalties.time_anchor_head"
+        job = "validator_penalties.time_anchor_jobs:"
+        self.driver.state |= {head: 3, job + "3": {"height": 9}, job + "5": {"height": 9}}
+
+        def activate(changes):
+            _validate_authority_changes(self.driver.get_var, changes, self.driver.get)
+
+        activate({head: 5})
+        activate({head: 4, job + "4": {"height": 9}})
+        activate({job + "5": None})
+        activate({head: None, job + "3": None})
+        for changes in ({head: 4}, {job + "3": None}):
+            with self.subTest(changes=changes), self.assertRaisesRegex(RuntimeError, "time-anchor"):
+                activate(changes)
+
     def test_bundle_may_change_the_chi_rate_to_a_valid_one(self):
         self.chi_rate_bundle(2000)
         self.manager.load_patches(self.test_dir)

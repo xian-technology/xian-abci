@@ -1,23 +1,17 @@
 """Initialize and advance the canonical immutable successor-time registry."""
 
-from xian.methods._time_batch import process_time_batch
+from xian.methods._time_batch import is_clock_integer, process_time_batch
 
 PREFIX = "time_checkpoints."
 MARKERS = ("protocol_version", "keeper_ready", "queue_head")
-_MAX_INTEGER = 2**63 - 1  # the native application reads these as i64
-
-
-def _integer(value, minimum):
-    return type(value) is int and minimum <= value <= _MAX_INTEGER
-
 
 # What every block must be able to read. A patch may write nothing else.
 _READABLE = {
     "protocol_version": lambda value: type(value) is int and value == 1,
     "keeper_ready": lambda value: type(value) is bool,
-    "queue_head": lambda value: _integer(value, 0),
-    "job_heights": lambda value: _integer(value, 1),
-    "job_next": lambda value: _integer(value, 0),
+    "queue_head": lambda value: is_clock_integer(value, 0),
+    "job_heights": lambda value: is_clock_integer(value, 1),
+    "job_next": lambda value: is_clock_integer(value, 0),
 }
 
 

@@ -7,9 +7,9 @@ use crate::{
     },
     matrict,
     system::{
-        CHECKPOINTS, checkpoints_due,
+        CHECKPOINTS, anchor_record, anchors_due, checkpoints_due,
         evidence::{PERIOD, required},
-        get, validate_checkpoint,
+        get, validate_anchor, validate_checkpoint,
         validators::CONSENSUS,
     },
 };
@@ -74,7 +74,9 @@ pub(crate) fn validate(key: &str, value: &V) -> Result<()> {
                     "unsupported runtime feature {key}"
                 );
             }
-            validate_checkpoint(key, value).with_context(|| format!("invalid value for {key}"))
+            validate_checkpoint(key, value)
+                .and_then(|()| validate_anchor(key, value))
+                .with_context(|| format!("invalid value for {key}"))
         }
     }
 }
@@ -90,13 +92,7 @@ pub(crate) fn check(view: &StateView, changes: &[(String, V)]) -> Result<()> {
             None => view.get(key).map_err(anyhow::Error::msg),
         })?;
     }
-    if changes.iter().any(|(key, _)| key.starts_with(CHECKPOINTS)) {
-        // The queue the next block reads, including records already on chain.
-        checkpoints_due(
-            |key| candidate(key).map_or_else(|| get(view, key), |value| Ok(value.clone())),
-            0,
-        )?;
-    }
+    check_clocks(view, changes)?;
     if changes
         .iter()
         .any(|(key, _)| key.starts_with("currency.__"))
@@ -114,6 +110,21 @@ pub(crate) fn check(view: &StateView, changes: &[(String, V)]) -> Result<()> {
         );
     }
     check_validator_authority(view, changes)
+}
+
+/// The queues the next block reads, including records already on chain.
+fn check_clocks(view: &StateView, changes: &[(String, V)]) -> Result<()> {
+    let patched = |key: &str| match changes.iter().find(|(k, _)| k == key) {
+        Some((_, value)) => Ok(value.clone()),
+        None => get(view, key),
+    };
+    if changes.iter().any(|(key, _)| key.starts_with(CHECKPOINTS)) {
+        checkpoints_due(patched, 0)?;
+    }
+    if changes.iter().any(|(key, _)| anchor_record(key)) {
+        anchors_due(patched, 0)?;
+    }
+    Ok(())
 }
 
 fn check_validator_authority(view: &StateView, changes: &[(String, V)]) -> Result<()> {

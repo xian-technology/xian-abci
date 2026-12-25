@@ -4,6 +4,12 @@ from loguru import logger
 
 from xian.app_logging import build_log_fields
 
+_MAX_INTEGER = 2**63 - 1  # the native application reads the clock records as i64
+
+
+def is_clock_integer(value, minimum):
+    return type(value) is int and minimum <= value <= _MAX_INTEGER
+
 
 def process_time_batch(self, *, height, contract, sender, signature, stage, message):
     # Callers select one of two known canonical modules; no user callbacks run.
