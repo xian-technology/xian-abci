@@ -103,6 +103,16 @@ def _validate_patched_keys(bundle_file: Path, key: str) -> None:
             raise ValueError(f"{bundle_file}: {exc}") from exc
 
 
+def _is_node_record(key: str) -> bool:
+    """Whether only the node writes this key, such as a nonce. Governance decides
+    the fee policy, the chi minimums and the runtime features."""
+    return (
+        key.startswith("__")
+        and key not in (FEE_POLICY_KEY, CHI_MINIMUMS_KEY)
+        and not key.startswith(RUNTIME_FEATURE_STATE_PREFIX)
+    )
+
+
 def _validate_patch_key(bundle_file: Path, key: str) -> None:
     """Refuse a key no bundle may write."""
     from xian.matrict import FLAG, ID, POOL
@@ -117,6 +127,8 @@ def _validate_patch_key(bundle_file: Path, key: str) -> None:
         raise ValueError(f"{bundle_file} cannot patch account registry records or code")
     if key in NODE_KEYS:
         raise ValueError(f"{bundle_file} cannot {NODE_KEYS[key]}")
+    if _is_node_record(key):
+        raise ValueError(f"{bundle_file} cannot patch {key!r}, a record of the node")
     if key.endswith(".__code__"):
         raise ValueError(f"{bundle_file} cannot patch __code__ directly; use __source__")
     if key.endswith(f".{XIAN_VM_V1_IR_KEY}"):

@@ -2,7 +2,7 @@
 //! policy at activation, including effects of earlier patches in the block.
 use crate::{
     admission::{
-        policy::{EXECUTION, FEES, Fees, Limits, MINIMUMS},
+        policy::{FEES, Fees, Limits, MINIMUMS},
         strict,
     },
     matrict,
@@ -29,8 +29,17 @@ fn storable(key: &str) -> Result<()> {
     Ok(())
 }
 
+/// Whether only the node writes this key, such as a nonce. Governance decides
+/// the fee policy, the chi minimums and the runtime features.
+fn node_record(key: &str) -> bool {
+    key.starts_with("__")
+        && !matches!(key, FEES | MINIMUMS)
+        && !key.starts_with("__runtime_features.")
+}
+
 fn protected(key: &str) -> bool {
-    matches!(key, EXECUTION | SUITE | CONSENSUS | "__evidence_policy")
+    matches!(key, SUITE | CONSENSUS)
+        || node_record(key)
         || matrict::protected(key)
         || (key.starts_with("_accounts.") && key != POLICY_KEY)
 }

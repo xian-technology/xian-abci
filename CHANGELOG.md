@@ -6,6 +6,12 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 ## Unreleased
 
+### Fixed
+
+- State patches can't write records only the node writes, such as the nonce of
+  an account. A nonce that is no number stopped both applications when that
+  account sent a transaction.
+
 ## 0.14.0 - 2026-12-25
 
 ### Changed

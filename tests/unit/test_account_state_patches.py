@@ -19,6 +19,11 @@ def test_governed_patches_cannot_replace_account_authority(key):
         ("validators.consensus_key_type", "authority suite"),
         ("__evidence_policy", "evidence policy"),
         ("__execution_policy", "execution policy"),
+        # Only the node writes these. A text nonce stops every block proposal
+        # that considers a transaction of its sender.
+        ("__n." + "1" * 64 + ":", "record of the node"),
+        ("__latest_block", "record of the node"),
+        ("__fee_policyx", "record of the node"),
     ],
 )
 def test_governed_patches_cannot_replace_the_nodes_own_records(key, reason):
