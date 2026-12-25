@@ -102,11 +102,19 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    outputs:
+      notes: ${{ steps.notes.outputs.notes }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
         with:
           ref: ${{ env.SOURCE_REF }}
+
+      - name: Read release notes
+        id: notes
+        uses: xian-technology/xian-meta/.github/actions/release-notes@c9971a845320d885aacc4932731b96a7df353261 # main
+        with:
+          tag: ${{ env.RELEASE_TAG }}
 
       - name: Set up Python
         uses: actions/setup-python@v6
@@ -189,6 +197,7 @@ jobs:
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_NOTES: ${{ needs.build.outputs.notes }}
         run: |
           release_flags=()
           if [[ "${RELEASE_TAG}" == *"-"* ]]; then
@@ -198,5 +207,5 @@ jobs:
             --repo "${GITHUB_REPOSITORY}" \
             --verify-tag \
             --title "xian-tech-abci ${RELEASE_TAG#v}" \
-            --generate-notes \
+            --notes "$RELEASE_NOTES" --generate-notes \
             "${release_flags[@]}"
