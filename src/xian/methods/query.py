@@ -223,12 +223,11 @@ def _optional_timestamp_param(params: dict[str, str], key: str) -> datetime | No
         if value.replace(".", "", 1).isdigit():
             return datetime.fromtimestamp(float(value), tz=timezone.utc)
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except (TypeError, ValueError, OSError):
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+    except (ValueError, OverflowError, OSError):
         return None
-
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
 
 
 def _keys_query_after_key(prefix: str, after: str | None) -> str | None:

@@ -36,6 +36,8 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 - Token names from the index no longer carry quotation marks.
 - `/token_balances` writes small balances in full, `0.00000001` instead of
   `1E-8`.
+- `/dex_candles` ignores a `start` or `end` too large to be a date, like any
+  other value that is no date, instead of failing.
 - The dashboard lists the state variables of a contract.
 - The dashboard finds state keys that contain a quotation mark or a backslash.
 - One dashboard client with a malformed filter no longer cuts off the events

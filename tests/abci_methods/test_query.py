@@ -1570,6 +1570,16 @@ def fallback(value: list[int]):
                 self.assertIn("end", response.log)
         self.assertFalse(hasattr(self.app.bds, "dex_candle_call"))
 
+    async def test_dex_candles_ignore_a_time_bound_that_is_no_date(self):
+        self.app.bds_enabled = True
+        self.app.bds = _FakeBDS()
+
+        for bound in ("soon", "253402300800", "9" * 20, "0001-01-01T00:00:00+23:59"):
+            with self.subTest(bound=bound):
+                response = await self.app.query(RequestQuery(path=f"/dex_candles/7/end={bound}"))
+                self.assertEqual(response.code, self.constants.OkCode)
+                self.assertIsNone(self.app.bds.dex_candle_call["end_time"])
+
     async def test_dex_candles_accept_omitted_or_zero_offsets(self):
         self.app.bds_enabled = True
         self.app.bds = _FakeBDS()
