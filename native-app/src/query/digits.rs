@@ -11,6 +11,9 @@ const ZEROS: &[u32] = &[
     0x1D7E2, 0x1D7EC, 0x1D7F6, 0x1E140, 0x1E2F0, 0x1E4F0, 0x1E5F1, 0x1E950, 0x1FBF0,
 ];
 
+/// Contracting raises Python's own limit of 4300 digits for the whole process.
+const MAX_DIGITS: usize = 8192;
+
 fn digit(ch: char) -> Option<char> {
     if ch.is_ascii() {
         return ch.is_ascii_digit().then_some(ch);
@@ -35,7 +38,7 @@ pub(super) fn decimal(s: &str) -> Option<String> {
             after_digit = false;
         } else {
             out.push(digit(ch)?);
-            if out.len() - sign_len > 4300 {
+            if out.len() - sign_len > MAX_DIGITS {
                 return None;
             }
             after_digit = true;
@@ -61,12 +64,12 @@ mod tests {
     }
 
     #[test]
-    fn unicode_sixteen_decimal_digits_and_python_limit() {
+    fn unicode_sixteen_decimal_digits_and_the_limit_of_the_python_application() {
         assert_eq!(decimal("\u{10d44}\u{1e5f5}").as_deref(), Some("44"));
         assert_eq!(
-            decimal(&format!("-{}0", "0_".repeat(4299))).unwrap().len(),
-            4301
+            decimal(&format!("-{}0", "0_".repeat(8191))).unwrap().len(),
+            8193
         );
-        assert!(decimal(&"0".repeat(4301)).is_none());
+        assert!(decimal(&"0".repeat(8193)).is_none());
     }
 }
