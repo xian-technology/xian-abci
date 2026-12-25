@@ -37,6 +37,7 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 - `/token_balances` writes small balances in full, `0.00000001` instead of
   `1E-8`.
 - The dashboard lists the state variables of a contract.
+- The dashboard finds state keys that contain a quotation mark or a backslash.
 - One dashboard client with a malformed filter no longer cuts off the events
   of all others.
 - Simulating a contract submission with a name that is not text gives the

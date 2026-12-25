@@ -1587,7 +1587,7 @@ async def handle_abci_query(
             session,
             rpc,
             "abci_query",
-            {"path": f'"/{query_path}"'},
+            {"path": json.dumps(f"/{query_path}")},
         )
 
         response = result.get("response", {})

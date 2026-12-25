@@ -575,6 +575,18 @@ class DashboardRouteTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.status, 200)
                 self.assertEqual(json.loads(response.text)["response"]["value"], expected)
 
+    async def test_abci_query_sends_every_state_key_as_the_node_reads_it(self):
+        for key in ("con_a.names:plain", 'con_a.names:a"b', r"con_a.names:a\b", "con_a.names:ü/é"):
+            request = SimpleNamespace(app={"session": object()}, match_info={"path": f"get/{key}"})
+            with (
+                self.subTest(key=key),
+                patch("xian.dashboard.app._request_rpc_url", return_value="http://node:26657"),
+                patch("xian.dashboard.app._raw_rpc", return_value={"response": {}}) as rpc,
+            ):
+                await handle_abci_query(request)
+                # The node decodes a quoted path as JSON.
+                self.assertEqual(json.loads(rpc.call_args.args[3]["path"]), f"/get/{key}")
+
     async def test_only_configured_rpc_and_its_dns_aliases_are_allowed(self):
         request = self.node_request()
         request.query["rpc"] = "http://172.20.0.7:26657"
