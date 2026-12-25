@@ -46,14 +46,14 @@ jobs:
           --health-retries 5
     steps:
       - name: Check out xian-abci
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: xian-abci
           ref: ${{ env.SOURCE_REF }}
 
       # A recovery run uses the selected workflow's inputs with the original tagged source.
       - name: Check out validation action
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.sha }}
           path: workflow
@@ -64,7 +64,7 @@ jobs:
         uses: ./workflow/.github/actions/checkout-node-inputs
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.14"
 
@@ -106,18 +106,18 @@ jobs:
       notes: ${{ steps.notes.outputs.notes }}
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ env.SOURCE_REF }}
 
-      - name: Read release notes
+      - name: Check the release
         id: notes
-        uses: xian-technology/xian-meta/.github/actions/release-notes@c9971a845320d885aacc4932731b96a7df353261 # main
+        uses: xian-technology/xian-meta/.github/actions/check-release@46aad7cfbdef45b0964f031282e79685f8733a74 # main
         with:
           tag: ${{ env.RELEASE_TAG }}
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.14"
 
@@ -128,32 +128,13 @@ jobs:
         run: python -m build
 
       - name: Verify built version matches tag
-        run: |
-          python - <<'PY'
-          import os
-          import pathlib
-          import re
-
-          def python_dist_version(version):
-              match = re.fullmatch(r"(\d+\.\d+\.\d+)-(alpha|beta|rc)\.(\d+)", version)
-              if not match:
-                  return version
-              marker = {"alpha": "a", "beta": "b", "rc": "rc"}[match.group(2)]
-              return f"{match.group(1)}{marker}{match.group(3)}"
-
-          expected = os.environ["RELEASE_TAG"].removeprefix("v")
-          accepted = {expected, python_dist_version(expected)}
-          files = [path.name for path in pathlib.Path("dist").iterdir() if path.is_file()]
-          if not files:
-              raise SystemExit("No distribution artifacts were built")
-          if not all(any(version in name for version in accepted) for name in files):
-              raise SystemExit(
-                  f"Built artifacts do not match tag version {expected}: {files}"
-              )
-          PY
+        uses: xian-technology/xian-meta/.github/actions/check-dist@46aad7cfbdef45b0964f031282e79685f8733a74 # main
+        with:
+          tag: ${{ env.RELEASE_TAG }}
+          name: xian-tech-abci
 
       - name: Upload release artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-dist
           path: dist/*
@@ -171,13 +152,13 @@ jobs:
       url: https://pypi.org/p/xian-tech-abci
     steps:
       - name: Download release artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: release-dist
           path: dist
 
       - name: Publish to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
 
   github-release:
     needs:
@@ -189,23 +170,15 @@ jobs:
       contents: write
     steps:
       - name: Download release artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: release-dist
           path: dist
 
       - name: Create GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_NOTES: ${{ needs.build.outputs.notes }}
-        run: |
-          release_flags=()
-          if [[ "${RELEASE_TAG}" == *"-"* ]]; then
-            release_flags+=(--prerelease)
-          fi
-          gh release create "${RELEASE_TAG}" dist/* \
-            --repo "${GITHUB_REPOSITORY}" \
-            --verify-tag \
-            --title "xian-tech-abci ${RELEASE_TAG#v}" \
-            --notes "$RELEASE_NOTES" --generate-notes \
-            "${release_flags[@]}"
+        uses: xian-technology/xian-meta/.github/actions/github-release@46aad7cfbdef45b0964f031282e79685f8733a74 # main
+        with:
+          tag: ${{ env.RELEASE_TAG }}
+          name: xian-tech-abci
+          notes: ${{ needs.build.outputs.notes }}
+          files: dist/*

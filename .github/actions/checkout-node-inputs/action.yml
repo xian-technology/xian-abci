@@ -4,28 +4,28 @@ runs:
   using: composite
   steps:
     - name: Check out xian-contracting
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
         repository: xian-technology/xian-contracting
         ref: 5b327b811e5c262f4aee3068bc60b4369255fcb5
         path: xian-contracting
 
     - name: Check out xian-configs
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
         repository: xian-technology/xian-configs
         ref: 14b0b915895851924727c95bfcd65cd7a7f74fe5
         path: xian-configs
 
     - name: Check out xian-contracts
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
         repository: xian-technology/xian-contracts
         ref: 552c3d6cf20db1fbdf8687db1910b99be32469a2
         path: xian-contracts
 
     - name: Check out xian-stack
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
         repository: xian-technology/xian-stack
         ref: efc7c14c0a5c36c005fef70065fd41a5f7d81df4
