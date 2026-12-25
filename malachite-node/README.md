@@ -303,10 +303,6 @@ still be in transit. A transaction that would overtake such a nonce stays
 pending for a later block instead. After the grace period, a sender's
 lowest pending nonce may skip a nonce that never arrived.
 
-Peers may pack a canonical Base64 XMP1 payment record as binary. The
-receiver restores the exact original bytes before matching the requested
-hash. Both frame length and expanded transaction size are bounded.
-
 A round-zero proposal of at least 16 KiB can carry an ordered transaction
 ID list when it saves space. The signature still covers the canonical
 block ID. A receiver can request missing bodies on inbound relay sessions
