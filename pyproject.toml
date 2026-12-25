@@ -19,9 +19,9 @@ dependencies = [
     "protobuf==7.37.1",
     "pynacl>=1.6.2,<2",
     "xian-tech-accounts[hybrid]>=0.2.3,<0.3",
-    "xian-tech-contracting>=1.4.0,<2",
-    "xian-tech-runtime-types>=0.1.8,<0.2",
-    "xian-tech-vm-core>=0.3.3,<0.4",
+    "xian-tech-contracting>=1.5.0,<2",
+    "xian-tech-runtime-types>=0.1.9,<0.2",
+    "xian-tech-vm-core>=0.4.0,<0.5",
 ]
 keywords = ["blockchain", "malachite", "abci", "xian", "python"]
 classifiers = [

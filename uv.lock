@@ -704,12 +704,12 @@ provides-extras = ["hybrid"]
 
 [[package]]
 name = "xian-tech-compiler-core"
-version = "0.3.2"
+version = "0.4.0"
 source = { directory = "../xian-contracting/packages/xian-compiler-core" }
 
 [[package]]
 name = "xian-tech-contracting"
-version = "1.4.0"
+version = "1.5.0"
 source = { editable = "../xian-contracting" }
 dependencies = [
     { name = "xian-tech-compiler-core" },
@@ -737,12 +737,12 @@ dev = [
 
 [[package]]
 name = "xian-tech-runtime-types"
-version = "0.1.8"
+version = "0.1.9"
 source = { editable = "../xian-contracting/packages/xian-runtime-types" }
 
 [[package]]
 name = "xian-tech-vm-core"
-version = "0.3.3"
+version = "0.4.0"
 source = { directory = "../xian-contracting/packages/xian-vm-core" }
 dependencies = [
     { name = "xian-tech-runtime-types" },

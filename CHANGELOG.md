@@ -6,6 +6,8 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 ## Unreleased
 
+## 0.14.0 - 2026-12-25
+
 ### Changed
 
 - Nodes run execution revision 23 and admission revision 11. All validators of
