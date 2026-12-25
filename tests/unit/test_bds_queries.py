@@ -254,6 +254,25 @@ class BdsQueryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["items"][0]["symbol"], "XIAN")
         self.assertEqual(result["items"][0]["logo_url"], "https://example.com/xian.svg")
 
+    async def test_token_balances_are_plain_decimal_text(self):
+        for stored in ("0", "0.00000001", "0.000000000000000001", "12.5", "1" + "0" * 80):
+            with self.subTest(stored=stored):
+                bds = BDS(BdsConfig())
+                bds.db = _FakeDb(
+                    [
+                        {
+                            "contract": "con_token",
+                            "balance": '{"__fixed__":"%s"}' % stored,
+                            "balance_numeric": Decimal(stored),
+                            "total_count": 1,
+                        }
+                    ]
+                )
+
+                [item] = (await bds.get_token_balances("alice"))["items"]
+
+                self.assertEqual(item["balance"], stored)
+
     async def test_token_rows_show_stored_values_as_text(self):
         cases = [
             (None, None),

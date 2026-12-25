@@ -89,7 +89,7 @@ def _normalize_token_balance(
     numeric_value: Decimal | None,
 ) -> str | None:
     if numeric_value is not None:
-        return str(numeric_value)
+        return f"{numeric_value:f}"
     return _json_text(raw_value)
 
 

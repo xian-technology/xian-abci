@@ -34,6 +34,8 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 - The relay and the remote signer keep running when they run out of file
   handles.
 - Token names from the index no longer carry quotation marks.
+- `/token_balances` writes small balances in full, `0.00000001` instead of
+  `1E-8`.
 - One dashboard client with a malformed filter no longer cuts off the events
   of all others.
 - Simulating a contract submission with a name that is not text gives the
