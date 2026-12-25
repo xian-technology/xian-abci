@@ -1579,6 +1579,11 @@ def fallback(value: list[int]):
                 response = await self.app.query(RequestQuery(path=f"/dex_candles/7/end={bound}"))
                 self.assertEqual(response.code, self.constants.OkCode)
                 self.assertIsNone(self.app.bds.dex_candle_call["end_time"])
+        await self.app.query(RequestQuery(path="/dex_candles/7/end=1767225600.5"))
+        self.assertEqual(
+            self.app.bds.dex_candle_call["end_time"],
+            datetime(2026, 1, 1, microsecond=500_000, tzinfo=UTC),
+        )
 
     async def test_dex_candles_accept_omitted_or_zero_offsets(self):
         self.app.bds_enabled = True
