@@ -1,5 +1,7 @@
 name: Release
 
+run-name: ${{ inputs.rehearse_tag && format('Rehearsal of {0}', inputs.rehearse_tag) || format('Release {0}', inputs.release_tag || github.ref_name) }}
+
 on:
   push:
     tags:
@@ -8,14 +10,19 @@ on:
     inputs:
       release_tag:
         description: "Existing immutable ABCI tag to publish or backfill"
-        required: true
+        required: false
+        type: string
+      rehearse_tag:
+        description: "Planned tag: build and check this commit as that release without publishing"
+        required: false
         type: string
 
 env:
-  RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+  RELEASE_TAG: ${{ inputs.rehearse_tag || inputs.release_tag || github.ref_name }}
+  SOURCE_REF: ${{ inputs.rehearse_tag && github.sha || format('refs/tags/{0}', inputs.release_tag || github.ref_name) }}
 
 concurrency:
-  group: release-refs/tags/${{ inputs.release_tag || github.ref_name }}
+  group: ${{ inputs.rehearse_tag && 'rehearsal' || 'release' }}-refs/tags/${{ inputs.rehearse_tag || inputs.release_tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -42,7 +49,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           path: xian-abci
-          ref: refs/tags/${{ inputs.release_tag || github.ref_name }}
+          ref: ${{ env.SOURCE_REF }}
 
       # A recovery run uses the selected workflow's inputs with the original tagged source.
       - name: Check out validation action
@@ -99,7 +106,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v7
         with:
-          ref: refs/tags/${{ inputs.release_tag || github.ref_name }}
+          ref: ${{ env.SOURCE_REF }}
 
       - name: Set up Python
         uses: actions/setup-python@v6
@@ -147,6 +154,7 @@ jobs:
 
   publish:
     needs: build
+    if: ${{ !inputs.rehearse_tag }}
     runs-on: ubuntu-latest
     permissions:
       id-token: write
@@ -167,6 +175,7 @@ jobs:
     needs:
       - build
       - publish
+    if: ${{ !inputs.rehearse_tag }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
