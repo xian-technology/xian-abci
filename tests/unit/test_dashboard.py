@@ -1131,7 +1131,7 @@ class DashboardRouteTests(unittest.IsolatedAsyncioTestCase):
             responses = {
                 "contract_source/currency": "@export\ndef ping():\n    return 'pong'\n",
                 "contract_methods/currency": [{"name": "ping"}],
-                "contract_vars/currency": [],
+                "contract_vars/currency": {"variables": ["owner"], "hashes": ["balances"]},
                 "contract_info/currency": {"developer": "alice"},
                 "contract_summary/currency": {"tx_count": 1},
             }
@@ -1151,6 +1151,7 @@ class DashboardRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("runtime_code", payload)
         self.assertNotIn("code", payload)
         self.assertTrue(payload["has_original_source"])
+        self.assertEqual(payload["variables"], {"variables": ["owner"], "hashes": ["balances"]})
 
     async def test_handle_addresses_requires_indexed_address_query(self) -> None:
         request = SimpleNamespace(

@@ -2432,18 +2432,10 @@ async function viewContract(name){
   }
 
   /* variables */
-  const vars = data.variables;
-  if(vars && Array.isArray(vars) && vars.length){
+  const vars = Object.values(data.variables ?? {}).flat();
+  if(vars.length){
     html += `<div class="card-header" style="border-top:1px solid var(--border)">State Variables (${vars.length})</div>
-      <div class="card-body">`;
-    vars.forEach(v=>{
-      if(typeof v === "object" && v.name){
-        html += `<div class="tag">${escHtml(v.name)}${v.type?" : "+escHtml(v.type):""}</div>`;
-      } else {
-        html += `<div class="tag">${escHtml(String(v))}</div>`;
-      }
-    });
-    html += '</div>';
+      <div class="card-body">${vars.map(name => `<div class="tag">${escHtml(name)}</div>`).join("")}</div>`;
   }
 
   html += '</div>';

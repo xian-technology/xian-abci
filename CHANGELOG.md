@@ -36,6 +36,7 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 - Token names from the index no longer carry quotation marks.
 - `/token_balances` writes small balances in full, `0.00000001` instead of
   `1E-8`.
+- The dashboard lists the state variables of a contract.
 - One dashboard client with a malformed filter no longer cuts off the events
   of all others.
 - Simulating a contract submission with a name that is not text gives the

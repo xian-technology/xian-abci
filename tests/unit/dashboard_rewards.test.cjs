@@ -239,6 +239,18 @@ test('renders genesis as contract provenance and links a real creation receipt',
     assert.ok(deployed.includes('href="/explorer/block/12"'));
 });
 
+test('lists the state variables of a contract', async () => {
+    const page = await renderExplorer('contract/con_token', {
+        name: 'con_token', variables: { variables: ['owner'], hashes: ['balances', 'approvals'] },
+    });
+    assert.match(page, /State Variables \(3\)/);
+    for (const name of ['owner', 'balances', 'approvals']) assert.match(page, new RegExp(`>${name}<`));
+    assert.doesNotMatch(await renderExplorer('contract/con_empty', {
+        name: 'con_empty', variables: { variables: [], hashes: [] },
+    }), /State Variables/);
+    assert.doesNotMatch(await renderExplorer('contract/con_missing', { name: 'con_missing', variables: null }), /State Variables/);
+});
+
 test('shows the indexed genesis entry without a transaction link in address history', async () => {
     const html = await renderExplorer('address/sys', {
         available: true,
