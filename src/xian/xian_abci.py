@@ -177,7 +177,7 @@ class Xian:
             )
         except ValueError as exc:
             logger.bind(**error_fields(exc)).error("Runtime feature resolution failed")
-            raise SystemExit() from exc
+            raise SystemExit(1) from exc
         self.runtime_features = self.runtime_feature_resolution.features
         _require_runtime_feature_support(self.runtime_features)
         self.state_root_cache = StateRootCache.from_driver(self.client.raw_driver)
@@ -209,7 +209,7 @@ class Xian:
             )
         except ValueError as exc:
             logger.bind(**error_fields(exc)).error("Fee policy resolution failed")
-            raise SystemExit() from exc
+            raise SystemExit(1) from exc
         self.enable_tx_fee = self.tx_fee_policy.charge_fees
         self.simulation_max_chi = xian_config.get(
             "simulation_max_chi", RUNTIME_DEFAULTS.simulation_max_chi

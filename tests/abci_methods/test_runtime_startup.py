@@ -1,3 +1,4 @@
+import json
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -87,6 +88,21 @@ def test_vm_host_api_mismatch_fails_before_initializing_storage(node_constants, 
         pytest.raises(ValueError, match=r"host API revision 'xvm-host-api-0'.*xian-tech-vm-core"),
     ):
         Xian(node_constants)
+
+
+@pytest.mark.usefixtures("node_fixture")
+def test_a_genesis_fee_policy_the_node_cannot_read_fails_the_start(node_constants):
+    genesis = json.loads(node_constants.GENESIS.read_text())
+    for entry in genesis["abci_genesis"]["genesis"]:
+        if entry["key"] == "__fee_policy":
+            entry["value"] = {"tx_fee_mode": "unknown"}
+    node_constants.GENESIS.write_text(json.dumps(genesis))
+
+    with pytest.raises(SystemExit) as stopped:
+        Xian(node_constants)
+
+    # A supervisor reads status 0 as an intended stop.
+    assert stopped.value.code == 1
 
 
 class RuntimeFeatureGateTests(unittest.TestCase):

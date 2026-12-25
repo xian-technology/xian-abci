@@ -13,6 +13,8 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
   account sent a transaction.
 - The native application refuses a transaction whose sender has a balance that
   is no number, like the Python application. Before, it ended.
+- A node that can't read its fee policy or runtime features at startup exits
+  with status 1 instead of 0.
 
 ## 0.14.0 - 2026-12-25
 
