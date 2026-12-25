@@ -1,31 +1,21 @@
 # Docs
 
-This folder contains the repo-local design notes, architecture references, and
-planning documents for `xian-abci`.
+## Purpose
 
-## Start Here
+Design notes and maintenance guides for people who work on `xian-abci`. User documentation is on
+[docs.xian.technology](https://docs.xian.technology).
 
-- [`ARCHITECTURE.md`](ARCHITECTURE.md): current repo boundaries and major runtime
-  flows
-- [`BACKLOG.md`](BACKLOG.md): active follow-up work and maintenance items
+## Contents
 
-## Index
-
-- [`API.md`](API.md): current query-surface map for the runtime
-- [`CHAIN_ASSETS.md`](CHAIN_ASSETS.md): ownership policy for committed chain
-  assets and fixtures
-- [`Governance.md`](Governance.md): governance-specific runtime integration
-  notes
-- [`SAFETY_INVARIANTS.md`](SAFETY_INVARIANTS.md): release-blocking execution
-  and replay properties
-- [`SNAPSHOTS_AND_PRUNING.md`](SNAPSHOTS_AND_PRUNING.md): snapshot, restore,
-  BDS snapshot, and pruning behavior
-- [`TIME_SEMANTICS.md`](TIME_SEMANTICS.md): deterministic time and block-time
-  handling
+- [ARCHITECTURE.md](ARCHITECTURE.md) — components and dependency direction
+- [BACKLOG.md](BACKLOG.md) — open work and follow-ups
+- [API.md](API.md) — query surfaces of the runtime
+- [CHAIN_ASSETS.md](CHAIN_ASSETS.md) — who owns committed chain assets and fixtures
+- [Governance.md](Governance.md) — how governance connects to the runtime
+- [SAFETY_INVARIANTS.md](SAFETY_INVARIANTS.md) — execution and replay properties that block a release
+- [SNAPSHOTS_AND_PRUNING.md](SNAPSHOTS_AND_PRUNING.md) — snapshots, restore, BDS snapshots and pruning
+- [TIME_SEMANTICS.md](TIME_SEMANTICS.md) — deterministic time and block time
 
 ## Notes
 
-- These docs are mostly internal engineering references, not the primary
-  operator documentation surface.
-- Planning items that are still open should live in `BACKLOG.md`, not in stale
-  historical implementation plans.
+- Open planning items belong in `BACKLOG.md`, not in old implementation plans.

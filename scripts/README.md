@@ -14,8 +14,11 @@ importable runtime code.
   against runtime admission. Set `XIAN_LIVE_SDK_RPC` to a disposable V2 dev
   node with free metering to also deploy a probe contract and compare
   committed receipts, state reads, and token helpers.
+- `validate-malachite.sh`: checks of the native Malachite node
+- `validate-replay.sh`: replay qualification against sibling checkouts, separate
+  from pinned release builds
 - `benchmark_state_root.py`: manual state-root performance benchmark
-- `check_malachite_patches.py` checks whether any of the node's
+- `check_malachite_patches.py`: checks whether any of the node's
   [dependency patches](../malachite-node/patches/README.md) can be retired.
 
 ## Notes

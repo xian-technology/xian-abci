@@ -14,8 +14,8 @@ subsystems around it.
   processing in the Rust `BlockExecutor` (receipts and their log records), the
   native runtime startup checks and call context, and the execution policy
 - `simulator.py` (readonly simulations, in-process on the Rust
-  `xian_vm_core.execute_tx`), `metrics.py`, and `vm_observability.py`:
-  simulation and observability helpers
+  `xian_vm_core.execute_tx`), `metrics.py`, and `perf.py`:
+  simulation and measurement helpers
 - `services/`: BDS and offline application snapshot tools
 - `cli/`: backend entrypoints owned by this repo
 - `dashboard/`: optional HTTP dashboard surface
@@ -25,6 +25,14 @@ subsystems around it.
   helpers
 - `genesis_builder.py` and `state_export.py`: genesis, export, and restore
   helpers
+- `malachite_application.py`, `node_store.py`, and `checkpoint_validation.py`: the
+  hand-over to the Malachite node and checks of a copied store
+- `account_registry.py`, `nonce.py`, `fee_policy.py`, `evidence_policy.py`, and
+  `state_root.py`: rules and committed state for accounts, nonces, fees, evidence
+  and the state root
+- `matrict.py`: the native private-payment pool
+- `app_logging.py`, `log_retention.py`, and `log_safety.py`: bounded logs
+- `node_config.py` and `config_values.py`: validation of node settings
 - `utils/` and `tools/`: shared helpers plus transition-area data such as state
   patches and genesis-upgrade assets
 

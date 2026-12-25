@@ -1,21 +1,21 @@
 # xian-abci
 
-`xian-abci` provides the Xian application runtime and the Rust Malachite node
-for fresh local chains. The application owns deterministic chain execution,
-ABCI request handling, state export and offline snapshots, and node services
-such as BDS indexing and metrics.
+[![CI](https://github.com/xian-technology/xian-abci/actions/workflows/validate.yml/badge.svg)](https://github.com/xian-technology/xian-abci/actions/workflows/validate.yml)
+[![PyPI](https://img.shields.io/pypi/v/xian-tech-abci.svg)](https://pypi.org/project/xian-tech-abci/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/xian-technology/xian-abci/blob/main/LICENSE)
 
-The PyPI package `xian-tech-abci` installs the `xian-abci` application process,
-the dashboard, and backend tools. The Rust `xian-malachite` binary runs
-consensus and serves the client RPC. The `xian-stack` images
-package both processes from the same revision.
+`xian-abci` is the Xian node software: the application that executes blocks,
+and the Rust `xian-malachite` node that runs consensus and serves the client
+RPC. It also holds the services around a node: indexing (BDS), metrics,
+snapshots and an optional dashboard.
 
-For certified checkpoint validation and private candidate testing with
-matching sibling source checkouts, see [native replay, proposals, queries and
-simulation](native-app/README.md). Deployed validators still use the Python
-application.
+The PyPI package [`xian-tech-abci`](https://pypi.org/project/xian-tech-abci/)
+installs the application, the dashboard and the backend tools. The signed node
+images from [`xian-stack`](https://github.com/xian-technology/xian-stack)
+package the application and the Rust node from the same revision. To run a node,
+start with the [node documentation](https://docs.xian.technology/node/).
 
-## Runtime Shape
+## Overview
 
 ```mermaid
 flowchart LR
@@ -23,7 +23,7 @@ flowchart LR
   ABCI --> Executor["Transaction processor"]
   Executor --> VM["Rust xian-vm-core: execution, fees and rewards"]
   Executor --> State["Chain state"]
-  ABCI -->|commit notification| BDS["Asynchronous BDS indexer"]
+  ABCI -->|Commit notification| BDS["Asynchronous BDS indexer"]
   BDS -->|Read blocks and results| Node
   State --> Snapshots["Export and snapshot tools"]
   ABCI --> Metrics["Metrics"]
@@ -31,140 +31,165 @@ flowchart LR
   CLI["xian-cli and xian-stack"] --> Entrypoints["xian-abci entrypoints"]
 ```
 
+The two processes talk over a private Unix socket. The native VM
+(`xian-tech-vm-core`) is a required dependency: it executes blocks and is the
+one implementation of transaction admission (CheckTx, PrepareProposal,
+ProcessProposal and FinalizeBlock). It includes the native MatRiCT verifier for
+private XIAN.
+
+Deployed validators run the Python application by default. A Rust application
+that can replay, propose and simulate blocks lives in
+[native-app](https://github.com/xian-technology/xian-abci/blob/main/native-app/README.md).
+
 ## Quick Start
 
-Bootstrap the development environment with `uv`:
+You need Python 3.14, [uv](https://docs.astral.sh/uv/) and a sibling checkout of
+[`xian-contracting`](https://github.com/xian-technology/xian-contracting).
 
 ```bash
-UV_CACHE_DIR=/tmp/uv-cache uv sync --group dev
-```
-
-Inspect the available command surface:
-
-```bash
+uv sync --group dev
 uv run xian-abci --help
-uv run xian-dashboard --help
-uv run xian-export-state --help
-uv run xian-state-snapshot --help
-uv run xian-bds-reindex --help
-uv run xian-bds-snapshot --help
-uv run xian-bds-spool --help
 ```
 
-The native VM (`xian-tech-vm-core`) is a required dependency: it executes
-blocks and is the one transaction admission implementation (CheckTx,
-PrepareProposal, ProcessProposal and FinalizeBlock). It includes the native
-MatRiCT verifier. Fresh networks start with private transfers disabled. The
-MatRiCT genesis profile opts into native private XIAN with strict accounts,
-paid metering, and ML-DSA-65 validators. The historical BN254 pool requires
-the immutable release used by its original network for replay or recovery.
+The easiest way to run the node is a local network from
+[`xian-stack`](https://github.com/xian-technology/xian-stack), which builds both
+processes and creates a fresh genesis.
 
-Use the VM build paired with this node. The Python application checks the
-native interfaces during startup, even when execution and admission
-revisions match. If it reports a missing operation, install the matching
-build before restarting. For a source checkout, rebuild the binding from
-the matching sibling with `uv sync --locked --reinstall-package xian-tech-vm-core`.
+## Commands
 
-Use [`xian-stack`](../xian-stack) to build the node and start a local Malachite
-network. The private application process reads `config/genesis.json` and the
-optional `config/xian.toml` from the node home and stores committed state in its
-`xian/` directory. Metrics are opt-in through `xian.toml`, with a distinct
-`metrics_port` for each exporter on a shared host. When running the processes
-directly, pass the same private Unix socket path to both processes:
+| Command | Purpose |
+| --- | --- |
+| `xian-abci` | run the application process for a Malachite node |
+| `xian-dashboard` | run the optional dashboard |
+| `xian-export-state` | export committed state |
+| `xian-state-snapshot` | list, export or import offline state snapshots |
+| `xian-bds-reindex` | backfill the local BDS index from a node RPC |
+| `xian-bds-snapshot` | export and import BDS snapshots |
+| `xian-bds-spool` | drain or compact the queue of blocks that wait for indexing |
+
+Run each one with `uv run <command> --help`.
+
+## Running the Processes Directly
+
+Pass the same private socket path to both processes:
 
 ```bash
 uv run xian-abci --malachite-home /path/to/node-home --socket /path/to/private/abci.sock
 ```
 
+The application reads `config/genesis.json` and the optional `config/xian.toml`
+from the node home, and stores committed state in its `xian/` directory. Metrics
+are opt-in through `xian.toml`. Exporters that share a host each need their own
+`metrics_port`.
+
 Malachite starts from a fresh genesis. The node can include verified duplicate
-votes in decided blocks and apply the configured evidence penalties. See the
-[Malachite node guide](malachite-node/README.md) for proof collection and clock
-rules.
+votes in decided blocks and apply the configured evidence penalties. The
+[Malachite node guide](https://github.com/xian-technology/xian-abci/blob/main/malachite-node/README.md) covers proof collection and
+clock rules.
+
+### Matching VM build
+
+Use the VM build paired with this node. At startup the application checks the
+native interfaces, even when the execution and admission revisions match. If it
+reports a missing operation, install the matching build before restarting. In a
+source checkout, rebuild the binding from the sibling repo:
+
+```bash
+uv sync --locked --reinstall-package xian-tech-vm-core
+```
+
+### Private transfers
+
+Fresh networks start with private transfers disabled. The MatRiCT genesis
+profile opts into native private XIAN with strict accounts, paid metering and
+ML-DSA-65 validators. Replay or recovery of a network with the historical BN254
+pool needs the immutable release that network ran.
 
 ## Principles
 
 - **Deterministic chain execution.** The ABCI handlers, transaction execution,
-  rewards, validators, and query behavior live here and must be deterministic
-  across nodes.
+  rewards, validators and query behavior must give the same result on every node.
 - **Backend, not UX.** Operator-facing lifecycle commands belong in
-  [`xian-cli`](../xian-cli). This repo exposes importable helpers and
-  backend-oriented CLIs only.
-- **Universal node runtime.** No network-specific genesis files, seeds, or
+  [`xian-cli`](https://github.com/xian-technology/xian-cli). This repo exposes
+  importable helpers and backend-oriented commands only.
+- **Universal node runtime.** No network-specific genesis files, seeds or
   snapshots. Committed chain assets live in
-  [`xian-configs`](../xian-configs).
-- **Contract semantics live elsewhere.** Changes to contract execution
-  semantics belong in [`xian-contracting`](../xian-contracting), not here.
-- **No Compose / orchestration.** Container lifecycle and local-stack
-  orchestration belong in [`xian-stack`](../xian-stack).
-
-Local `uv` development requires a sibling checkout of
-`../xian-contracting`. Full validation also uses sibling checkouts of
-`../xian-contracts`, `../xian-configs`, and `../xian-stack`.
+  [`xian-configs`](https://github.com/xian-technology/xian-configs).
+- **Contract semantics live elsewhere.** Changes to contract execution belong in
+  [`xian-contracting`](https://github.com/xian-technology/xian-contracting).
+- **No orchestration.** Containers and local networks belong in
+  [`xian-stack`](https://github.com/xian-technology/xian-stack).
 
 ## Key Directories
 
-- `src/xian/` — repo-owned node runtime: ABCI handlers, services, utilities,
-  and CLI entrypoints.
+- `src/xian/` — the application
   - `methods/` — ABCI request handlers (CheckTx, proposal checks, FinalizeBlock,
-    Commit, Query).
-  - `services/` — background services such as the simulator and BDS support.
-  - `cli/` — backend and developer entrypoints (export-state,
-    BDS helpers, …) wrapping importable helpers.
-  - `tools/` — one-off upgrade data and state-patch payloads. Treated as a
-    transition area; new code should live as importable helpers under
-    `src/xian/`.
-  - `dashboard/` — the optional operator dashboard.
-- `malachite-node/` — Rust consensus host, transaction queue and client RPC.
-- `src/abci/` — private Unix socket server and protocol glue.
-- `protos/` — ABCI protobuf schemas shared by the Rust host and Python application.
-- `build_proto.py` — regenerates checked-in protobuf Python stubs under `src/`.
-- `scripts/` — repo-level validation and manual benchmark entrypoints.
-- `tests/` — unit, ABCI-method, integration, governance, tools, and system
-  coverage.
-- `docs/` — architecture notes, API surface, safety invariants, snapshots /
-  pruning model, governance, and backlog.
+    Commit, Query)
+  - `services/` — background services such as the simulator and BDS support
+  - `cli/` — backend and developer entrypoints around importable helpers
+  - `dashboard/` — the optional operator dashboard
+  - `tools/` — one-off upgrade data and state-patch payloads; put reusable code
+    in importable helpers under `src/xian/` instead
+- `src/abci/` — private Unix socket server and protocol glue
+- `malachite-node/` — Rust consensus host, transaction queue and client RPC
+- `native-app/` — the Rust application: replay, proposals, queries, simulation
+- `protos/` — ABCI schemas shared by the Rust host and the Python application;
+  `build_proto.py` regenerates the checked-in Python stubs
+- `scripts/` — validation and manual benchmark entrypoints
+- `tests/` — unit, ABCI-method, integration, governance, tools and system tests
+- `docs/` — architecture, API surface, safety invariants, snapshots and backlog
 
 ## Validation
 
-Preferred full validation entrypoint, used for releases:
+Full validation, used for releases:
 
 ```bash
 ./scripts/validate-release.sh
 ```
 
-It defaults to Python `3.14` (override with `XIAN_ABCI_VALIDATE_PYTHON`) and
-runs:
+It uses Python 3.14 by default (override with `XIAN_ABCI_VALIDATE_PYTHON`) and
+runs two scripts:
 
-- `./scripts/validate-repo.sh`, including protobuf regeneration and stale-stub
-  checks, lint, formatting, and the full node test suite (with the transaction
-  admission parity corpus, `tests/unit/test_admission_parity.py`)
-- `./scripts/validate-malachite.sh`, including Rust formatting, Clippy, and
-  tests for the locked Malachite node crate
+- `./scripts/validate-repo.sh` — protobuf regeneration and stale-stub checks,
+  lint, formatting and the full Python test suite, with the transaction
+  admission parity corpus (`tests/unit/test_admission_parity.py`)
+- `./scripts/validate-malachite.sh` — Rust formatting, Clippy and tests for the
+  locked Malachite node crate
+
+`./scripts/validate-replay.sh` checks the Rust application in `native-app/`.
+
+Full validation also needs sibling checkouts of `xian-contracts`, `xian-configs` and
+`xian-stack`.
 
 Faster local loops:
 
 ```bash
-UV_CACHE_DIR=/tmp/uv-cache uv run ruff check .
-UV_CACHE_DIR=/tmp/uv-cache uv run ruff format --check .
-UV_CACHE_DIR=/tmp/uv-cache uv run pytest
-UV_CACHE_DIR=/tmp/uv-cache uv run pytest tests/unit/test_node_setup.py
+uv run ruff check .
+uv run ruff format --check .
+uv run pytest
+uv run pytest tests/unit/test_node_setup.py
 ```
 
-Use a fresh BDS database or a snapshot matching the runtime schema.
-CI provisions PostgreSQL 18.7 for the BDS-backed paths. To mirror that locally, expose
-Postgres at `postgres://postgres:1234@localhost:5432/xian`.
-CI also runs admission and block replay against a fresh, non-editable install
-from `uv.lock`, alongside the editable development build.
+CI provides PostgreSQL 18.7 for the BDS tests. To mirror that, expose Postgres
+at `postgresql://postgres:1234@localhost:5432/xian`, with a fresh database or a
+snapshot that matches the runtime schema. CI also runs admission and block
+replay against a fresh, non-editable install from `uv.lock`.
 
 ## Related Docs
 
-- [AGENTS.md](AGENTS.md) — repo-specific guidance for AI agents and contributors
-- [docs/README.md](docs/README.md) — index of internal design notes
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — major components and dependency direction
-- [docs/BACKLOG.md](docs/BACKLOG.md) — open work and follow-ups
-- [docs/API.md](docs/API.md) — ABCI and helper API surface
-- [docs/SAFETY_INVARIANTS.md](docs/SAFETY_INVARIANTS.md) — invariants the runtime must preserve
-- [docs/SNAPSHOTS_AND_PRUNING.md](docs/SNAPSHOTS_AND_PRUNING.md) — snapshot, pruning, and BDS retention model
-- [docs/CHAIN_ASSETS.md](docs/CHAIN_ASSETS.md) — split between this repo and `xian-configs`
-- [docs/TIME_SEMANTICS.md](docs/TIME_SEMANTICS.md) — block-time and timestamp rules
-- [docs/Governance.md](docs/Governance.md) — on-chain governance behavior
+- [AGENTS.md](https://github.com/xian-technology/xian-abci/blob/main/AGENTS.md) — guidance for AI agents and contributors
+- [docs/README.md](https://github.com/xian-technology/xian-abci/blob/main/docs/README.md) — index of internal design notes
+- [docs/ARCHITECTURE.md](https://github.com/xian-technology/xian-abci/blob/main/docs/ARCHITECTURE.md) — components and dependency direction
+- [docs/BACKLOG.md](https://github.com/xian-technology/xian-abci/blob/main/docs/BACKLOG.md) — open work and follow-ups
+- [docs/API.md](https://github.com/xian-technology/xian-abci/blob/main/docs/API.md) — ABCI and helper API surface
+- [docs/SAFETY_INVARIANTS.md](https://github.com/xian-technology/xian-abci/blob/main/docs/SAFETY_INVARIANTS.md) — invariants the runtime must preserve
+- [docs/SNAPSHOTS_AND_PRUNING.md](https://github.com/xian-technology/xian-abci/blob/main/docs/SNAPSHOTS_AND_PRUNING.md) — snapshot, pruning and BDS retention model
+- [docs/CHAIN_ASSETS.md](https://github.com/xian-technology/xian-abci/blob/main/docs/CHAIN_ASSETS.md) — split between this repo and `xian-configs`
+- [docs/TIME_SEMANTICS.md](https://github.com/xian-technology/xian-abci/blob/main/docs/TIME_SEMANTICS.md) — block-time and timestamp rules
+- [docs/Governance.md](https://github.com/xian-technology/xian-abci/blob/main/docs/Governance.md) — on-chain governance behavior
+
+## License
+
+MIT, see [LICENSE](https://github.com/xian-technology/xian-abci/blob/main/LICENSE). Portions of the socket server come from
+[py-abci](https://github.com/davebryson/py-abci) under Apache 2.0; see
+[THIRD_PARTY_NOTICES.md](https://github.com/xian-technology/xian-abci/blob/main/THIRD_PARTY_NOTICES.md).

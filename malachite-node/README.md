@@ -7,7 +7,7 @@ contracts in the native VM and exposes its state machine over a versioned
 private Unix protocol. Build the Rust node and install the Xian application
 from the same revision.
 
-Use the [localnet commands](../../xian-stack/README.md) to create validator
+Use the [localnet commands](https://github.com/xian-technology/xian-stack/blob/main/docs/LOCALNET_E2E.md) to create validator
 keys and genesis, start the Rust node and application together, and stop the
 network. To build and test just this crate, run the following from the
 `xian-abci` repository.
@@ -418,4 +418,4 @@ Every predicate must match the same emitted event. Each matching transaction
 includes the complete receipt and `TxResult.matchedEventIndexes`, the zero-based
 positions in its contract event list. The optional synthetic state write event
 is excluded from this numbering. Each connection supports 32 subscriptions
-and requests up to 32 KiB. See the [query grammar](../../xian-docs-web/api/websockets.md#indexed-event-filters).
+and requests up to 32 KiB. See the [query grammar](https://docs.xian.technology/api/websockets#indexed-event-filters).
