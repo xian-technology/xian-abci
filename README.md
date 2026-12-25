@@ -125,7 +125,7 @@ pool needs the immutable release that network ran.
 - `src/xian/` — the application
   - `methods/` — ABCI request handlers (CheckTx, proposal checks, FinalizeBlock,
     Commit, Query)
-  - `services/` — background services such as the simulator and BDS support
+  - `services/` — BDS indexing and offline application snapshots
   - `cli/` — backend and developer entrypoints around importable helpers
   - `dashboard/` — the optional operator dashboard
   - `tools/` — one-off upgrade data and state-patch payloads; put reusable code

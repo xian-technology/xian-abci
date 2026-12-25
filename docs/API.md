@@ -22,6 +22,9 @@ These paths do not require BDS:
 - `/perf_status`
 - `/get/<state-key>`
 - `/evidence_policy`
+- `/retention_policy` adds the committed block hash and the verified index height to `/evidence_policy`.
+- `/protocol_status` returns the protocol of the next height, the next upgrade and whether this build supports them.
+- `/execution_schedule` returns the committed schedule of protocol upgrades.
 - `/get_next_nonce/<address>` returns the committed nonce plus one, or zero for a sender with no committed nonce.
 - `/contract_source/<name>`
 - `/contract_ir/<name>`
@@ -29,6 +32,7 @@ These paths do not require BDS:
 - `/contract_vars/<name>`
 - `/contract_info/<name>`
 - `/contracts/limit=<n>/offset=<n>/sort=<submitted_at|name>/order=<asc|desc>`
+- `/contracts_page/limit=<n>/after=<name>`
 - `/keys/<prefix>/limit=<n>/after_hex=<cursor>`
 
 Use `/get` and `/keys` for current raw application state. Use the contract
@@ -83,11 +87,17 @@ state:
 - `/validators_candidates`
 - `/validators_validator/<account>`
 - `/validators_pending_unbonds/<account>`
+- `/validators_pending_unbonds_page/<account>/limit=<n>/cursor=<unbond-id>`
 - `/validators_open_votes/limit=<n>/offset=<n>`
+- `/validators_open_votes_page/limit=<n>/cursor=<proposal-id>`
 - `/validators_vote/<proposal-id>`
 - `/validators_vote_records/<proposal-id>`
 - `/state_patch_bundles`
 - `/scheduled_state_patches/<height>`
+
+The `_page` routes read a bounded part of a large archive and return the cursor
+of the next page, or `null` on the last one. The plain routes refuse an archive
+they cannot read in one bounded lookup.
 
 ## Simulation
 
@@ -158,6 +168,7 @@ It does not authenticate callers.
 Event and contract-summary queries:
 
 - `/events`
+- `/event_page/<selector_hex>/limit=<n>/after_id=<event-id>`
 - `/recent_events`
 - `/events_for_tx/<hash>`
 - `/dex_candles/<market_id>` (`source=xian_pairs_v1` by default)
