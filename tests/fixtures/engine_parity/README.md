@@ -469,3 +469,8 @@ costs the work of its fields instead of the cube of their count, which lowers
 from that. FinalizeBlock returns a `SystemReceipt` in the 6 recorded system
 blocks, whose application hashes stay the same. Every status, event, error and
 other write is unchanged.
+
+A third capture covers that every deployment loads the module, also without a
+constructor. Four recorded deployments in `blocks_deploy.json` cost 2 or 3 chi
+more. Fees, rewards, balances and hashes follow from that. Every status, event,
+error and other write is unchanged.
