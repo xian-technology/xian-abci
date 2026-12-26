@@ -6,8 +6,21 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 ## Unreleased
 
+### Changed
+
+- The application refuses to start on a value of the wrong type in `xian.toml`
+  and names the setting. Until now `bds_enabled = "false"` switched the index on
+  and an unreadable `bds.port` became 5432.
+- The node logs its own warnings also without `RUST_LOG`.
+
+### Added
+
+- The node logs a warning when the application does not answer for ten seconds.
+
 ### Fixed
 
+- `node_info.version` in `/status` is the release of the node. It was 0.1.0 in
+  every release.
 - State patches can't write records only the node writes, such as the nonce of
   an account. A nonce that is no number could stop a proposer that still had a
   transaction of that account pending.

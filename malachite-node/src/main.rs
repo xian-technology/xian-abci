@@ -19,6 +19,7 @@ mod store;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
+use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
 #[command(version)]
@@ -135,9 +136,12 @@ fn decode_hash(value: &str) -> Result<[u8; 32], hex::FromHexError> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .init();
+    let filter = match std::env::var_os("RUST_LOG") {
+        Some(_) => EnvFilter::from_default_env(),
+        // The warnings of this node are for its operator, those of the engine are not.
+        None => EnvFilter::new("error,xian_malachite=warn"),
+    };
+    tracing_subscriber::fmt().with_env_filter(filter).init();
     let result = run(Args::parse()).await;
     // The application cannot run the next height: exit like it does, so a
     // supervisor sees the upgrade stop whichever process ends first.

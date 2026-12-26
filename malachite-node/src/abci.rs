@@ -19,6 +19,8 @@ const MAX_FRAME: usize = 96 * 1024 * 1024;
 pub(crate) const MAX_FINALIZE_RESPONSE: usize = i32::MAX as usize;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
+/// A call can wait as long as a block needs. Longer than this shows in the log.
+const SLOW_CALL: Duration = Duration::from_secs(10);
 
 pub struct Application {
     connection: Connection,
@@ -40,12 +42,25 @@ struct Connection {
     failed: bool,
 }
 
+/// Say when the application does not answer: the node waits, and nothing else shows it.
+async fn watched<T>(operation: &str, call: impl Future<Output = T>) -> T {
+    let mut call = std::pin::pin!(call);
+    let started = tokio::time::Instant::now();
+    if let Ok(reply) = timeout(SLOW_CALL, &mut call).await {
+        return reply;
+    }
+    tracing::warn!(operation, waited = ?started.elapsed(), "the application has not answered yet");
+    let reply = call.await;
+    tracing::warn!(operation, waited = ?started.elapsed(), "the application answered");
+    reply
+}
+
 macro_rules! methods {
     ($($method:ident: $variant:ident ($request:ty) -> $response:ty),* $(,)?) => {
         $(
             pub async fn $method(&mut self, req: $request) -> Result<$response> {
                 let started = Instant::now();
-                match self.call(request::Value::$variant(req)).await? {
+                match watched(stringify!($method), self.call(request::Value::$variant(req))).await? {
                     response::Value::$variant(value) => {
                         tracing::trace!(operation = stringify!($method), elapsed = ?started.elapsed(), "application exchange");
                         Ok(value)
@@ -314,6 +329,43 @@ fn closed(error: anyhow::Error) -> anyhow::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a slow answer leaves in the log.
+    fn logged(answer: Duration) -> String {
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(std::sync::Mutex::new(log.reopen().unwrap()))
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        let value = runtime.block_on(watched("finalize_block", async {
+            sleep(answer).await;
+            7
+        }));
+        assert_eq!(value, 7);
+        std::fs::read_to_string(log.path()).unwrap()
+    }
+
+    #[test]
+    fn an_application_that_does_not_answer_shows_in_the_log() {
+        let log = logged(Duration::from_secs(62));
+        assert!(
+            log.contains("WARN") && log.contains("the application has not answered yet"),
+            "{log}"
+        );
+        assert!(
+            log.contains("operation=\"finalize_block\" waited=10s"),
+            "{log}"
+        );
+        assert!(log.contains("the application answered"), "{log}");
+        assert!(log.contains("waited=62s"), "{log}");
+        assert_eq!(logged(Duration::from_millis(9_900)), "");
+    }
 
     #[tokio::test]
     async fn reads_length_delimited_response_from_one_persistent_connection() {

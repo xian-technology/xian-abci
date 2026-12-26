@@ -182,7 +182,7 @@ impl NodeStatus {
                 "id": self.node_id,
                 "moniker": self.moniker,
                 "network": self.chain_id,
-                "version": concat!("xian-malachite/", env!("CARGO_PKG_VERSION")),
+                "version": concat!("xian-malachite/", env!("XIAN_ABCI_VERSION")),
             },
             "sync_info": {
                 "catching_up": self.catching_up,

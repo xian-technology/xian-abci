@@ -1226,6 +1226,18 @@ async fn status_reports_the_application_protocol_schedule() {
 }
 
 #[tokio::test]
+async fn status_names_the_release_the_node_was_built_from() {
+    let status = call(Request::get("/status").body(Body::empty()).unwrap()).await;
+    let source = include_str!("../../../src/abci/__init__.py");
+    let version = status["result"]["node_info"]["version"].as_str().unwrap();
+    let release = version.strip_prefix("xian-malachite/").unwrap();
+    assert!(
+        source.contains(&format!("__version__ = \"{release}\"")),
+        "{version}"
+    );
+}
+
+#[tokio::test]
 async fn protocol_gauges_follow_the_application_schedule() {
     let output = read(metrics_router(Arc::new(upgrade_pending())), "/metrics").await;
     for line in [

@@ -115,8 +115,11 @@ every start it then waits until enough entries of `peers` are connected to form
 a quorum with it, counting all of them as validators of equal power. Consensus
 sends its first proposal and votes only once and repeats votes after five
 seconds, so messages sent to nobody could delay the first block by about eleven
-seconds. After three seconds the node starts anyway and logs a warning, which
-`RUST_LOG=xian_malachite=warn` shows.
+seconds. After three seconds the node starts anyway and logs a warning.
+
+The node logs its own warnings and the errors of the consensus engine. Set
+`RUST_LOG` to choose other levels. A call that the application does not answer
+within ten seconds shows as `the application has not answered yet`.
 
 A live proposal may be up to five seconds ahead of the receiving validator's
 clock. When a certified parent is already beyond that limit, a proposal may
