@@ -15,6 +15,8 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
   is no number, like the Python application. Before, it ended.
 - A node that can't read its fee policy or runtime features at startup exits
   with status 1 instead of 0.
+- `/bds_status` says that the index has an old format and has to be reset. Before,
+  it pointed to Postgres.
 
 ## 0.14.0 - 2026-12-25
 

@@ -903,12 +903,12 @@ class BDS:
         current_version = await self.db.fetchval(sql.select_schema_version()) if has_meta else None
         if current_version is None:
             if await self._managed_tables_present():
-                raise RuntimeError(
+                raise BdsHistoryError(
                     "BDS schema metadata is missing for existing tables; "
                     "reset BDS storage before starting the current runtime"
                 )
         elif str(current_version) != str(sql.SCHEMA_VERSION):
-            raise RuntimeError(
+            raise BdsHistoryError(
                 f"BDS schema version {current_version!r} does not match runtime schema "
                 f"version {sql.SCHEMA_VERSION}; reset BDS storage and reindex or import "
                 "a compatible BDS snapshot before starting the current runtime"
