@@ -36,6 +36,8 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 ### Fixed
 
+- The dashboard writes numbers in English like the rest of the page. In a German
+  browser block 1,234 was "1.234".
 - A voted `rebalance_interval` of any size can no longer stop the chain.
 - After all validators restart together, the first block usually takes less
   than three seconds instead of up to eleven.

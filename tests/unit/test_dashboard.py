@@ -2,6 +2,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import unittest
@@ -106,6 +107,7 @@ class DashboardTests(unittest.TestCase):
             capture_output=True,
             text=True,
             timeout=15,
+            env=os.environ | {"LC_ALL": "de_DE.UTF-8"},  # The numbers stay English.
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

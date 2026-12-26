@@ -513,7 +513,7 @@ function fmtBps(value){
   const n = Number(value);
   if(!Number.isFinite(n)) return escHtml(String(value));
   const percent = n / 100;
-  return n.toLocaleString()+" bps ("+percent.toLocaleString(undefined,{maximumFractionDigits:2})+"%)";
+  return n.toLocaleString("en-US")+" bps ("+percent.toLocaleString("en-US",{maximumFractionDigits:2})+"%)";
 }
 function escHtml(s){
   if(s === null || s === undefined) return "";
@@ -1415,7 +1415,7 @@ function renderHead(){
   if(focused) panel.querySelector('[data-copy-value="'+focused+'"]')?.focus({preventScroll:true});
   const card = document.querySelectorAll("#stats-row .stat")[0];
   if(card){
-    card.querySelector(".stat-value").textContent = latestHeight.toLocaleString();
+    card.querySelector(".stat-value").textContent = latestHeight.toLocaleString("en-US");
     card.querySelector(".stat-sub").textContent = timeAgo(lastBlockTime);
   }
 }
@@ -1465,7 +1465,7 @@ function renderOverview(status, net, ready, heightAtRequest){
   const peerDetail = net.listening == null ? "Unavailable" : net.listening ? "Listening" : "Not listening";
   const power = validator ? "Voting power "+validator.voting_power : status.signing ? "No active voting power" : "Role unavailable";
   $("stats-row").innerHTML =
-    stat("Block Height", latestHeight.toLocaleString(), timeAgo(lastBlockTime))+
+    stat("Block Height", latestHeight.toLocaleString("en-US"), timeAgo(lastBlockTime))+
     stat("Peers", net.n_peers, peerDetail)+
     stat("Node Role", nodeRole(status), power)+
     stat("Moniker", node.moniker, consensusVersion(node));
@@ -1680,7 +1680,7 @@ async function refreshMonitoring(){
 
 /* ── explorer block list ── */
 function blockCells(height, txCount, time, hash, proposer){
-  return `<td><a${navAttrs('block', height)}>${Number(height).toLocaleString()}</a></td>
+  return `<td><a${navAttrs('block', height)}>${Number(height).toLocaleString("en-US")}</a></td>
     <td>${escHtml(txCount || 0)}</td>
     <td>${fmtTime(time)}</td>
     <td>${escHtml(truncHash(hash,8))}</td>
@@ -1721,7 +1721,7 @@ async function loadExplorerBlocks(maxH){
   const canNext = maxH < latestHeight;
   html += `<div class="pagination">
     <button class="btn btn-ghost" ${canPrev?pageAttrs('blocks','prev'):"disabled"}>\u2190 Older</button>
-    <span class="page-info">${min.toLocaleString()} \u2013 ${maxH.toLocaleString()}</span>
+    <span class="page-info">${min.toLocaleString("en-US")} \u2013 ${maxH.toLocaleString("en-US")}</span>
     <button class="btn btn-ghost" ${canNext?pageAttrs('blocks','next'):"disabled"}>Newer \u2192</button>
   </div>`;
 
@@ -1767,7 +1767,7 @@ async function loadExplorerAddresses(){
   html += '</tbody></table>';
   html += '<div class="pagination">'+
     '<button class="btn btn-ghost" '+(payload.has_more ? pageAttrs('addresses','older') : 'disabled')+'>\u2190 Older</button>'+
-    '<span class="page-info">'+(explorerAddressesOffset + 1).toLocaleString()+' \u2013 '+(explorerAddressesOffset + items.length).toLocaleString()+'</span>'+
+    '<span class="page-info">'+(explorerAddressesOffset + 1).toLocaleString("en-US")+' \u2013 '+(explorerAddressesOffset + items.length).toLocaleString("en-US")+'</span>'+
     '<button class="btn btn-ghost" '+(explorerAddressesOffset > 0 ? pageAttrs('addresses','newer') : 'disabled')+'>Newer \u2192</button>'+
   '</div>';
   $("explorer-addresses").innerHTML = html;
@@ -1856,7 +1856,7 @@ async function loadExplorerEvents(){
   const count = items.length;
   html += '<div class="pagination">'+
     '<button class="btn btn-ghost" '+(count === EVENTS_PER_PAGE ? pageAttrs('events','older') : 'disabled')+'>\u2190 Older</button>'+
-    '<span class="page-info">'+(explorerEventsOffset + 1).toLocaleString()+' \u2013 '+(explorerEventsOffset + count).toLocaleString()+'</span>'+
+    '<span class="page-info">'+(explorerEventsOffset + 1).toLocaleString("en-US")+' \u2013 '+(explorerEventsOffset + count).toLocaleString("en-US")+'</span>'+
     '<button class="btn btn-ghost" '+(explorerEventsOffset > 0 ? pageAttrs('events','newer') : 'disabled')+'>Newer \u2192</button>'+
   '</div>';
   $("explorer-events").innerHTML = html;
@@ -1903,10 +1903,10 @@ async function viewBlock(height){
   const decodedTxs = data.decoded_txs||[];
   const txResults = (results.txs_results)||[];
 
-  let html = breadcrumb([{label:"Block #"+parseInt(hdr.height).toLocaleString()}]);
+  let html = breadcrumb([{label:"Block #"+parseInt(hdr.height).toLocaleString("en-US")}]);
 
   html += `<div class="card">
-    <div class="card-header">Block #${parseInt(hdr.height).toLocaleString()}</div>
+    <div class="card-header">Block #${parseInt(hdr.height).toLocaleString("en-US")}</div>
     <div class="card-body">
       <div class="data-row"><span class="data-key">Height</span><span class="data-val">${escHtml(hdr.height)}</span></div>
       <div class="data-row"><span class="data-key">Hash</span><span class="data-val">${escHtml(bid.hash)||"\u2014"}</span></div>
@@ -1951,9 +1951,9 @@ async function viewBlock(height){
   /* block navigation */
   const h = parseInt(hdr.height);
   html += '<div style="display:flex;justify-content:space-between;margin-top:8px">';
-  if(h > 1) html += `<button class="btn btn-ghost"${navAttrs('block', h-1)}>\u2190 Block ${(h-1).toLocaleString()}</button>`;
+  if(h > 1) html += `<button class="btn btn-ghost"${navAttrs('block', h-1)}>\u2190 Block ${(h-1).toLocaleString("en-US")}</button>`;
   else html += '<span></span>';
-  html += `<button class="btn btn-ghost"${navAttrs('block', h+1)}>Block ${(h+1).toLocaleString()} \u2192</button>`;
+  html += `<button class="btn btn-ghost"${navAttrs('block', h+1)}>Block ${(h+1).toLocaleString("en-US")} \u2192</button>`;
   html += '</div>';
 
   showDetail(html);
@@ -2190,7 +2190,7 @@ async function viewAddress(address, opts){
   html += '</tbody></table>';
   html += '<div class="pagination">'+
     '<button class="btn btn-ghost" '+(data.has_more ? pageAttrs('address','older') : 'disabled')+'>\u2190 Older</button>'+
-    '<span class="page-info">'+(explorerAddressOffset + 1).toLocaleString()+' \u2013 '+(explorerAddressOffset + transactions.length).toLocaleString()+'</span>'+
+    '<span class="page-info">'+(explorerAddressOffset + 1).toLocaleString("en-US")+' \u2013 '+(explorerAddressOffset + transactions.length).toLocaleString("en-US")+'</span>'+
     '<button class="btn btn-ghost" '+(explorerAddressOffset > 0 ? pageAttrs('address','newer') : 'disabled')+'>Newer \u2192</button>'+
   '</div>';
   html += '</div></div>';

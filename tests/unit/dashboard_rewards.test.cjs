@@ -106,6 +106,16 @@ test('shows native predecessor and execution roots without empty hash fields', a
     assert.doesNotMatch(html, /Consensus Hash|Data Hash|Last Commit Hash/);
 });
 
+test('writes block numbers in English whatever the language of the browser', async () => {
+    assert.equal((1234.5).toLocaleString(), '1.234,5', 'run with LC_ALL=de_DE.UTF-8');
+    const { element } = openExplorer('block/1234567', pathname => pathname.startsWith('/api/block/')
+        ? { block_id: {}, block: { header: { height: '1234567', last_block_id: {} } } }
+        : { height: '1234567' });
+    await nextTurn();
+    const html = element('explorer-detail').innerHTML;
+    for (const height of ['1,234,566', '1,234,567', '1,234,568']) assert.ok(html.includes(height), height);
+});
+
 function renderTransaction(receipt) {
     return renderExplorer(`tx/${'c'.repeat(64)}`, {
         height: '1',
