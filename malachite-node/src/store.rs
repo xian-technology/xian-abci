@@ -181,16 +181,22 @@ impl StoreIdentity {
     }
 }
 
+fn opening(path: &Path) -> String {
+    format!("opening the chain store {}", path.display())
+}
+
 impl Store {
     pub fn open_existing(dir: &Path) -> Result<Self> {
-        let database = Database::open(dir.join("chain.redb"))?;
+        let path = dir.join("chain.redb");
+        let database = Database::open(&path).with_context(|| opening(&path))?;
         require_format(&database.begin_read()?.open_table(STATE)?)?;
         Ok(Self(database, watch::Sender::new(0)))
     }
 
     pub fn open(dir: &Path) -> Result<Self> {
-        std::fs::create_dir_all(dir)?;
-        let db = Database::create(dir.join("chain.redb"))?;
+        let path = dir.join("chain.redb");
+        std::fs::create_dir_all(dir).with_context(|| opening(&path))?;
+        let db = Database::create(&path).with_context(|| opening(&path))?;
         let write = db.begin_write()?;
         {
             let mut meta = write.open_table(STATE)?;
