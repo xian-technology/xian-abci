@@ -16,6 +16,9 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 - WebSocket subscribers that vanished without closing no longer hold their
   connection for ever. The node sends a ping every 30 seconds and drops a
   client that answers neither of two.
+- A validator can reach its remote signer again when the network between them
+  was cut. A new session replaces one that was silent for 15 seconds, and the
+  node now sends the signer a sign of life every 5 seconds.
 
 ## 0.14.0 - 2026-12-25
 
