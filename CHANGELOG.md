@@ -6,6 +6,11 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 ## Unreleased
 
+### Fixed
+
+- A validator whose own block takes longer than its round to prepare skips that
+  round. Until now it stopped, and every restart stopped again.
+
 ## 0.14.0 - 2026-12-25
 
 ### Changed
