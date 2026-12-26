@@ -102,8 +102,8 @@ fn a_new_chain_starts_with_one_canonical_entry_this_build_implements() {
         refused(canonical.replacen("xvm-gas-8", "xvm-gas-9", 1)),
         format!(
             "the chain runs protocol 1 from height 1 with components this build does not \
-             implement; this build supports protocols {}; install a release that supports \
-             protocol 1",
+             implement; this build has its own components for protocols {}; install the \
+             release this chain was made for",
             crate::protocol::tests::supported()
         )
     );
