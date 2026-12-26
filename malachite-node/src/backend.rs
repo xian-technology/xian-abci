@@ -471,6 +471,7 @@ impl RpcBackend for Backend {
             .ok()
             .and_then(Result::ok)
             .ok_or_else(|| RpcError::unavailable("application is unavailable"))?;
+        self.ensure_read_published(app.last_block_height).await?;
         let chain = self
             .0
             .store
@@ -936,8 +937,7 @@ mod tests {
         let socket = home.path().join("abci.sock");
         let listener = tokio::net::UnixListener::bind(&socket).unwrap();
         tokio::spawn(async move {
-            for _ in 0..2 {
-                let (mut stream, _) = listener.accept().await.unwrap();
+            while let Ok((mut stream, _)) = listener.accept().await {
                 let invalid = invalid.clone();
                 tokio::spawn(async move {
                     while let Some(request) = frame(&mut stream).await {
@@ -954,6 +954,18 @@ mod tests {
                                     log: response.log,
                                     sender: "alice".into(),
                                     nonce: check.tx[1].into(),
+                                })
+                            }
+                            // The application has always committed height 1.
+                            wire::request::Value::Info(_) => {
+                                let info = wire::ResponseInfo {
+                                    last_block_height: 1,
+                                    last_block_app_hash: vec![9; 32],
+                                    ..Default::default()
+                                };
+                                wire::response::Value::Info(wire::ApplicationInfo {
+                                    info: Some(info),
+                                    ..Default::default()
                                 })
                             }
                             other => panic!("unexpected application frame: {other:?}"),
@@ -1018,10 +1030,26 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn rpc_reads_of_a_corrupted_block_fail_closed_and_count_as_rpc_failures() {
+    async fn a_node_stays_ready_while_it_publishes_a_block() {
         let (backend, _relayed, _home) = scripted_backend(Arc::default()).await;
         let (store, validators) = (&backend.0.store, backend.0.genesis.validators.clone());
-        let genesis = ChainState {
+        let genesis = genesis_state(&validators);
+        store.init(&genesis).unwrap();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp_nanos() as u64;
+        let mut block = crate::store::decided(1, now, None, Vec::new(), validators);
+        block.app_hash = vec![9; 32];
+        store.stage(&block, &[]).unwrap();
+        backend.update_progress(&genesis, false);
+        let publication = async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            store.complete(&genesis, &block, &[]).unwrap();
+        };
+        let (ready, ()) = tokio::join!(backend.readiness(), publication);
+        assert_eq!(ready.unwrap(), json!({"height": "1"}));
+    }
+
+    fn genesis_state(validators: &ValidatorSet) -> ChainState {
+        ChainState {
             domain: [0; 32],
             height: 0,
             time_nanos: 1,
@@ -1032,7 +1060,14 @@ mod tests {
             certificate: Bytes::new(),
             current_validators: validators.clone(),
             next_validators: validators.clone(),
-        };
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rpc_reads_of_a_corrupted_block_fail_closed_and_count_as_rpc_failures() {
+        let (backend, _relayed, _home) = scripted_backend(Arc::default()).await;
+        let (store, validators) = (&backend.0.store, backend.0.genesis.validators.clone());
+        let genesis = genesis_state(&validators);
         store.init(&genesis).unwrap();
         let txs = [b"tx".to_vec()];
         let mut block = crate::store::decided(1, 20, None, txs.to_vec(), validators);

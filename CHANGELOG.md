@@ -19,6 +19,8 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 - A validator can reach its remote signer again when the network between them
   was cut. A new session replaces one that was silent for 15 seconds, and the
   node now sends the signer a sign of life every 5 seconds.
+- `/ready` no longer answers 503 for a moment while a healthy node publishes a
+  block. It waits up to 500 ms, like the other reads.
 
 ## 0.14.0 - 2026-12-25
 
