@@ -10,3 +10,9 @@ in lib.rs. The existing Noise exchange runs inside TLS and must return the
 peer ID bound to the authenticated TLS public key. The two profiles advertise
 different protocol names. Recheck the swarm builder, the dependency tree and
 both directions of a real network on every Malachite or libp2p update.
+
+Xian also adds the silence limit in io.rs. The Malachite network layer pings
+each peer every 5 seconds but only logs a failed ping. A connection that
+delivers nothing for 20 seconds therefore ends here with an error, and the
+network layer dials the peer again. Compare the limit with the ping interval
+on every Malachite update.

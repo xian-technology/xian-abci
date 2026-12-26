@@ -22,6 +22,11 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 - `/ready` no longer answers 503 for a moment while a healthy node publishes a
   block. It waits up to 500 ms, like the other reads.
 - `/validators` names the height that a node does not have, like `/block`.
+- After a network outage the chain goes on within seconds. The node kept dead
+  connections open and waited for the next retransmission by the kernel, about
+  a minute more after 150 seconds. It now closes a consensus connection that
+  was silent for 20 seconds and, on Linux, a transaction relay whose peer
+  confirmed nothing for 30 seconds, and dials again.
 
 ## 0.14.0 - 2026-12-25
 
