@@ -57,7 +57,11 @@ from xian.execution_policy import PROTOCOL_STOP_EXIT_CODE, VM_EXECUTION_MODE
 from xian.genesis_builder import build_local_network_genesis
 from xian.state_export import export_state, import_state, load_exported_state
 from xian.state_root import exported_state_items, merkle_root_from_items
-from xian.utils.encoding import canonical_json_text, encode_transaction_bytes
+from xian.utils.encoding import (
+    canonical_json_text,
+    encode_transaction_bytes,
+    normalize_for_abci_json,
+)
 from xian.utils.state_patches import StatePatchManager
 
 SECOND = 1_000_000_000
@@ -612,18 +616,22 @@ class History:
             voter, "validators", "propose_vote", {"type_of_vote": kind, "arg": arg}, 400_000
         )
 
+    def patch_proposal(self, bundle):
+        rng = self.rng
+        kwargs = {
+            "patch_id": bundle.patch_id,
+            "bundle_hash": bundle.bundle_hash if rng.random() < 0.97 else "00" * 32,
+            "activation_height": bundle.activation_height,
+            "emergency": rng.random() < 0.9,
+        }
+        voter = rng.choice(self.validators)
+        return self.tx(voter, "governance", "propose_state_patch", kwargs, 400_000)
+
     def proposal(self):
         rng, voter = self.rng, self.rng.choice(self.validators)
         roll = rng.random()
         if roll < 0.35 and self.bundles:
-            bundle = rng.choice(self.bundles)
-            kwargs = {
-                "patch_id": bundle.patch_id,
-                "bundle_hash": bundle.bundle_hash if rng.random() < 0.97 else "00" * 32,
-                "activation_height": bundle.activation_height,
-                "emergency": rng.random() < 0.8,
-            }
-            return self.tx(voter, "governance", "propose_state_patch", kwargs, 400_000)
+            return self.patch_proposal(rng.choice(self.bundles))
         if roll < 0.55:
             from xian_vm_core import protocol_components
 
@@ -767,6 +775,8 @@ class History:
         ]
         weights, makers = zip(*kinds, strict=True)
         txs = self.votes() if self.height > 1 else self.funding()
+        if self.height == 2:  # in time for the first activation height
+            txs += [self.patch_proposal(item) for item in self.bundles if rng.random() < 0.8]
         for maker in rng.choices(makers, weights, k=rng.choice([0, 1, 3, 6, 10])):
             tx = maker()
             txs += self.extra + [tx]
@@ -782,6 +792,10 @@ class History:
 
     def patches(self, homes):
         rng = self.rng
+        # Patches, evidence and an epoch change often meet in this block.
+        self.meeting = rng.randint(8, max(9, self.blocks - 2))
+        member = self.validators[0].id
+        address = hashlib.sha256(bytes.fromhex(member)).hexdigest()[:40]
         changes = [
             ("validators.config:unbonding_period_days", [0, 1, 45, 106750]),
             ("validators.config:rebalance_interval", [1, 5, 0, -2, "3", " 4 ", "x", True, 2**70]),
@@ -791,14 +805,24 @@ class History:
                 {"tx_fee_mode": "paid_metered", "max_tx_chi": 950_000, "max_block_chi": 5_000_000},
             ]),
             ("chi_cost.S:value", [1, 500, 700]),
-            ("currency.balances:" + self.users[0].id, [5, {"__fixed__": "9.25"}, None]),
+            ("currency.balances:" + self.users[0].id, [5, {"__fixed__": "9.25"}, None, "x", True]),
             ("con_fuzz0.__source__", [LOGIC.replace("/ 3", "/ 7")]),
             ("con_new.__source__", [LOGIC]),
             ("con_fuzz1.notes:k", VALUES),
             ("validators.powers:" + self.validators[0].id, [1, 10, {"__fixed__": "2.7"}, "3"]),
             ("validators.active_validators", [[self.validators[0].id], [], "x", None]),
-            ("rewards.S:value", [[1, 0, 0, 0]]),
+            ("rewards.S:value", [[1, 0, 0, 0], "x"]),
             ("governance.metadata:emergency_patch_delay_blocks", [1]),
+            ("foundation.owner", ["", 5, "bad:acct"]),
+            ("validators.config:activation_delay_epochs", [0, "x", -1]),
+            ("validators.config:power_mode", ["equal", "stake_weighted", 5]),
+            ("validators.last_rebalance_epoch", [None, 0, "x", 2**70]),
+            ("validators.consensus_keys:" + address, [None, 5, "x", self.users[0].id]),
+            ("validators.jailed:" + member, [True, False, "x"]),
+            ("validators.total_shares:" + member, [0, "x", 10**60]),
+            ("validator_penalties.pending_head", [None, 1, 7, "x"]),
+            ("validator_penalties.time_anchor_head", [None]),
+            ("time_checkpoints.job_heights:1", [None, 1, 2**62]),
         ]  # fmt: skip
         documents = []
         for index in range(rng.randint(2, 5)):
@@ -807,7 +831,9 @@ class History:
                 {
                     "version": 1,
                     "patch_id": f"patch-{index}",
-                    "activation_height": rng.randint(8, max(9, self.blocks - 2)),
+                    "activation_height": rng.choice(
+                        [self.meeting, rng.randint(8, max(9, self.blocks - 2))]
+                    ),
                     "summary": rng.choice(["", "Größe 🧪"]),
                     "changes": [
                         {"key": key, "value": wide(rng.choice(values)), "comment": "c"}
@@ -828,7 +854,8 @@ class History:
 
     def evidence(self) -> list[Misbehavior]:
         rng = self.rng
-        if self.height < 3 or rng.random() < 0.75:
+        chance = 0.8 if self.height in (self.meeting - 1, self.meeting) else 0.25
+        if self.height < 3 or rng.random() >= chance:
             return []
         entries = []
         for _ in range(rng.randint(1, 3)):
@@ -1183,6 +1210,7 @@ class History:
                 self.compare_rows()
                 return
             await self.same("init_chain again", init_chain=request)
+            self.initial_rows = self.apps[0].rows()
             self.nanos = request.time.ToNanoseconds()
             self.parent = wire.Checkpoint(height=0, app_hash=reply.init_chain.app_hash)
             try:
@@ -1205,6 +1233,7 @@ class History:
             else:
                 await self.refuse_again()
             self.compare_rows()
+            self.compare_receipts()
         finally:
             for app in self.apps:
                 await app.kill()
@@ -1232,6 +1261,29 @@ class History:
                 await app.start()
             await self.same("info after a refusal", info=RequestInfo())
             await asyncio.gather(*[app.finish() for app in self.apps])
+
+    def compare_receipts(self):
+        """The receipts of the transactions and of the blocks name every change
+        of the state, with its last value. The index knows nothing else."""
+        reported = {}
+        for _, result in self.decided:
+            receipts = [json.loads(tx.data) for tx in result.tx_results]
+            for event in result.events:
+                receipts += [json.loads(item.value) for item in event.attributes]
+            for receipt in receipts:
+                for write in receipt.get("state", ()):
+                    reported[write["key"]] = write["value"]
+        before, after = self.initial_rows, self.apps[0].rows()
+        for raw in before.keys() | after.keys():
+            key = raw.decode()
+            if before.get(raw) == after.get(raw) or key.startswith(("__n.", "__latest_block")):
+                continue
+            stored = normalize_for_abci_json(decode(after.get(raw, b"null").decode()))
+            if key not in reported or reported[key] != stored:
+                raise Difference(
+                    f"no receipt has the last value of {key}: "
+                    f"{str(stored)[:300]} != {str(reported.get(key, 'nothing'))[:300]}"
+                )
 
     def compare_rows(self):
         python, native = [app.rows() for app in self.apps]
