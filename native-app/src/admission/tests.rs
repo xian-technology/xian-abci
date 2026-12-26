@@ -405,13 +405,18 @@ fn a_balance_that_is_no_number_pays_for_nothing() {
     let f = Fixture::new();
     let sender = hex::encode(SigningKey::from_bytes(&[1; 32]).verifying_key().to_bytes());
     f.put("chi_cost.S:value", json!(1000));
-    for value in [json!("x"), json!(true), json!([5]), json!({"a":5})] {
-        f.put(&format!("currency.balances:{sender}"), value);
+    let refusal = || {
         let batch = Batch::for_chain(&f.view, "local").unwrap();
         let refused = batch.check_tx(&wire(1, 0, 250), false).unwrap();
         assert_eq!(refused.code, 1);
+        refused.log
+    };
+    let missing = refusal();
+    assert!(missing.contains("balance cannot cover"), "{missing}");
+    for value in [json!("x"), json!(true), json!([5]), json!({"a":5})] {
+        f.put(&format!("currency.balances:{sender}"), value);
         assert_eq!(
-            refused.log,
+            refusal(),
             "TransactionException: Sender balance is not a number."
         );
     }
