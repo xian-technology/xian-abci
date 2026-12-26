@@ -73,6 +73,9 @@ This file records the runtime properties that must hold before an
   queue whose head has no job. Repairs to the queue stay possible. The same
   holds for the staking clock queue (`validator_penalties.time_anchor_head` and
   the job it names).
+- Keys that start with `__` are records of the node, such as the nonces
+  (`__n.<sender>:`). A node refuses to load a state patch bundle that writes or
+  deletes one, except the fee policy, the chi minimums and the runtime features.
 - A runtime feature (`__runtime_features.<feature>`) is chain state, read on
   every contract preparation and deployment, never from a node-local copy. A
   governed state patch may switch a supported feature on or off, but only to a
