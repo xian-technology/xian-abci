@@ -10,6 +10,9 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 - A validator whose own block takes longer than its round to prepare skips that
   round. Until now it stopped, and every restart stopped again.
+- A node accepts transactions again after its application closed the check
+  connection because of an internal error. Until now every submission failed
+  until the node was restarted.
 
 ## 0.14.0 - 2026-12-25
 

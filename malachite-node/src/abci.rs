@@ -26,7 +26,10 @@ pub struct Application {
 }
 
 /// A dedicated stream with no consensus operations.
-pub struct Admission(Connection);
+pub struct Admission {
+    connection: Connection,
+    socket: PathBuf,
+}
 
 pub struct ReadApplication {
     socket: PathBuf,
@@ -92,13 +95,10 @@ impl Application {
     }
 
     pub async fn admission(&self) -> Result<Admission> {
-        let connection = timeout(OPEN_TIMEOUT, async {
-            let stream = UnixStream::connect(&self.socket).await?;
-            Connection::open(stream, wire::Role::Admission).await
+        Ok(Admission {
+            connection: Admission::open(&self.socket).await?,
+            socket: self.socket.clone(),
         })
-        .await
-        .context("timed out opening the application admission connection")??;
-        Ok(Admission(connection))
     }
 
     pub fn reader(&self) -> ReadApplication {
@@ -149,8 +149,25 @@ impl Application {
 }
 
 impl Admission {
+    async fn open(socket: &Path) -> Result<Connection> {
+        timeout(OPEN_TIMEOUT, async {
+            let stream = UnixStream::connect(socket).await?;
+            Connection::open(stream, wire::Role::Admission).await
+        })
+        .await
+        .context("timed out opening the application admission connection")?
+    }
+
+    /// The application closes this stream after an internal error. A check only
+    /// reads, so it is repeated once on a new stream.
     async fn call(&mut self, value: request::Value) -> Result<response::Value> {
-        self.0.call(value).await
+        let request = wire::Request { value: Some(value) };
+        let reply = self.connection.send(&request).await;
+        if !self.connection.failed {
+            return reply;
+        }
+        self.connection = Self::open(&self.socket).await?;
+        self.connection.send(&request).await
     }
 
     methods! {
@@ -206,8 +223,11 @@ impl Connection {
     }
 
     async fn call(&mut self, value: request::Value) -> Result<response::Value> {
+        self.send(&wire::Request { value: Some(value) }).await
+    }
+
+    async fn send(&mut self, request: &wire::Request) -> Result<response::Value> {
         ensure!(!self.failed, "application transport failed earlier");
-        let request = wire::Request { value: Some(value) };
         ensure!(
             request.encoded_len() <= MAX_FRAME,
             "application request exceeds frame limit"
@@ -228,7 +248,7 @@ impl Connection {
         }
     }
 
-    async fn exchange(&mut self, request: wire::Request) -> Result<wire::Response> {
+    async fn exchange(&mut self, request: &wire::Request) -> Result<wire::Response> {
         self.stream
             .write_all(&request.encode_length_delimited_to_vec())
             .await?;
@@ -408,6 +428,53 @@ mod tests {
                 .to_string()
                 .contains("transport failed earlier")
         );
+    }
+
+    #[tokio::test]
+    async fn admission_continues_after_the_application_closes_its_stream() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("app.sock");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        // Each stream answers one check. The bytes `bad` close it instead.
+        async fn answer(stream: UnixStream) -> Result<()> {
+            let mut peer = Connection {
+                stream,
+                failed: false,
+            };
+            for _ in 0..2 {
+                let mut frame = vec![0; peer.read_length(MAX_FRAME).await?];
+                peer.stream.read_exact(&mut frame).await?;
+                let value = match wire::Request::decode(&frame[..])?.value {
+                    Some(request::Value::Open(open)) => response::Value::Open(open),
+                    Some(request::Value::CheckTx(check)) if check.tx != b"bad" => {
+                        response::Value::CheckTx(wire::ResponseCheckTx::default())
+                    }
+                    _ => break,
+                };
+                let reply = wire::Response { value: Some(value) };
+                let reply = reply.encode_length_delimited_to_vec();
+                peer.stream.write_all(&reply).await?;
+            }
+            Ok(())
+        }
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(answer(stream));
+            }
+        });
+        let mut admission = Application::connect(&path)
+            .await
+            .unwrap()
+            .admission()
+            .await
+            .unwrap();
+        for tx in [b"one", b"two", b"bad", b"six", b"ten"] {
+            let check = wire::RequestCheckTx {
+                tx: tx.to_vec(),
+                ..Default::default()
+            };
+            assert_eq!(admission.check_tx(check).await.is_ok(), tx != b"bad");
+        }
     }
 
     async fn error_reply(error: &str) -> anyhow::Error {
