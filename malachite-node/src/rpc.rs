@@ -201,6 +201,7 @@ struct Rpc<B> {
     block_reads: Semaphore,
     publishers: Semaphore,
     subscribers: Arc<Semaphore>,
+    ping_interval: Duration,
 }
 
 impl<B: RpcBackend> Rpc<B> {
@@ -215,6 +216,7 @@ impl<B: RpcBackend> Rpc<B> {
             block_reads: Semaphore::new(MAX_BLOCK_READS),
             publishers: Semaphore::new(events::MAX_PUBLISHERS),
             subscribers: Arc::new(Semaphore::new(events::MAX_CONNECTIONS)),
+            ping_interval: events::PING_INTERVAL,
         }
     }
 

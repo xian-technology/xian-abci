@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::response::{IntoResponse, Response};
+use tokio::time::{Instant, interval_at};
 
 use super::event_filter::Filter;
 use super::*;
@@ -14,6 +15,9 @@ const MAX_SUBSCRIPTIONS: usize = 32;
 const MAX_REQUEST_BYTES: usize = 32 * 1024;
 const MAX_LAG_BLOCKS: u64 = 64;
 pub(super) const SEND_TIMEOUT: Duration = Duration::from_secs(2);
+/// A client that answers neither of two pings has vanished. Without them, one
+/// whose filter never matches would keep its connection for ever.
+pub(super) const PING_INTERVAL: Duration = Duration::from_secs(30);
 
 pub(super) async fn upgrade<B: RpcBackend>(
     State(rpc): State<Arc<Rpc<B>>>,
@@ -45,6 +49,8 @@ async fn serve<B: RpcBackend>(rpc: &Rpc<B>, socket: &mut WebSocket) -> Result<()
     let mut commits = rpc.backend.committed_heights();
     let mut subscriptions = BTreeMap::new();
     let mut cursor = 0;
+    let mut pings = interval_at(Instant::now() + rpc.ping_interval, rpc.ping_interval);
+    let mut unanswered = 0;
     let chain_id = rpc.backend.status().await?.chain_id;
 
     loop {
@@ -73,18 +79,28 @@ async fn serve<B: RpcBackend>(rpc: &Rpc<B>, socket: &mut WebSocket) -> Result<()
         }
 
         tokio::select! {
-            message = socket.recv() => match message {
-                Some(Ok(Message::Text(text))) => {
-                    let was_empty = subscriptions.is_empty();
-                    let height = *commits.borrow();
-                    command(socket, &text, &mut subscriptions, height).await?;
-                    if was_empty {
-                        cursor = height;
+            message = socket.recv() => {
+                unanswered = 0;
+                match message {
+                    Some(Ok(Message::Text(text))) => {
+                        let was_empty = subscriptions.is_empty();
+                        let height = *commits.borrow();
+                        command(socket, &text, &mut subscriptions, height).await?;
+                        if was_empty {
+                            cursor = height;
+                        }
                     }
+                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return Ok(()),
+                    _ => {}
                 }
-                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return Ok(()),
-                _ => {}
-            },
+            }
+            _ = pings.tick() => {
+                if unanswered == 2 {
+                    return Err(RpcError::unavailable("event subscriber stopped answering"));
+                }
+                unanswered += 1;
+                send(socket, Message::Ping(Default::default())).await?;
+            }
             changed = committed::next_commit(&mut commits) => changed?,
         }
     }
@@ -224,7 +240,11 @@ async fn send_reply(
         let (_, Json(body)) = reply(id, result);
         body.to_string()
     };
-    timeout(SEND_TIMEOUT, socket.send(Message::Text(text.into())))
+    send(socket, Message::Text(text.into())).await
+}
+
+async fn send(socket: &mut WebSocket, message: Message) -> Result<(), RpcError> {
+    timeout(SEND_TIMEOUT, socket.send(message))
         .await
         .map_err(|_| RpcError::unavailable("websocket send timed out"))?
         .map_err(|_| RpcError::unavailable("websocket is closed"))

@@ -13,6 +13,9 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 - A node accepts transactions again after its application closed the check
   connection because of an internal error. Until now every submission failed
   until the node was restarted.
+- WebSocket subscribers that vanished without closing no longer hold their
+  connection for ever. The node sends a ping every 30 seconds and drops a
+  client that answers neither of two.
 
 ## 0.14.0 - 2026-12-25
 
