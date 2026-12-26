@@ -17,6 +17,25 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
   with status 1 instead of 0.
 - `/bds_status` says that the index has an old format and has to be reset. Before,
   it pointed to Postgres.
+- A validator whose own block takes longer than its round to prepare skips that
+  round. Until now it stopped, and every restart stopped again.
+- A node accepts transactions again after its application closed the check
+  connection because of an internal error. Until now every submission failed
+  until the node was restarted.
+- WebSocket subscribers that vanished without closing no longer hold their
+  connection for ever. The node sends a ping every 30 seconds and drops a
+  client that answers neither of two.
+- A validator can reach its remote signer again when the network between them
+  was cut. A new session replaces one that was silent for 15 seconds, and the
+  node now sends the signer a sign of life every 5 seconds.
+- `/ready` no longer answers 503 for a moment while a healthy node publishes a
+  block. It waits up to 500 ms, like the other reads.
+- `/validators` names the height that a node does not have, like `/block`.
+- After a network outage the chain goes on within seconds. The node kept dead
+  connections open and waited for the next retransmission by the kernel, about
+  a minute more after 150 seconds. It now closes a consensus connection that
+  was silent for 20 seconds and, on Linux, a transaction relay whose peer
+  confirmed nothing for 30 seconds, and dials again.
 
 ## 0.14.0 - 2026-12-25
 

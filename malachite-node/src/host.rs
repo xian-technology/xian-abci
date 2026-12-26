@@ -416,8 +416,11 @@ impl Host {
                         height == self.height(),
                         "Malachite requested an unexpected proposal height"
                     );
-                    let (id, mut part) = self.build_part(round).await?;
+                    let (id, part) = self.build_part(round).await?;
                     let _ = reply.send(LocallyProposedValue::new(height, round, id));
+                    let Some(mut part) = part else {
+                        continue;
+                    };
                     // Re-streams and subsequent rounds always have the canonical full value.
                     if round == Round::ZERO
                         && let Some(data) = self.backend.cache().compact(&part.block, id)
@@ -529,15 +532,16 @@ impl Host {
         Ok(proposals)
     }
 
-    async fn build_part(&mut self, round: Round) -> Result<(BlockId, ProposalPart)> {
+    /// Without a part the node abstains from its proposal.
+    async fn build_part(&mut self, round: Round) -> Result<(BlockId, Option<ProposalPart>)> {
         let signer = self
             .signer
             .as_ref()
             .context("replica cannot propose a block")?;
         let round_number = round.as_u32().context("missing proposal round")?;
         let height = self.height();
-        if let Some(existing) = self.backend.store().local_part(height.0, round_number)? {
-            return Ok(existing);
+        if let Some((id, part)) = self.backend.store().local_part(height.0, round_number)? {
+            return Ok((id, Some(part)));
         }
         let (id, part) = sign_local_part(
             self.backend.store(),
@@ -548,12 +552,16 @@ impl Host {
             self.prepare_block(),
         )
         .await?;
-        block_in_place(|| {
-            self.backend
-                .store()
-                .save_part(&part, id, Some(round_number))
-        })?;
-        self.checked.insert(id, (round, Validity::Valid));
+        if let Some(part) = &part {
+            block_in_place(|| self.backend.store().save_part(part, id, Some(round_number)))?;
+            self.checked.insert(id, (round, Validity::Valid));
+        } else {
+            // Only this validator can sign a part for its own round.
+            ensure!(
+                self.checked.values().all(|(checked, _)| *checked != round),
+                "another node proposes with the key of this validator"
+            );
+        }
         Ok((id, part))
     }
 
@@ -888,7 +896,7 @@ async fn sign_local_part(
     round: u32,
     proposer: Address,
     prepare: impl Future<Output = Result<(BlockId, Bytes)>>,
-) -> Result<(BlockId, ProposalPart)> {
+) -> Result<(BlockId, Option<ProposalPart>)> {
     // The signer can commit its watermark before we receive its reply. Keep
     // the exact validated bytes so a restart never proposes a different clock,
     // transaction list or evidence for the same signing slot.
@@ -900,14 +908,25 @@ async fn sign_local_part(
             prepared
         }
     };
-    let part = signer
-        .sign_part(height, Round::new(round), Round::Nil, proposer, block)
-        .await?;
+    let round = Round::new(round);
+    let signed = signer.sign_part(height, round, Round::Nil, proposer, block);
+    let part = match signed.await {
+        Ok(part) => Some(part),
+        // The engine abstains in the same way when a vote is refused. A block
+        // that took longer than its round is refused, because the node has
+        // already voted in that round.
+        Err(error) => {
+            tracing::error!(%height, %round, %error, "failed to sign own block, abstaining");
+            None
+        }
+    };
     Ok((id, part))
 }
 
 #[cfg(test)]
 mod tests {
+    use malachitebft_app_channel::app::types::core::NilOrVal;
+
     use super::*;
     use crate::consensus::{PrivateKey, Validator, ValidatorSet};
 
@@ -1013,14 +1032,25 @@ mod tests {
         };
         let (store, signer) = open(true);
         assert!(store.local_part(1, 0).unwrap().is_none());
-        assert!(store.local_draft(1, 1).is_err());
-        assert!(store.local_draft(2, 0).is_err());
+        assert!(store.local_draft(1, 1).unwrap().is_none());
+        assert!(store.local_draft(2, 0).unwrap().is_none());
         let retry = sign_local_part(&store, &signer, Height(1), 0, proposer, prepare(20))
             .await
             .unwrap();
         assert_eq!(retry, first);
-        store.save_part(&retry.1, retry.0, Some(0)).unwrap();
-        assert_eq!(store.local_part(1, 0).unwrap(), Some(first));
+        let part = retry.1.unwrap();
+        store.save_part(&part, retry.0, Some(0)).unwrap();
+        assert_eq!(store.local_part(1, 0).unwrap(), Some((retry.0, part)));
         assert!(store.local_draft(1, 0).unwrap().is_none());
+        drop((store, signer));
+
+        // This block was ready only after the node had voted in its round.
+        let (store, signer) = open(true);
+        let vote = XianContext.new_prevote(Height(1), Round::new(4), NilOrVal::Nil, proposer);
+        signer.sign_vote(vote).await.unwrap();
+        let late = sign_local_part(&store, &signer, Height(1), 4, proposer, prepare(30));
+        assert!(late.await.unwrap().1.is_none());
+        let next = sign_local_part(&store, &signer, Height(1), 8, proposer, prepare(40));
+        assert_eq!(next.await.unwrap().1.unwrap().round, Round::new(8));
     }
 }

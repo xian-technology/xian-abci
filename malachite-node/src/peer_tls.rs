@@ -328,6 +328,7 @@ pub(crate) mod tests {
         upgrade::{InboundConnectionUpgrade, OutboundConnectionUpgrade},
     };
     use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
         time::{Duration, timeout},
     };
@@ -445,19 +446,57 @@ pub(crate) mod tests {
         assert!(matches!(sent,Err(e) if e.to_string()=="unexpected relay identity"));
     }
 
+    type Consensus<T> = Result<(PeerId, libp2p_noise::Output<T>), libp2p_noise::Error>;
+    type Wire = libp2p_noise::xian::Stream<Compat<tokio::io::DuplexStream>>;
+
+    /// Two ends with the TLS key pinned to `peer(1)`; `network` is the inner identity.
+    async fn consensus_link(network: &Keypair) -> (Consensus<Wire>, Consensus<Wire>) {
+        static INSTALLED: std::sync::Once = std::sync::Once::new();
+        INSTALLED.call_once(|| {
+            let profile = profile(1, 1, 8, "xian-consensus-v1");
+            libp2p_noise::xian::install_consensus(Some(profile)).unwrap();
+        });
+        let config = libp2p_noise::Config::new(network).unwrap();
+        let name = "/xian/tls-noise/1";
+        assert_eq!(config.protocol_info().collect::<Vec<_>>(), [name]);
+        let (a, b) = tokio::io::duplex(64 * 1024);
+        tokio::join!(
+            config.clone().upgrade_outbound(a.compat(), name),
+            config.upgrade_inbound(b.compat(), name)
+        )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_consensus_peer_that_falls_silent_is_dropped() {
+        let network = Keypair::ed25519_from_bytes([1; 32]).unwrap();
+        let (outbound, inbound) = consensus_link(&network).await;
+        let mut local = outbound.unwrap().1.compat();
+        let mut remote = inbound.unwrap().1.compat();
+        // The engine pings each peer every 5 seconds, so a live one is never silent.
+        let pings = async {
+            for _ in 0..20 {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                remote.write_all(b"x").await.unwrap();
+                remote.flush().await.unwrap();
+            }
+        };
+        let mut received = [0; 20];
+        let (read, ()) = tokio::join!(local.read_exact(&mut received), pings);
+        read.expect("a live peer keeps its connection");
+        // Nothing arrives any more, but the connection was never closed.
+        let read = timeout(Duration::from_secs(60), local.read_u8()).await;
+        let error = read
+            .expect("a silent peer keeps its connection")
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        drop(remote);
+    }
+
     #[tokio::test]
     async fn consensus_refuses_noise_id_different_from_tls_binding() {
         // Simulate two endpoints offering the same TLS key with a different
         // inner network identity. Both sides must independently reject it.
-        libp2p_noise::xian::install_consensus(Some(profile(1, 1, 8, "xian-consensus-v1"))).unwrap();
-        let config = libp2p_noise::Config::new(&Keypair::generate_ed25519()).unwrap();
-        let name = "/xian/tls-noise/1";
-        assert_eq!(config.protocol_info().collect::<Vec<_>>(), [name]);
-        let (a, b) = tokio::io::duplex(64 * 1024);
-        let (outbound, inbound) = tokio::join!(
-            config.clone().upgrade_outbound(a.compat(), name),
-            config.upgrade_inbound(b.compat(), name)
-        );
+        let (outbound, inbound) = consensus_link(&Keypair::generate_ed25519()).await;
         for result in [outbound, inbound] {
             assert!(
                 matches!(result,Err(libp2p_noise::Error::Io(e)) if e.to_string().contains("Noise identity differs"))

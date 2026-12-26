@@ -464,6 +464,39 @@ async fn websocket_publishes_new_commits_to_existing_clients_in_subscription_ord
     server.abort();
 }
 
+#[tokio::test]
+async fn a_subscriber_that_stops_answering_frees_its_connection() {
+    let chain = TestChain {
+        commits: Some(watch::Sender::new(9)),
+        ..TestChain::default()
+    };
+    let rpc = Arc::new(Rpc {
+        ping_interval: Duration::from_millis(100),
+        ..Rpc::new(Arc::new(chain))
+    });
+    let service = Router::new()
+        .route("/websocket", get(events::upgrade::<TestChain>))
+        .with_state(rpc.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/websocket", listener.local_addr().unwrap());
+    let server = tokio::spawn(axum::serve(listener, service).into_future());
+    let (_vanished, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    let (mut quiet, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+
+    // Reading a ping answers it. The quiet client never sends anything else.
+    let listening = timeout(Duration::from_secs(2), async {
+        while let Some(Ok(message)) = quiet.next().await {
+            assert!(message.is_ping(), "{message:?}");
+        }
+    });
+    assert!(listening.await.is_err(), "a listening client was dropped");
+    assert_eq!(
+        rpc.subscribers.available_permits(),
+        events::MAX_CONNECTIONS - 1
+    );
+    server.abort();
+}
+
 async fn socket_reply(
     socket: &mut (impl StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin),
 ) -> Value {
@@ -693,6 +726,7 @@ async fn async_broadcast_returns_before_admission_and_respects_backpressure() {
         block_reads: Semaphore::new(MAX_BLOCK_READS),
         publishers: Semaphore::new(events::MAX_PUBLISHERS),
         subscribers: Arc::new(Semaphore::new(events::MAX_CONNECTIONS)),
+        ping_interval: events::PING_INTERVAL,
     };
     let params = json!({"tx": BASE64.encode("next")});
     let params = params.as_object().unwrap();

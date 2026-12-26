@@ -362,17 +362,15 @@ impl Backend {
         })
     }
 
-    fn validator_set(&self, height: Option<u64>) -> Result<(u64, ValidatorSet)> {
+    fn validator_set(&self, height: Option<u64>) -> Result<Option<(u64, ValidatorSet)>> {
         let state = self.0.store.state()?.context("missing initialized chain")?;
         match height {
             Some(height) if height != 0 && height <= state.height => {
-                let block = self
-                    .decision_at(Some(height))?
-                    .context("unknown validator height")?;
-                Ok((height, block.validators))
+                let block = self.decision_at(Some(height))?;
+                Ok(block.map(|block| (height, block.validators)))
             }
-            Some(height) if height > state.height + 1 => anyhow::bail!("unknown validator height"),
-            _ => Ok((state.height + 1, state.current_validators)),
+            Some(height) if height > state.height + 1 => Ok(None),
+            _ => Ok(Some((state.height + 1, state.current_validators))),
         }
     }
 
@@ -471,6 +469,7 @@ impl RpcBackend for Backend {
             .ok()
             .and_then(Result::ok)
             .ok_or_else(|| RpcError::unavailable("application is unavailable"))?;
+        self.ensure_read_published(app.last_block_height).await?;
         let chain = self
             .0
             .store
@@ -617,8 +616,12 @@ impl RpcBackend for Backend {
         page: usize,
         per_page: usize,
     ) -> Result<Value, RpcError> {
-        let (height, set) =
-            tokio::task::block_in_place(|| self.validator_set(height)).map_err(internal)?;
+        let (height, set) = tokio::task::block_in_place(|| self.validator_set(height))
+            .map_err(internal)?
+            .ok_or_else(|| {
+                let height = height.unwrap_or_default();
+                RpcError::backend(format!("validators ({height}) not found"))
+            })?;
         let validators: Vec<_> = set
             .validators()
             .iter()
@@ -936,8 +939,7 @@ mod tests {
         let socket = home.path().join("abci.sock");
         let listener = tokio::net::UnixListener::bind(&socket).unwrap();
         tokio::spawn(async move {
-            for _ in 0..2 {
-                let (mut stream, _) = listener.accept().await.unwrap();
+            while let Ok((mut stream, _)) = listener.accept().await {
                 let invalid = invalid.clone();
                 tokio::spawn(async move {
                     while let Some(request) = frame(&mut stream).await {
@@ -954,6 +956,18 @@ mod tests {
                                     log: response.log,
                                     sender: "alice".into(),
                                     nonce: check.tx[1].into(),
+                                })
+                            }
+                            // The application has always committed height 1.
+                            wire::request::Value::Info(_) => {
+                                let info = wire::ResponseInfo {
+                                    last_block_height: 1,
+                                    last_block_app_hash: vec![9; 32],
+                                    ..Default::default()
+                                };
+                                wire::response::Value::Info(wire::ApplicationInfo {
+                                    info: Some(info),
+                                    ..Default::default()
                                 })
                             }
                             other => panic!("unexpected application frame: {other:?}"),
@@ -1018,10 +1032,26 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn rpc_reads_of_a_corrupted_block_fail_closed_and_count_as_rpc_failures() {
+    async fn a_node_stays_ready_while_it_publishes_a_block() {
         let (backend, _relayed, _home) = scripted_backend(Arc::default()).await;
         let (store, validators) = (&backend.0.store, backend.0.genesis.validators.clone());
-        let genesis = ChainState {
+        let genesis = genesis_state(&validators);
+        store.init(&genesis).unwrap();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp_nanos() as u64;
+        let mut block = crate::store::decided(1, now, None, Vec::new(), validators);
+        block.app_hash = vec![9; 32];
+        store.stage(&block, &[]).unwrap();
+        backend.update_progress(&genesis, false);
+        let publication = async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            store.complete(&genesis, &block, &[]).unwrap();
+        };
+        let (ready, ()) = tokio::join!(backend.readiness(), publication);
+        assert_eq!(ready.unwrap(), json!({"height": "1"}));
+    }
+
+    fn genesis_state(validators: &ValidatorSet) -> ChainState {
+        ChainState {
             domain: [0; 32],
             height: 0,
             time_nanos: 1,
@@ -1032,7 +1062,14 @@ mod tests {
             certificate: Bytes::new(),
             current_validators: validators.clone(),
             next_validators: validators.clone(),
-        };
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rpc_reads_of_a_corrupted_block_fail_closed_and_count_as_rpc_failures() {
+        let (backend, _relayed, _home) = scripted_backend(Arc::default()).await;
+        let (store, validators) = (&backend.0.store, backend.0.genesis.validators.clone());
+        let genesis = genesis_state(&validators);
         store.init(&genesis).unwrap();
         let txs = [b"tx".to_vec()];
         let mut block = crate::store::decided(1, 20, None, txs.to_vec(), validators);
@@ -1057,6 +1094,8 @@ mod tests {
         assert_eq!(Reader::Rpc.failures() - failures, 4);
         // Only integrity failures count: a missing block is not one.
         assert!(backend.block(Some(2)).await.unwrap().is_none());
+        let unknown = backend.validators(Some(3), 1, 1).await.unwrap_err();
+        assert!(format!("{unknown:?}").contains("validators (3) not found"));
         assert_eq!(Reader::Rpc.failures() - failures, 4);
     }
 

@@ -139,3 +139,7 @@ version = "0.10"
 [dependencies.tokio-util]
 version = "0.7"
 features = ["rt"]
+
+[dependencies.tokio]
+version = "1"
+features = ["time"]

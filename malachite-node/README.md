@@ -212,7 +212,9 @@ The RPC listener bounds the file handles and memory its clients can hold:
   `committed_blocks`), of which four read at the same time. A request that
   finds every slot taken gets a retryable `too many pending committed block
   requests` error.
-- 64 WebSocket connections, of which eight receive a block at the same time.
+- 64 WebSocket connections, of which eight receive a block at the same time. The
+  node sends a ping every 30 seconds and drops a client that answers neither of
+  two.
 
 Public application reads use separate bounded sessions so they can close or
 wait on an indexer independently of consensus. The RPC only returns

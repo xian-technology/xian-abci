@@ -216,6 +216,10 @@ async fn connect_peer(
 ) -> io::Result<impl AsyncReadExt + AsyncWriteExt + Unpin> {
     let stream = TcpStream::connect(peer).await?;
     stream.set_nodelay(true)?;
+    // The receiver has nothing to say, so only the kernel notices that it is gone.
+    // By default it waits for minutes, also after the network is back.
+    #[cfg(target_os = "linux")]
+    rustix::net::sockopt::set_tcp_user_timeout(&stream, IO_TIMEOUT.as_millis() as u32)?;
     let mut stream = link.connect(stream, peer).await?;
     write_hello(&mut stream, link.domain).await?;
     read_hello(&mut stream, link.domain).await?;

@@ -181,16 +181,22 @@ impl StoreIdentity {
     }
 }
 
+fn opening(path: &Path) -> String {
+    format!("opening the chain store {}", path.display())
+}
+
 impl Store {
     pub fn open_existing(dir: &Path) -> Result<Self> {
-        let database = Database::open(dir.join("chain.redb"))?;
+        let path = dir.join("chain.redb");
+        let database = Database::open(&path).with_context(|| opening(&path))?;
         require_format(&database.begin_read()?.open_table(STATE)?)?;
         Ok(Self(database, watch::Sender::new(0)))
     }
 
     pub fn open(dir: &Path) -> Result<Self> {
-        std::fs::create_dir_all(dir)?;
-        let db = Database::create(dir.join("chain.redb"))?;
+        let path = dir.join("chain.redb");
+        std::fs::create_dir_all(dir).with_context(|| opening(&path))?;
+        let db = Database::create(&path).with_context(|| opening(&path))?;
         let write = db.begin_write()?;
         {
             let mut meta = write.open_table(STATE)?;
@@ -292,7 +298,18 @@ impl Store {
     }
 
     pub fn init(&self, genesis: &ChainState) -> Result<()> {
-        self.insert_record(CHAIN, genesis)
+        let record = postcard::to_allocvec(genesis)?;
+        let write = self.0.begin_write()?;
+        {
+            let mut table = write.open_table(STATE)?;
+            ensure!(
+                table.get(CHAIN)?.is_none(),
+                "the Rust chain store is already initialized"
+            );
+            table.insert(CHAIN, record.as_slice())?;
+        }
+        write.commit()?;
+        Ok(())
     }
 
     pub fn stage(&self, decision: &Decision, txs: &[Vec<u8>]) -> Result<TransactionIndex> {
@@ -321,20 +338,6 @@ impl Store {
         }
         write.commit()?;
         Ok(indexed)
-    }
-
-    fn insert_record<T: Serialize>(&self, key: &str, data: &T) -> Result<()> {
-        let write = self.0.begin_write()?;
-        {
-            let mut table = write.open_table(STATE)?;
-            ensure!(
-                table.get(key)?.is_none(),
-                "{key} already exists in Rust chain store"
-            );
-            table.insert(key, postcard::to_allocvec(data)?.as_slice())?;
-        }
-        write.commit()?;
-        Ok(())
     }
 
     pub fn save_state(&self, state: &ChainState) -> Result<()> {
@@ -457,8 +460,15 @@ impl Store {
         )))
     }
 
+    /// Replaces the draft of an earlier slot, which this node can't sign any more.
     pub fn stage_local_draft(&self, height: u64, round: u32, block: &Bytes) -> Result<()> {
-        self.insert_record(LOCAL_DRAFT, &(height, round, block))
+        let draft = postcard::to_allocvec(&(height, round, block))?;
+        let write = self.0.begin_write()?;
+        write
+            .open_table(STATE)?
+            .insert(LOCAL_DRAFT, draft.as_slice())?;
+        write.commit()?;
+        Ok(())
     }
 
     pub fn local_draft(&self, height: u64, round: u32) -> Result<Option<Bytes>> {
@@ -469,11 +479,7 @@ impl Store {
         };
         let (stored_height, stored_round, block): (u64, u32, Bytes) =
             postcard::from_bytes(record.value())?;
-        ensure!(
-            (height, round) == (stored_height, stored_round),
-            "unfinished local proposal is for a different height or round"
-        );
-        Ok(Some(block))
+        Ok(((height, round) == (stored_height, stored_round)).then_some(block))
     }
 
     pub fn save_part(

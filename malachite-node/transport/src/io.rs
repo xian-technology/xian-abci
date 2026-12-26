@@ -27,12 +27,19 @@ use std::{
     fmt, io,
     pin::Pin,
     task::{Context, Poll},
+    time::Duration,
 };
 
 use asynchronous_codec::Framed;
 use bytes::Bytes;
 use framed::{Codec, MAX_FRAME_LEN};
 use futures::{prelude::*, ready};
+use tokio::time::{Instant, Sleep, sleep};
+
+/// Xian: a live peer pings every 5 seconds. Without this limit a connection whose
+/// packets vanished waits for the next TCP retransmission, which comes later and
+/// later: after an outage of minutes, minutes late. Closing it lets the engine redial.
+const MAX_SILENCE: Duration = Duration::from_secs(20);
 
 /// A noise session to a remote.
 ///
@@ -43,6 +50,7 @@ pub struct Output<T> {
     recv_offset: usize,
     send_buffer: Vec<u8>,
     send_offset: usize,
+    silence: Pin<Box<Sleep>>,
 }
 
 impl<T> fmt::Debug for Output<T> {
@@ -59,6 +67,7 @@ impl<T> Output<T> {
             recv_offset: 0,
             send_buffer: Vec::new(),
             send_offset: 0,
+            silence: Box::pin(sleep(MAX_SILENCE)),
         }
     }
 }
@@ -87,10 +96,17 @@ impl<T: AsyncRead + Unpin> AsyncRead for Output<T> {
             }
 
             match Pin::new(&mut self.io).poll_next(cx) {
-                Poll::Pending => return Poll::Pending,
+                Poll::Pending => {
+                    ready!(self.silence.as_mut().poll(cx));
+                    return Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "peer fell silent",
+                    )));
+                }
                 Poll::Ready(None) => return Poll::Ready(Ok(0)),
                 Poll::Ready(Some(Err(e))) => return Poll::Ready(Err(e)),
                 Poll::Ready(Some(Ok(frame))) => {
+                    self.silence.as_mut().reset(Instant::now() + MAX_SILENCE);
                     self.recv_buffer = frame;
                     self.recv_offset = 0;
                 }

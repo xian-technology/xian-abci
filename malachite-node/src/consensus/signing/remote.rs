@@ -3,8 +3,8 @@
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::Args;
@@ -29,6 +29,12 @@ const JOURNAL: &str = "validator.key.signing.redb";
 const SOCKET: &str = "signer.sock";
 const FRAME_LIMIT: usize = 64 * 1024;
 const DEADLINE: Duration = Duration::from_secs(3);
+/// The node asks for its peer proof this often, so that both sides notice a
+/// dead tunnel even when there is nothing to sign.
+const KEEP_ALIVE: Duration = Duration::from_secs(5);
+/// A live owner is heard within `KEEP_ALIVE` and `DEADLINE`. After this time
+/// without a word a standby takes its place.
+const MAX_SILENCE: Duration = Duration::from_secs(15);
 
 #[derive(Args)]
 pub struct SignerHome {
@@ -206,7 +212,7 @@ impl Client {
                     version: VERSION,
                     domain,
                     address,
-                    peer,
+                    peer: peer.clone(),
                     head,
                     start,
                 },
@@ -223,6 +229,7 @@ impl Client {
             stream,
             failure: notify,
         })));
+        tokio::spawn(keep_alive(Arc::downgrade(&session), peer));
         Ok(Self { session, failure })
     }
 
@@ -231,28 +238,43 @@ impl Client {
     }
 
     pub async fn sign(&self, bytes: &[u8]) -> Result<Signature> {
-        self.request(Request::Consensus(bytes.to_vec())).await
+        exchange(&self.session, Request::Consensus(bytes.to_vec())).await
     }
 
     pub async fn peer_proof(&self, peer: &[u8]) -> Result<Signature> {
-        self.request(Request::PeerProof(peer.to_vec())).await
+        exchange(&self.session, Request::PeerProof(peer.to_vec())).await
     }
+}
 
-    async fn request(&self, request: Request) -> Result<Signature> {
-        let mut session = self.session.lock().await;
-        // A cancelled or timed-out exchange invalidates the session. A later
-        // request must never read the cancelled exchange's response.
-        let mut active = session
-            .take()
-            .context("validator signer session is closed; restart the node")?;
-        let reply = timeout(DEADLINE, async {
-            send(&mut active.stream, &request).await?;
-            receive::<Result<Signature, String>>(&mut active.stream).await
-        })
-        .await
-        .context("timed out waiting for the validator signer")??;
-        *session = Some(active);
-        reply.map_err(anyhow::Error::msg)
+async fn exchange(session: &Mutex<Option<Session>>, request: Request) -> Result<Signature> {
+    let mut session = session.lock().await;
+    // A cancelled or timed-out exchange invalidates the session. A later
+    // request must never read the cancelled exchange's response.
+    let mut active = session
+        .take()
+        .context("validator signer session is closed; restart the node")?;
+    let reply = timeout(DEADLINE, async {
+        send(&mut active.stream, &request).await?;
+        receive::<Result<Signature, String>>(&mut active.stream).await
+    })
+    .await
+    .context("timed out waiting for the validator signer")??;
+    *session = Some(active);
+    reply.map_err(anyhow::Error::msg)
+}
+
+/// Ends with the client or with the first failed exchange, which has already
+/// reported the lost session.
+async fn keep_alive(session: Weak<Mutex<Option<Session>>>, peer: Vec<u8>) {
+    loop {
+        tokio::time::sleep(KEEP_ALIVE).await;
+        let Some(session) = session.upgrade() else {
+            return;
+        };
+        if let Err(error) = exchange(&session, Request::PeerProof(peer.clone())).await {
+            tracing::warn!(%error, "validator signer session lost");
+            return;
+        }
     }
 }
 
@@ -262,6 +284,7 @@ struct Server {
     peer: Vec<u8>,
     key: PrivateKey,
     fence: SigningFence,
+    max_silence: Duration,
 }
 
 impl Server {
@@ -274,13 +297,19 @@ impl Server {
             address,
             fence,
             key,
+            max_silence: MAX_SILENCE,
         })
     }
 
     async fn run(&self, listener: UnixListener) {
+        let mut standby = None;
         loop {
-            let (stream, _) = accept(|cx| listener.poll_accept(cx)).await;
-            let mut session = std::pin::pin!(self.session(stream));
+            let stream = match standby.take() {
+                Some(stream) => stream,
+                None => accept(|cx| listener.poll_accept(cx)).await.0,
+            };
+            let heard = std::sync::Mutex::new(Instant::now());
+            let mut session = std::pin::pin!(self.session(stream, &heard));
             loop {
                 tokio::select! {
                     // Release an ended owner before considering a queued connection.
@@ -291,20 +320,32 @@ impl Server {
                         }
                         break;
                     }
-                    // A standby cannot evict the current signing owner.
-                    standby = accept(|cx| listener.poll_accept(cx)) => drop(standby),
+                    // A standby cannot evict the current signing owner, unless
+                    // that one is gone and only its tunnel remains open.
+                    (stream, _) = accept(|cx| listener.poll_accept(cx)) => {
+                        if heard.lock().unwrap().elapsed() > self.max_silence {
+                            tracing::warn!("a new node replaces a silent validator signer session");
+                            standby = Some(stream);
+                            break;
+                        }
+                    }
                 }
             }
         }
     }
 
-    async fn session(&self, mut stream: UnixStream) -> Result<()> {
+    async fn session(
+        &self,
+        mut stream: UnixStream,
+        heard: &std::sync::Mutex<Instant>,
+    ) -> Result<()> {
         let hello = timeout(DEADLINE, receive::<Hello>(&mut stream)).await??;
         let checked = self.check_owner(hello);
         send(&mut stream, &checked.as_ref().map_err(ToString::to_string)).await?;
         checked?;
         loop {
             let request = receive::<Request>(&mut stream).await?;
+            *heard.lock().unwrap() = Instant::now();
             let reply = self.sign(request).map_err(|error| error.to_string());
             timeout(DEADLINE, send(&mut stream, &reply)).await??;
         }
@@ -573,6 +614,48 @@ mod tests {
             .unwrap();
         let (_, second_request) = late.await.unwrap();
         assert!(!second_request, "a request followed a missed answer");
+    }
+
+    fn serve_first_owner(home: &Path, max_silence: Duration) {
+        let domain = [1; 32];
+        let key = PrivateKey::from_seed(SignatureSuite::MlDsa65, [7; 32]);
+        let address = Address::from_public_key(&key.public_key());
+        let journal = home.join(JOURNAL);
+        drop(SigningFence::open(&journal, domain, address, b"peer", false).unwrap());
+        let mut server = Server::open(&journal, domain, b"peer".to_vec(), key).unwrap();
+        server.max_silence = max_silence;
+        let listener = UnixListener::bind(home.join(SOCKET)).unwrap();
+        tokio::spawn(async move { server.run(listener).await });
+    }
+
+    async fn own(home: &Path) -> Result<Client> {
+        let key = PrivateKey::from_seed(SignatureSuite::MlDsa65, [7; 32]);
+        let address = Address::from_public_key(&key.public_key());
+        let (peer, start) = (b"peer".to_vec(), SignerStart::First);
+        Client::connect(&home.join(SOCKET), [1; 32], address, peer, 0, start).await
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_standby_replaces_only_an_owner_that_fell_silent() {
+        let home = tempfile::tempdir().unwrap();
+        serve_first_owner(home.path(), Duration::from_millis(500));
+        let lost = own(home.path()).await.unwrap();
+        assert!(own(home.path()).await.is_err());
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        let replacement = own(home.path()).await.unwrap();
+        replacement.peer_proof(b"peer").await.unwrap();
+        assert!(lost.peer_proof(b"peer").await.is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_owner_with_nothing_to_sign_keeps_its_session() {
+        let home = tempfile::tempdir().unwrap();
+        let max_silence = KEEP_ALIVE + Duration::from_millis(500);
+        serve_first_owner(home.path(), max_silence);
+        let owner = own(home.path()).await.unwrap();
+        tokio::time::sleep(max_silence + Duration::from_millis(100)).await;
+        assert!(own(home.path()).await.is_err());
+        owner.peer_proof(b"peer").await.unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread")]

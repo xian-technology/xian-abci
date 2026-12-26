@@ -2849,6 +2849,7 @@ dependencies = [
  "snow",
  "static_assertions",
  "thiserror 2.0.21",
+ "tokio",
  "tokio-util",
  "tracing",
  "x25519-dalek",
