@@ -362,17 +362,15 @@ impl Backend {
         })
     }
 
-    fn validator_set(&self, height: Option<u64>) -> Result<(u64, ValidatorSet)> {
+    fn validator_set(&self, height: Option<u64>) -> Result<Option<(u64, ValidatorSet)>> {
         let state = self.0.store.state()?.context("missing initialized chain")?;
         match height {
             Some(height) if height != 0 && height <= state.height => {
-                let block = self
-                    .decision_at(Some(height))?
-                    .context("unknown validator height")?;
-                Ok((height, block.validators))
+                let block = self.decision_at(Some(height))?;
+                Ok(block.map(|block| (height, block.validators)))
             }
-            Some(height) if height > state.height + 1 => anyhow::bail!("unknown validator height"),
-            _ => Ok((state.height + 1, state.current_validators)),
+            Some(height) if height > state.height + 1 => Ok(None),
+            _ => Ok(Some((state.height + 1, state.current_validators))),
         }
     }
 
@@ -618,8 +616,12 @@ impl RpcBackend for Backend {
         page: usize,
         per_page: usize,
     ) -> Result<Value, RpcError> {
-        let (height, set) =
-            tokio::task::block_in_place(|| self.validator_set(height)).map_err(internal)?;
+        let (height, set) = tokio::task::block_in_place(|| self.validator_set(height))
+            .map_err(internal)?
+            .ok_or_else(|| {
+                let height = height.unwrap_or_default();
+                RpcError::backend(format!("validators ({height}) not found"))
+            })?;
         let validators: Vec<_> = set
             .validators()
             .iter()
@@ -1092,6 +1094,8 @@ mod tests {
         assert_eq!(Reader::Rpc.failures() - failures, 4);
         // Only integrity failures count: a missing block is not one.
         assert!(backend.block(Some(2)).await.unwrap().is_none());
+        let unknown = backend.validators(Some(3), 1, 1).await.unwrap_err();
+        assert!(format!("{unknown:?}").contains("validators (3) not found"));
         assert_eq!(Reader::Rpc.failures() - failures, 4);
     }
 

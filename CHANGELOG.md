@@ -21,6 +21,7 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
   node now sends the signer a sign of life every 5 seconds.
 - `/ready` no longer answers 503 for a moment while a healthy node publishes a
   block. It waits up to 500 ms, like the other reads.
+- `/validators` names the height that a node does not have, like `/block`.
 
 ## 0.14.0 - 2026-12-25
 
