@@ -2,6 +2,7 @@
 
 from dataclasses import fields
 
+from xian.config_values import check_types
 from xian.node_defaults import NodeRuntimeDefaults
 from xian.services.bds.config import BdsConfig
 from xian.services.snapshot_limits import SnapshotLimits
@@ -15,4 +16,5 @@ def validate_node_config(config: dict[str, object] | None) -> BdsConfig:
     unknown = sorted(set(settings) - allowed)
     if unknown:
         raise ValueError(f"unknown xian.toml key(s): {', '.join(unknown)}")
+    check_types(settings, NodeRuntimeDefaults)
     return BdsConfig.from_runtime_settings(config)

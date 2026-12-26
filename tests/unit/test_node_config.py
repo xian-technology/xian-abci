@@ -3,6 +3,8 @@ from dataclasses import asdict
 import pytest
 
 from xian import toml_utils
+from xian.app_logging import configure_logging
+from xian.constants import Constants
 from xian.node_config import validate_node_config
 from xian.node_defaults import RUNTIME_DEFAULTS
 from xian.node_setup import write_toml
@@ -46,3 +48,45 @@ def test_nested_settings_are_validated_before_startup():
 def test_runtime_receives_the_parsed_bds_configuration():
     config = validate_node_config({"bds": {"host": "indexer", "port": 5544}})
     assert config == BdsConfig(host="indexer", port=5544)
+
+
+@pytest.mark.parametrize(
+    ("config", "message"),
+    [
+        ({"bds_enabled": "false"}, "bds_enabled must be true or false"),
+        ({"metrics_enabled": 1}, "metrics_enabled must be true or false"),
+        ({"metrics_port": "abc"}, "metrics_port must be an integer"),
+        ({"metrics_port": True}, "metrics_port must be an integer"),
+        ({"app_log_retention_days": 7.0}, "app_log_retention_days must be an integer"),
+        ({"metrics_bds_refresh_seconds": "5"}, "metrics_bds_refresh_seconds must be a number"),
+        ({"metrics_host": 1}, "metrics_host must be text"),
+        ({"simulation_max_chi": "1"}, "simulation_max_chi must be an integer"),
+        ({"bds": "on"}, "bds must be a table"),
+        ({"bds": {"port": "abc"}}, "bds.port must be an integer"),
+        ({"bds": {"port": ""}}, "bds.port must be an integer"),
+        ({"bds": {"catchup_enabled": "off"}}, "bds.catchup_enabled must be true or false"),
+        (
+            {"bds": {"catchup_poll_seconds": float("nan")}},
+            "bds.catchup_poll_seconds must be finite",
+        ),
+        ({"bds": {"catchup_poll_seconds": 10**1000}}, "bds.catchup_poll_seconds must be finite"),
+        ({"bds": {"dsn": ["a"]}}, "bds.dsn must be text"),
+    ],
+)
+def test_a_value_of_the_wrong_type_is_named(config, message):
+    with pytest.raises(ValueError) as raised:
+        validate_node_config(config)
+    assert str(raised.value) == message
+
+
+def test_a_whole_number_of_seconds_is_a_number():
+    config = validate_node_config(
+        {"metrics_bds_refresh_seconds": 5, "bds": {"catchup_poll_seconds": 2}}
+    )
+    assert config.catchup_poll_seconds == 2.0
+
+
+def test_a_wrong_log_setting_is_named_before_the_log_opens(tmp_path):
+    with pytest.raises(ValueError, match="^app_log_rotation_hours must be an integer$"):
+        configure_logging(Constants(tmp_path / "node"), {"app_log_rotation_hours": "often"})
+    assert not (tmp_path / "node").exists()

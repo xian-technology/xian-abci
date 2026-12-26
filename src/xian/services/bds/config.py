@@ -1,40 +1,10 @@
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass, fields
 from typing import Any, Mapping
 from urllib.parse import parse_qs, urlsplit
 
-
-def _first_non_empty(*values: object, default: object | None = None) -> object:
-    for value in values:
-        if value is None:
-            continue
-        if isinstance(value, str) and value == "":
-            continue
-        return value
-    return default
-
-
-def _coerce_int(value: object, *, default: int) -> int:
-    resolved = _first_non_empty(value, default=default)
-    try:
-        return int(resolved)
-    except (TypeError, ValueError, OverflowError):
-        return default
-
-
-def _coerce_float(value: object, *, default: float) -> float:
-    resolved = _first_non_empty(value, default=default)
-    try:
-        normalized = float(resolved)
-        return normalized if math.isfinite(normalized) else default
-    except (TypeError, ValueError, OverflowError):
-        return default
-
-
-def _optional_str(value: object) -> str | None:
-    return value if isinstance(value, str) and value else None
+from xian.config_values import check_types, finite_float
 
 
 def validate_dsn(dsn: str | None) -> None:
@@ -92,58 +62,23 @@ class BdsConfig:
         cls,
         xian_config: Mapping[str, Any] | None = None,
     ) -> BdsConfig:
-        runtime = xian_config or {}
-        settings = runtime.get("bds", {})
+        settings = (xian_config or {}).get("bds", {})
         if not isinstance(settings, Mapping):
-            settings = {}
+            raise ValueError("bds must be a table")
         # Existing node configs may still specify the retired in-memory queue size.
         unknown = sorted(set(settings) - {field.name for field in fields(cls)} - {"queue_max_size"})
         if unknown:
             raise ValueError(f"unknown bds key(s): {', '.join(unknown)}")
-        dsn = _optional_str(settings.get("dsn"))
-        validate_dsn(dsn)
-        defaults = cls()
-        catchup_enabled = _first_non_empty(
-            settings.get("catchup_enabled"), default=defaults.catchup_enabled
-        )
-
-        return cls(
-            dsn=dsn,
-            host=str(_first_non_empty(settings.get("host"), default=defaults.host)),
-            port=_coerce_int(settings.get("port"), default=defaults.port),
-            database=str(_first_non_empty(settings.get("database"), default=defaults.database)),
-            user=str(_first_non_empty(settings.get("user"), default=defaults.user)),
-            password_file=_optional_str(settings.get("password_file")),
-            pool_min_size=_coerce_int(
-                settings.get("pool_min_size"), default=defaults.pool_min_size
-            ),
-            pool_max_size=_coerce_int(
-                settings.get("pool_max_size"), default=defaults.pool_max_size
-            ),
-            statement_timeout_ms=_coerce_int(
-                settings.get("statement_timeout_ms"), default=defaults.statement_timeout_ms
-            ),
-            acquire_timeout_ms=_coerce_int(
-                settings.get("acquire_timeout_ms"), default=defaults.acquire_timeout_ms
-            ),
-            application_name=str(
-                _first_non_empty(
-                    settings.get("application_name"), default=defaults.application_name
-                )
-            ),
-            catchup_enabled=str(catchup_enabled).lower() not in {"0", "false", "no", "off"},
-            catchup_poll_seconds=_coerce_float(
-                settings.get("catchup_poll_seconds"), default=defaults.catchup_poll_seconds
-            ),
-            rpc_url=_optional_str(settings.get("rpc_url")),
-            spool_dir=_optional_str(settings.get("spool_dir")),
-            spool_warn_entries=_coerce_int(
-                settings.get("spool_warn_entries"), default=defaults.spool_warn_entries
-            ),
-            spool_warn_bytes=_coerce_int(
-                settings.get("spool_warn_bytes"), default=defaults.spool_warn_bytes
-            ),
-            disk_free_warn_bytes=_coerce_int(
-                settings.get("disk_free_warn_bytes"), default=defaults.disk_free_warn_bytes
-            ),
-        )
+        check_types(settings, cls, prefix="bds.")
+        # An empty text stands for a setting that is left out.
+        given = {
+            name: value
+            for name, value in settings.items()
+            if name != "queue_max_size" and value not in ("", None)
+        }
+        validate_dsn(given.get("dsn"))
+        if "catchup_poll_seconds" in given:
+            given["catchup_poll_seconds"] = finite_float(
+                given["catchup_poll_seconds"], name="bds.catchup_poll_seconds"
+            )
+        return cls(**given)

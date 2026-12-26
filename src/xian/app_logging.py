@@ -7,10 +7,11 @@ from typing import Any
 
 from loguru import logger
 
+from xian.config_values import check_types
 from xian.constants import Constants
 from xian.log_retention import BoundedLogSink
 from xian.log_safety import context_text, sanitize_record
-from xian.node_defaults import RUNTIME_DEFAULTS
+from xian.node_defaults import RUNTIME_DEFAULTS, NodeRuntimeDefaults
 from xian.node_setup import resolve_app_logging_settings
 from xian.utils.config import load_xian_config
 from xian.utils.tx import tx_hash_from_tx
@@ -124,6 +125,7 @@ def configure_logging(
             xian_config = {}
     else:
         xian_config = config.get("xian", config) if isinstance(config, dict) else {}
+    check_types(xian_config, NodeRuntimeDefaults)
     settings = resolve_app_logging_settings(
         level=xian_config.get("app_log_level", RUNTIME_DEFAULTS.app_log_level),
         json_logging=xian_config.get("app_log_json", RUNTIME_DEFAULTS.app_log_json),

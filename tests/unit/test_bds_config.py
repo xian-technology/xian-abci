@@ -9,7 +9,7 @@ from xian.services.bds.config import BdsConfig
 
 
 class BdsConfigTests(unittest.TestCase):
-    def test_missing_and_invalid_settings_follow_config_defaults(self):
+    def test_missing_and_empty_settings_follow_config_defaults(self):
         @dataclass(frozen=True)
         class CustomDefaults(BdsConfig):
             host: str = "local-db"
@@ -18,7 +18,7 @@ class BdsConfigTests(unittest.TestCase):
             catchup_enabled: bool = False
             catchup_poll_seconds: float = 2.5
 
-        for settings in ({}, {"host": "", "port": "invalid", "catchup_poll_seconds": "nan"}):
+        for settings in ({}, {"host": "", "application_name": ""}):
             with self.subTest(settings=settings):
                 self.assertEqual(
                     CustomDefaults.from_runtime_settings({"bds": settings}),
@@ -79,22 +79,6 @@ class BdsConfigTests(unittest.TestCase):
         ):
             config.read_password()
 
-    def test_invalid_nonfinite_numeric_settings_use_existing_defaults(self):
-        for value in (float("nan"), float("inf"), float("-inf"), "nan", "inf", "-inf"):
-            with self.subTest(value=value):
-                config = BdsConfig.from_runtime_settings(
-                    {"bds": {"port": value, "catchup_poll_seconds": value}},
-                )
-                self.assertEqual(config.port, 5432)
-                self.assertEqual(config.catchup_poll_seconds, 1.0)
-
-    def test_overflowing_poll_interval_uses_existing_default(self):
-        config = BdsConfig.from_runtime_settings({"bds": {"catchup_poll_seconds": 10**1000}})
-        self.assertEqual(config.catchup_poll_seconds, 1.0)
-
-    def test_non_mapping_bds_settings_use_defaults(self):
-        self.assertEqual(BdsConfig.from_runtime_settings({"bds": "invalid"}), BdsConfig())
-
     def test_from_runtime_settings_prefers_nested_config(self):
         config = BdsConfig.from_runtime_settings(
             {
@@ -136,11 +120,6 @@ class BdsConfigTests(unittest.TestCase):
         self.assertEqual(config.spool_warn_entries, 512)
         self.assertEqual(config.spool_warn_bytes, 1_073_741_824)
         self.assertEqual(config.disk_free_warn_bytes, 4_294_967_296)
-
-    def test_from_runtime_settings_handles_invalid_catchup_poll_seconds(self):
-        config = BdsConfig.from_runtime_settings({"bds": {"catchup_poll_seconds": "not-a-float"}})
-
-        self.assertEqual(config.catchup_poll_seconds, 1.0)
 
 
 if __name__ == "__main__":
