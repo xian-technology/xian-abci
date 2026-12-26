@@ -1,5 +1,8 @@
 use super::*;
 use malachitebft_app_channel::app::consensus::LivenessMsg;
+use malachitebft_app_channel::app::engine::util::streaming::{
+    StreamContent, StreamId, StreamMessage,
+};
 use malachitebft_app_channel::app::types::codec::{Codec, HasEncodedLen};
 use malachitebft_app_channel::app::types::{PeerId, SignedConsensusMsg, sync};
 use malachitebft_core_types::{
@@ -307,6 +310,92 @@ fn sync_gossip_preserves_the_peer_and_requested_range() {
     let request =
         sync::Request::ValueRequest(malachitebft_sync::ValueRequest::new(Height(3)..=Height(9)));
     assert_eq!(codec_roundtrip(&request), request);
+}
+
+/// Decoding what a peer sends or a crash leaves behind returns an error or a
+/// message that encodes again, never a panic or a huge allocation.
+fn survives_damage<T>(message: &T)
+where
+    XianCodec: Codec<T, Error = io::Error>,
+{
+    let wire = XianCodec.encode(message).unwrap();
+    for end in 0..wire.len() {
+        assert!(XianCodec.decode(wire.slice(..end)).is_err(), "cut at {end}");
+    }
+    for position in 0..wire.len() {
+        for value in [0, 1, 0x7F, 0x80, 0xFF, wire[position] ^ 1] {
+            let mut damaged = wire.to_vec();
+            damaged[position] = value;
+            if let Ok(decoded) = XianCodec.decode(damaged.into()) {
+                XianCodec.encode(&decoded).unwrap();
+            }
+        }
+    }
+    let trailing = [&wire[..], &[0]].concat();
+    assert!(XianCodec.decode(trailing.into()).is_err());
+}
+
+#[tokio::test]
+async fn damaged_consensus_messages_are_refused() {
+    let key = PrivateKey::from([5; 32]);
+    let address = Address::from_public_key(&key.public_key());
+    let proof_key = key.public_key().as_bytes().to_vec();
+    let signer = XianSigner::new([2; 32], key);
+    let (height, round) = (Height(u64::MAX), Round::new(i32::MAX as u32));
+    let block = block();
+    let id = block.id();
+    let vote = XianContext.new_precommit(height, round, NilOrVal::Val(id), address);
+    let mut signed = signer.sign_vote(vote).await.unwrap().unwrap();
+    let scope = VoteExtensionScope {
+        height,
+        round,
+        value_id: id,
+        validator_address: address,
+    };
+    let extension = signer.sign_vote_extension(scope, Bytes::from_static(b"extension"));
+    signed.message.extension = Some(extension.await.unwrap());
+    let proposal = XianContext.new_proposal(height, round, id, Round::Nil, address);
+    let proposal = signer.sign_proposal(proposal).await.unwrap().unwrap();
+    survives_damage(&SignedConsensusMsg::Vote(signed.clone()));
+    survives_damage(&SignedConsensusMsg::Proposal(proposal));
+
+    let votes = vec![signed.clone(), signed.clone()];
+    let polka = PolkaCertificate::new(height, round, id, votes.clone());
+    survives_damage(&polka);
+    survives_damage(&LivenessMsg::Vote(signed));
+    survives_damage(&LivenessMsg::PolkaCertificate(polka));
+    survives_damage(&LivenessMsg::SkipRoundCertificate(
+        RoundCertificate::new_from_votes(height, round, RoundCertificateType::Skip, votes.clone()),
+    ));
+    survives_damage(&CommitCertificate::new(height, round, id, votes.clone()));
+    let certificate = ExtendedCommitCertificate::from_votes(height, round, id, votes);
+    survives_damage(&certificate);
+    survives_damage(
+        &signer
+            .sign_validator_proof(proof_key, b"peer".to_vec())
+            .await
+            .unwrap(),
+    );
+
+    let value = block.encode().unwrap();
+    let part = signer.sign_part(height, round, Round::Nil, address, value.clone());
+    let part = part.await.unwrap();
+    survives_damage(&part);
+    let stream = StreamId::new(Bytes::from_static(b"stream"));
+    for content in [StreamContent::Data(part), StreamContent::Fin] {
+        survives_damage(&StreamMessage::new(stream.clone(), u64::MAX, content));
+    }
+    survives_damage(&sync::Request::ValueRequest(
+        malachitebft_sync::ValueRequest::new(height..=Height(0)),
+    ));
+    let decided = sync::RawDecidedValue::new(value.clone(), certificate);
+    survives_damage(&sync::Response::ValueResponse(
+        malachitebft_sync::ValueResponse::new(height, vec![decided]),
+    ));
+
+    for end in 0..value.len() {
+        assert!(BlockValue::decode(&value[..end]).is_err());
+    }
 }
 
 fn codec_roundtrip<T>(message: &T) -> T
