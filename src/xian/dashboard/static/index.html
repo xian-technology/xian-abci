@@ -928,7 +928,7 @@ function routeStateFromPath(path){
   if(detailMatch){
     return {
       view: detailMatch[1],
-      id: decodeURIComponent(detailMatch[2]),
+      id: decodeDataAttr(detailMatch[2]),
     };
   }
   if(currentPath === "/explorer/contracts"){
@@ -1024,6 +1024,12 @@ function showDetail(html, opts){
   if(!opts || opts.scroll !== false){
     $("explorer-detail").scrollIntoView({block:"start"});
   }
+}
+
+/* The node answers with an error object, the dashboard server with a text. */
+function showError(error){
+  const text = typeof error === "object" ? (error.data||error.message||JSON.stringify(error)) : error;
+  showDetail('<div class="card"><div class="card-body" style="color:var(--red)">Error: '+escHtml(text)+'</div></div>');
 }
 
 function breadcrumb(items){
@@ -1893,7 +1899,7 @@ async function viewBlock(height){
   const [data, results] = response;
 
   if(data.error){
-    showDetail('<div class="card"><div class="card-body" style="color:var(--red)">Error: '+escHtml(data.error)+'</div></div>');
+    showError(data.error);
     return;
   }
 
@@ -2011,8 +2017,7 @@ async function viewTx(hash){
   const tx = await loadExplorerDetail("transaction", () => api("tx/"+hash));
   if(!tx) return;
   if(tx.error){
-    const errMsg = typeof tx.error === "object" ? (tx.error.data||tx.error.message||JSON.stringify(tx.error)) : tx.error;
-    showDetail('<div class="card"><div class="card-body" style="color:var(--red)">Error: '+escHtml(errMsg)+'</div></div>');
+    showError(tx.error);
     return;
   }
 
@@ -2132,7 +2137,7 @@ async function viewAddress(address, opts){
   ), opts);
   if(!data) return;
   if(data.error){
-    showDetail('<div class="card"><div class="card-body" style="color:var(--red)">Error: '+escHtml(data.error)+'</div></div>');
+    showError(data.error);
     return;
   }
 
@@ -2377,7 +2382,7 @@ async function viewContract(name){
   const data = await loadExplorerDetail("contract "+name, () => api("contract/"+encodeURIComponent(name)));
   if(!data) return;
   if(data.error){
-    showDetail('<div class="card"><div class="card-body" style="color:var(--red)">Error: '+escHtml(data.error)+'</div></div>');
+    showError(data.error);
     return;
   }
 

@@ -123,6 +123,24 @@ function renderTransaction(receipt) {
     });
 }
 
+test('says why the node has no such block or transaction', async () => {
+    for (const [route, id] of [['block', '99'], ['tx', recipient]]) {
+        const { element } = openExplorer(`${route}/${id}`, () => ({
+            error: { code: -32603, message: 'Internal error', data: `${route} (${id}) not <found>` },
+        }));
+        await nextTurn();
+        await nextTurn();
+        assert.match(element('explorer-detail').innerHTML, new RegExp(`Error: ${route} \\(${id}\\) not &lt;found&gt;`));
+    }
+});
+
+test('opens on an address that is not valid UTF-8', async () => {
+    const { element } = openExplorer('contract/%E0%A4', () => ({ error: 'no such contract' }));
+    await nextTurn();
+    await nextTurn();
+    assert.match(element('explorer-detail').innerHTML, /no such contract/);
+});
+
 test('shows exact delegation pool credits and developer rewards from receipt records', async () => {
     const html = await renderTransaction({
         status: 0,
