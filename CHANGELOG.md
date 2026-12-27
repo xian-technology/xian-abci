@@ -18,8 +18,11 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 - On a network with the strict account policy, an account needs no registration.
   Its first transaction carries its public keys, and the chain keeps them. It
-  costs the same chi as every later one. `create` is refused there.
-- Nodes run execution revision 23 and admission revision 11. All validators of
+  costs the same chi as every later one.
+- The account registration `create` is gone, also on networks with version 1 of
+  the account policy. Old Ed25519 accounts still use `enroll`.
+- Nodes run execution revision 23, admission revision 11, transaction admission
+  revision 7 and account authorization revision 4. All validators of
   a network have to switch together.
 - A block now reports what the chain itself changes: penalties, rebalances,
   time records and patches. The index stores them with the origin `system`, so

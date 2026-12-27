@@ -96,6 +96,17 @@ lock a genesis bonus. The fixture genesis has neither, so in the nine system
 blocks only the application hashes and their copies in the serialized
 responses change. All receipts and other bytes match.
 
+`xian-account-authorization-4` accepts the first transaction of a new account
+with its public keys, under the role `opening`, and stores them. It also ends
+the registration `create`. The corpus has no such transaction. The genesis policy
+changes only the nine application hashes and their copies in the serialized
+responses in `system_blocks.json`. All other corpus bytes match.
+
+`xian-fastpath-admission-7` decodes the wire form of that transaction, checks
+that its keys belong to the sender, and prices it without them. It was captured
+together with `xian-account-authorization-4`: two captures under distinct Python
+hash seeds matched, and no other corpus byte changed.
+
 `xian-account-authorization-3` bounds each sender's nonce jump. The genesis
 policy changes only the nine application hashes and their copies in the
 serialized responses in `system_blocks.json`. All other corpus bytes match.

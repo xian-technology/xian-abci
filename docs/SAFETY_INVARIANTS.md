@@ -183,7 +183,7 @@ This file records the runtime properties that must hold before an
   genesis, snapshots, and bindings must agree on the execution revision, gas
   schedule, bytecode version, and set codec.
 - The committed execution policy also identifies the ABCI account authorization
-  rules. Revision `xian-account-authorization-3` bounds nonce jumps for all
+  rules. Revision `xian-account-authorization-4` bounds nonce jumps for all
   senders, including account transitions. It requires the current recovery
   credential to authorize either `rotate` or `recover`. Both replacement
   credentials must prove possession. A strict chain keeps the keys that an
