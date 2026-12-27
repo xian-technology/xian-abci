@@ -63,6 +63,8 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
   updates for a second, and the page no longer misses that block.
 - The dashboard says why a block could not be read. Until now it wrote
   `[object Object]`.
+- Events and changes of the chain itself link to their block in the dashboard
+  instead of a transaction that does not exist.
 - The dashboard finds state keys that contain a quotation mark or a backslash.
 - One dashboard client with a malformed filter no longer cuts off the events
   of all others.

@@ -593,13 +593,19 @@ function addressLink(address, opts){
   const label = opts && opts.label ? opts.label : truncateMiddle(address, left, right);
   return '<a class="link mono" title="'+escHtml(address)+'"'+navAttrs('address', address)+'>'+escHtml(label)+'</a>';
 }
+/* What the chain itself changed in a block has no transaction page. */
+function txNavAttrs(hash){
+  if(!hash || hash === GENESIS_TX_HASH) return "";
+  const system = /^SYSTEM_(\d+)$/.exec(hash);
+  return system ? navAttrs('block', system[1]) : navAttrs('tx', hash);
+}
 function txLink(hash, opts){
   if(!hash) return "\u2014";
   if(hash === GENESIS_TX_HASH) return "Chain genesis";
   const left = opts && opts.left ? opts.left : 10;
   const right = opts && opts.right ? opts.right : 8;
   const label = opts && opts.label ? opts.label : truncateMiddle(hash, left, right);
-  return '<a class="link mono" title="'+escHtml(hash)+'"'+navAttrs('tx', hash)+'>'+escHtml(label)+'</a>';
+  return '<a class="link mono" title="'+escHtml(hash)+'"'+txNavAttrs(hash)+'>'+escHtml(label)+'</a>';
 }
 function contractLink(name){
   if(!name) return "\u2014";
@@ -1850,7 +1856,7 @@ async function loadExplorerEvents(){
   }
   let html = '<table><thead><tr><th>Time</th><th>Contract</th><th>Event</th><th>Signer</th><th>Tx</th></tr></thead><tbody>';
   items.forEach(item=>{
-    html += '<tr class="clickable"'+navAttrs('tx', item.tx_hash)+'>'+
+    html += '<tr class="clickable"'+txNavAttrs(item.tx_hash)+'>'+
       '<td>'+escHtml(item.created_at ? fmtTime(item.created_at) : '\u2014')+'</td>'+
       '<td>'+(item.contract ? contractLink(item.contract) : '\u2014')+'</td>'+
       '<td>'+escHtml(item.event || '\u2014')+'</td>'+
@@ -2180,10 +2186,8 @@ async function viewAddress(address, opts){
   html += '<table><thead><tr><th>Time</th><th>Hash</th><th>Contract</th><th>Function</th><th>Block</th><th>Status</th></tr></thead><tbody>';
   transactions.forEach(item=>{
     const success = item.success === true || item.status_code === 0;
-    const txAttrs = item.tx_hash && item.tx_hash !== GENESIS_TX_HASH
-      ? ' class="clickable"'+navAttrs('tx', item.tx_hash)
-      : '';
-    html += '<tr'+txAttrs+'>'+
+    const txAttrs = txNavAttrs(item.tx_hash);
+    html += '<tr'+(txAttrs && ' class="clickable"'+txAttrs)+'>'+
       '<td>'+escHtml(item.created_at ? fmtTime(item.created_at) : "\u2014")+'</td>'+
       '<td>'+txLink(item.tx_hash,{left:10,right:8})+'</td>'+
       '<td>'+(item.contract ? contractLink(item.contract) : "\u2014")+'</td>'+

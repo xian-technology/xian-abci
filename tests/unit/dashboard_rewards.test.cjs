@@ -253,6 +253,21 @@ test('links the block height and canonical transaction hash in explorer tables',
     assert.doesNotMatch(detail, /href="\/explorer\/tx\/(null|undefined)"/);
 });
 
+test('links what the chain itself changed to its block', async () => {
+    const row = { tx_hash: 'SYSTEM_12', contract: 'validators', event: 'ValidatorJailed', block_height: 12 };
+    const { element } = openExplorer('events', () => ({ available: true, items: [row] }));
+    await nextTurn();
+    await nextTurn();
+    const events = element('explorer-events').innerHTML;
+    assert.match(events, /<tr class="clickable" href="\/explorer\/block\/12"/);
+    assert.doesNotMatch(events, /explorer\/tx/);
+
+    const history = await renderExplorer('address/sys', { available: true, transactions: [row, { tx_hash: recipient }] });
+    assert.match(history, /<a [^>]*href="\/explorer\/block\/12"[^>]*>SYSTEM_12<\/a>/);
+    assert.match(history, new RegExp('<tr class="clickable" href="/explorer/tx/' + recipient + '"'));
+    assert.doesNotMatch(history, /explorer\/tx\/SYSTEM/);
+});
+
 test('renders genesis as contract provenance and links a real creation receipt', async () => {
     const genesis = await renderExplorer('contract/token_factory', {
         summary: { last_tx_hash: 'GENESIS', submitted_at_block: 0 },
