@@ -249,19 +249,22 @@ pub(crate) fn validate_checkpoint_markers<'a>(
     Ok(())
 }
 
-/// Whether this block runs a batch. Fails on records it cannot read.
+/// Whether this block runs a batch. Fails on records it cannot read, with the
+/// texts of the Python application, which a simulation returns.
 pub(crate) fn checkpoints_due(read: impl Fn(&str) -> Result<V>, height: i64) -> Result<bool> {
     let [version, ready, head] = CHECKPOINT_MARKERS.map(&read);
     let (ready, head) = match (version?, ready?, head?) {
         (V::None, V::None, V::None) => return Ok(false),
-        (version, V::Bool(ready), head) if version == int(1) => (ready, number(&head, 0)?),
-        _ => bail!("invalid time-checkpoint markers"),
+        (version, V::Bool(ready), head) if version == int(1) => (ready, head),
+        _ => bail!("invalid time-checkpoint protocol/readiness marker"),
     };
+    let head = number(&head, 0).context("invalid time-checkpoint queue head")?;
     if head == 0 {
         return Ok(!ready);
     }
     let requested = read(&format!("{CHECKPOINTS}job_heights:{head}"))?;
-    Ok(number(&requested, 1)? < height || !ready)
+    let requested = number(&requested, 1).context("invalid time-checkpoint requested height")?;
+    Ok(requested < height || !ready)
 }
 
 const ANCHOR_HEAD: &str = "validator_penalties.time_anchor_head";
@@ -294,8 +297,9 @@ pub(crate) fn anchors_due(read: impl Fn(&str) -> Result<V>, height: i64) -> Resu
     if head == V::None {
         return Ok(false);
     }
-    let job = read(&format!("{ANCHOR_JOBS}{}", number(&head, 1)?))?;
-    Ok(anchor_height(&job)? < height)
+    let head = number(&head, 1).context("invalid staking time-anchor queue head")?;
+    let job = read(&format!("{ANCHOR_JOBS}{head}"))?;
+    Ok(anchor_height(&job).context("invalid staking time-anchor queue job")? < height)
 }
 
 fn rebalance_due(view: &StateView, height: i64) -> Result<bool> {

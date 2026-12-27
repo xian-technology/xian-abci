@@ -15,6 +15,7 @@ from test_native_rejected import RECIPIENT, metered_genesis, transfer
 from test_native_replay import BINARY
 
 from xian.simulator import TransactionSimulator
+from xian.state_root import compute_exported_state_root
 
 pytestmark = pytest.mark.skipif(not BINARY, reason="Use scripts/validate-replay.sh")
 ROUTE = "/simulate_tx"
@@ -282,5 +283,37 @@ def test_simulation_leaves_the_clocks_to_the_block(tmp_path):
             assert app.client.raw_driver.get("time_checkpoints.keeper_ready") is False
             await chain.block([])
             assert (await chain.query(ready)).value == b"True"
+
+    asyncio.run(run())
+
+
+CLOCK_JOB = "validator_penalties.time_anchor_jobs:1"
+
+
+@pytest.mark.parametrize(
+    ("records", "reason"),
+    [
+        ({"time_checkpoints.keeper_ready": "a"}, "time-checkpoint protocol/readiness marker"),
+        ({"time_checkpoints.protocol_version": 2}, "time-checkpoint protocol/readiness marker"),
+        ({"time_checkpoints.queue_head": -1}, "time-checkpoint queue head"),
+        ({"time_checkpoints.queue_head": 1}, "time-checkpoint requested height"),
+        ({"validator_penalties.time_anchor_head": 0}, "staking time-anchor queue head"),
+        ({"validator_penalties.time_anchor_head": 1}, "staking time-anchor queue job"),
+        (
+            {"validator_penalties.time_anchor_head": 1, CLOCK_JOB: {"height": "1"}},
+            "staking time-anchor queue job",
+        ),
+    ],
+)
+def test_simulation_names_a_clock_it_cannot_read(tmp_path, records, reason):
+    async def run():
+        initial = local_genesis()
+        state = initial["abci_genesis"]
+        entries = {entry["key"]: entry["value"] for entry in state["genesis"]} | records
+        state["genesis"] = [{"key": key, "value": entries[key]} for key in sorted(entries)]
+        initial["app_hash"] = state["hash"] = compute_exported_state_root(state).hex()
+        async with history(tmp_path, initial) as chain:
+            result = (await simulate(chain, payment()))["result"]
+            assert result == f"Simulation error: invalid {reason}"
 
     asyncio.run(run())
