@@ -978,10 +978,10 @@ class History:
         )
         if replies == [None, None] and await self.protocol_stop():
             return None
-        if replies[0] != replies[1] or replies[0] is None:
-            if all(reply is None or reply.HasField("error") for reply in replies):
-                self.reason = [str(reply)[:300] for reply in replies]
-                return None  # Both refuse; the reasons are not consensus.
+        if all(reply is None or reply.HasField("error") for reply in replies):
+            self.reason = [str(reply)[:300] for reply in replies]
+            return None  # Both refuse; the reasons are not consensus.
+        if replies[0] != replies[1]:
             raise Difference(f"{label} at height {self.height}\n" + describe(replies))
         return replies[0]
 
