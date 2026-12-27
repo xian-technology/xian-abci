@@ -22,6 +22,9 @@ use xian_vm_core::{
     validator::{CommittedStore, StateView, decode_stored_value, nonce_key, write_abci_json},
 };
 
+// The same limit as MAX_QUERY_PATH_BYTES in the Python application.
+const MAX_PATH_BYTES: usize = 1 << 20;
+
 struct Context<'a> {
     app: &'a Replica,
     view: StateView,
@@ -311,6 +314,8 @@ pub(crate) fn query(app: &Replica, req: &RequestQuery) -> Dispatch {
             height,
             "Merkle proof queries are not supported; use prove=false",
         )
+    } else if req.path.len() > MAX_PATH_BYTES {
+        error(height, format!("Query path exceeds {MAX_PATH_BYTES} bytes"))
     } else {
         let ctx = Context::new(app, req);
         if ctx.route == "simulate_tx" {

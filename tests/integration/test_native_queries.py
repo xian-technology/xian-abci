@@ -39,6 +39,21 @@ def test_query_visibility_and_request_errors(tmp_path):
     asyncio.run(run())
 
 
+def test_a_path_over_one_mebibyte_is_refused_before_it_is_read(tmp_path):
+    async def run():
+        async with history(tmp_path, local_genesis()) as chain:
+            route = "/keys/currency./"
+            # Bytes count, not characters.
+            for unit in ("a=b/", "ü=/"):
+                size = len(unit.encode())
+                longest = route + unit * (((1 << 20) - len(route)) // size)
+                assert (await chain.query(longest)).code == 0
+                refused = await chain.query(longest + unit)
+                assert (refused.code, refused.log) == (1, "Query path exceeds 1048576 bytes")
+
+    asyncio.run(run())
+
+
 def test_keyset_cursors_resume_after_exact_storage_key(tmp_path):
     async def run():
         async with history(tmp_path, local_genesis()) as chain:

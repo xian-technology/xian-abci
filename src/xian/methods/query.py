@@ -56,6 +56,9 @@ MAX_LIST_QUERY_LIMIT = 1000
 MAX_UNBOND_PAGE_LIMIT = 100
 DEFAULT_DEX_CANDLE_INTERVAL_SECONDS = 60
 MAX_DEX_CANDLE_INTERVAL_SECONDS = 604800
+# Splitting a path holds up consensus. The longest useful one is a simulation
+# payload in hex, a quarter of this.
+MAX_QUERY_PATH_BYTES = 1 << 20
 
 
 @dataclass(frozen=True, slots=True)
@@ -1323,25 +1326,26 @@ async def query(self, req) -> ResponseQuery:
     )
 
 
+def _refused_request(req, height: int) -> str | None:
+    if req.height not in (0, height):
+        return (
+            f"Unsupported query height {req.height}; only latest committed "
+            f"height {height} is available (height=0 selects latest)"
+        )
+    if req.prove:
+        return "Merkle proof queries are not supported; use prove=false"
+    if len(req.path.encode()) > MAX_QUERY_PATH_BYTES:
+        return f"Query path exceeds {MAX_QUERY_PATH_BYTES} bytes"
+    return None
+
+
 async def _query_locked_state(self, req) -> ResponseQuery | tuple[int, str, str, QueryResult]:
     # Use the LMDB marker: current_block_meta may describe an uncommitted block,
     # and the auxiliary JSON mirror can lag a successful commit.
     height = get_committed_latest_block(self.client.raw_driver)["height"]
-    if req.height not in (0, height):
-        return ResponseQuery(
-            code=c.ErrorCode,
-            height=height,
-            log=(
-                f"Unsupported query height {req.height}; only latest committed "
-                f"height {height} is available (height=0 selects latest)"
-            ),
-        )
-    if req.prove:
-        return ResponseQuery(
-            code=c.ErrorCode,
-            height=height,
-            log="Merkle proof queries are not supported; use prove=false",
-        )
+    refusal = _refused_request(req, height)
+    if refusal is not None:
+        return ResponseQuery(code=c.ErrorCode, height=height, log=refusal)
 
     logger.debug("Processing ABCI query")
     path_parts = _query_path_parts(req.path)

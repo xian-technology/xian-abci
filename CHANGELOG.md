@@ -30,6 +30,8 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
   the README of `malachite-node`. A JSON-RPC request takes at most 16
   parameters without nested values.
 - `contract_methods` lists only the functions a transaction can call.
+- A query path is at most 1 MiB. A 10 MB path of many short parts held up the
+  application, and with it consensus, for half a second.
 - A genesis in which the deployer account holds a role is refused, because
   nobody can sign for that account.
 - The application refuses to start on a value of the wrong type in `xian.toml`

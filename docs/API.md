@@ -10,6 +10,7 @@ It is not a full user-facing API manual.
 - Repo-owned application queries are implemented in
   `src/xian/methods/query.py` and are reached through:
   `/abci_query?path="/..."`
+- A path is at most 1 MiB. `/simulate_tx` also takes its payload as `data`.
 - BDS-backed history and index queries are only available when the Blockchain
   Data Service (BDS) is enabled for the node runtime.
 
