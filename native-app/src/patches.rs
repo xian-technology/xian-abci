@@ -6,7 +6,7 @@ pub(crate) use inventory::{Inventory, wire_json};
 
 use crate::system::{evidence, get, stage_value, write};
 use anyhow::{Context, Result, bail, ensure};
-use inventory::Bundle;
+use inventory::{Bundle, Plan};
 use xian_vm_core::{
     VmValue as V,
     validator::{BlockMeta, StateView, is_truthy},
@@ -17,8 +17,17 @@ mod tests;
 
 struct Execution<'a> {
     prefix: String,
-    bundle: &'a Bundle,
+    plan: &'a Plan,
     hash: String,
+}
+
+/// The hash under which the chain applied the patch `id`.
+pub(crate) fn applied(view: &StateView, id: &str) -> Result<Option<String>> {
+    let field = |name| get(view, &format!("governance.patches:{id}:{name}"));
+    Ok(match (field("status")?, field("bundle_hash")?) {
+        (V::String(status), V::String(hash)) if status == "applied" => Some(hash),
+        _ => None,
+    })
 }
 
 impl Inventory {
@@ -96,19 +105,18 @@ fn resolve<'a>(
     let V::Int(proposal) = field("proposal_id")? else {
         bail!("missing patch proposal ID")
     };
-    let hash = bundle.execution_hash(proposal.try_into()?, is_truthy(&field("emergency")?));
-    Ok(Execution {
-        prefix,
-        bundle,
-        hash,
-    })
+    // Only a patch for a committed height is recorded as applied.
+    let plan = bundle.plan.as_ref().context("patch was applied before")?;
+    let hash = bundle.execution_hash(plan, proposal.try_into()?, is_truthy(&field("emergency")?));
+    Ok(Execution { prefix, plan, hash })
 }
 
 impl Execution<'_> {
     fn stage(self, view: &StateView, height: i64, meta: &BlockMeta) -> Result<i64> {
-        rules::check(view, &self.bundle.changes)?;
+        let changes = &self.plan.changes;
+        rules::check(view, changes)?;
         let mut required = 0;
-        for (key, value) in &self.bundle.changes {
+        for (key, value) in changes {
             if key == evidence::PERIOD {
                 required = evidence::required(value)?;
             }

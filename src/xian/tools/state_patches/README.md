@@ -95,6 +95,11 @@ IR comment and rejects other types, including `null`, at inventory load.
 Distribute identical files to every validator and preserve them for
 checkpoint restore.
 
+A file whose hash the committed state records as `applied` is not checked or
+compiled again. Rebuilding the BDS index across its height needs the file. The
+rebuild takes the code that was written then from the block and verifies it with
+the recorded execution hash.
+
 At activation, the node persists the compiled artifacts:
 
 - normalized `__source__`

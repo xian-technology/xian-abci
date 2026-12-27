@@ -25,7 +25,11 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
   that would stop the chain. This includes the clock for staking deadlines.
 - The node refuses a state patch file whose contract source can't load, when it
   starts. Until now such a patch could be voted in, and then every call of the
-  patched contract failed. If a chain already applied one, remove its file.
+  patched contract failed.
+- A state patch file that the chain already applied is no longer checked or
+  compiled at a start, only compared by its hash. A release with stricter rules
+  starts with it, and an index rebuild shows what was applied then. Keep the
+  file for a rebuild across its height.
 - One sender can hold at most 64 transactions and 512 KiB in the transaction
   pool once it is half full.
 - RPC connections, open replies and request sizes have fixed limits, listed in

@@ -3,11 +3,16 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
+
+from contracting.artifacts import build_contract_artifacts
 
 from xian.utils.state_patches import (
     StatePatchManager,
     _validate_authority_changes,
 )
+
+PATCHED = "@export\ndef read():\n    return 11\n"
 
 
 class FakeRawDriver:
@@ -378,6 +383,83 @@ class StatePatchManagerTests(unittest.TestCase):
         self.assertIn("con_patchable.__source__", applied)
         self.assertNotIn("con_patchable.__code__", applied)
         self.assertIn("con_patchable.__xian_ir_v1__", applied)
+
+    def _source_bundle(self, patch_id="patch-source", **sources):
+        return {
+            "version": 1,
+            "patch_id": patch_id,
+            "activation_height": 44,
+            "changes": [
+                {"key": f"{name}.__source__", "value": source} for name, source in sources.items()
+            ],
+        }
+
+    def _approve(self, bundle):
+        self.write_bundle(f"{bundle['patch_id']}.json", bundle)
+        self.manager.load_patches(self.test_dir)
+        bundle_hash = self.manager.local_bundles[bundle["patch_id"]].bundle_hash
+        self.schedule_bundle(patch_id=bundle["patch_id"], bundle_hash=bundle_hash, height=44)
+
+    def _restarted(self, stricter):
+        """A manager after a restart, with a release that refuses the source or not."""
+        manager = StatePatchManager(self.driver, chain_id="test-chain")
+        refusal = ValueError("refused by a newer compiler") if stricter else None
+        compiler = mock.patch(
+            "xian.utils.state_patches.build_contract_artifacts",
+            side_effect=refusal,
+            wraps=build_contract_artifacts,
+        )
+        return manager, compiler
+
+    def test_an_applied_file_is_not_judged_again(self):
+        self._approve(self._source_bundle(con_patchable=PATCHED))
+        first = self.manager.apply_patches_for_block(44, 1, block_hash="AB")
+        receipt = {"state": [{"key": k, "value": v} for k, v in self.driver.state.items()]}
+
+        for stricter in (False, True):
+            manager, compiler = self._restarted(stricter)
+            with self.subTest(stricter=stricter), compiler as compile_source:
+                manager.load_patches(self.test_dir)
+                compile_source.assert_not_called()
+                # An index rebuilt with the newer release holds what was applied then.
+                self.assertEqual(manager.build_applied_patches_for_block(44, receipt), first)
+                compile_source.assert_not_called()
+                if not stricter:
+                    self.assertEqual(manager.build_applied_patches_for_block(44), first)
+                    continue
+                for useless in (None, {"state": []}, {"state": [
+                    {"key": "con_patchable.__source__", "value": "x"},
+                    {"key": "con_patchable.__xian_ir_v1__", "value": "{}"},
+                ]}):
+                    with self.assertRaisesRegex(ValueError, "cannot reproduce applied state patch"):
+                        manager.build_applied_patches_for_block(44, useless)
+
+    def test_a_file_the_chain_has_not_applied_is_judged(self):
+        bundle = self._source_bundle(con_patchable=PATCHED)
+        self._approve(bundle)
+        status = "governance.patches:patch-source:status"
+        for recorded in ("approved", "rejected", "expired", None):
+            self.driver.set(status, recorded)
+            manager, compiler = self._restarted(stricter=True)
+            with self.subTest(recorded), compiler:
+                with self.assertRaisesRegex(ValueError, "refused by a newer compiler"):
+                    manager.load_patches(self.test_dir)
+        # A file that differs from the applied one is not the applied one.
+        self.driver.set(status, "applied")
+        self.write_bundle("patch-source.json", {**bundle, "summary": "changed"})
+        manager, compiler = self._restarted(stricter=True)
+        with compiler, self.assertRaisesRegex(ValueError, "refused by a newer compiler"):
+            manager.load_patches(self.test_dir)
+
+    def test_an_applied_file_is_needed_only_to_rebuild_its_block(self):
+        self._approve(self._source_bundle(con_patchable=PATCHED))
+        self.manager.apply_patches_for_block(44, 1)
+        (self.test_dir / "patch-source.json").unlink()
+        manager, _ = self._restarted(stricter=False)
+        manager.load_patches(self.test_dir)
+        self.assertEqual(manager.apply_patches_for_block(45, 1), (None, []))
+        with self.assertRaisesRegex(FileNotFoundError, "patch-source"):
+            manager.build_applied_patches_for_block(44)
 
     def test_missing_local_bundle_for_governed_patch_is_an_error(self):
         self.manager.load_patches(self.test_dir)

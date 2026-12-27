@@ -14,6 +14,7 @@ use crate::{
     },
 };
 use anyhow::{Context, Result, bail, ensure};
+use std::collections::BTreeMap;
 use xian_vm_core::{
     VmValue as V,
     lmdb_env::storage_key_error,
@@ -90,11 +91,11 @@ pub(crate) fn validate(key: &str, value: &V) -> Result<()> {
     }
 }
 
-pub(crate) fn check(view: &StateView, changes: &[(String, V)]) -> Result<()> {
-    let candidate = |key: &str| changes.iter().find(|(k, _)| k == key).map(|(_, v)| v);
+pub(crate) fn check(view: &StateView, changes: &BTreeMap<String, V>) -> Result<()> {
+    let candidate = |key: &str| changes.get(key);
     if changes
-        .iter()
-        .any(|(key, _)| matches!(key.as_str(), FEES | MINIMUMS | POLICY_KEY))
+        .keys()
+        .any(|key| matches!(key.as_str(), FEES | MINIMUMS | POLICY_KEY))
     {
         Limits::from_state(|key| match candidate(key) {
             Some(value) => Ok(Some(value.clone())),
@@ -102,10 +103,7 @@ pub(crate) fn check(view: &StateView, changes: &[(String, V)]) -> Result<()> {
         })?;
     }
     check_clocks(view, changes)?;
-    if changes
-        .iter()
-        .any(|(key, _)| key.starts_with("currency.__"))
-    {
+    if changes.keys().any(|key| key.starts_with("currency.__")) {
         let flag = view.get(matrict::FLAG).map_err(anyhow::Error::msg)?;
         ensure!(
             !matrict::enabled(flag)?,
@@ -122,24 +120,24 @@ pub(crate) fn check(view: &StateView, changes: &[(String, V)]) -> Result<()> {
 }
 
 /// The queues the next block reads, including records already on chain.
-fn check_clocks(view: &StateView, changes: &[(String, V)]) -> Result<()> {
-    let patched = |key: &str| match changes.iter().find(|(k, _)| k == key) {
-        Some((_, value)) => Ok(value.clone()),
+fn check_clocks(view: &StateView, changes: &BTreeMap<String, V>) -> Result<()> {
+    let patched = |key: &str| match changes.get(key) {
+        Some(value) => Ok(value.clone()),
         None => get(view, key),
     };
-    if changes.iter().any(|(key, _)| key.starts_with(CHECKPOINTS)) {
+    if changes.keys().any(|key| key.starts_with(CHECKPOINTS)) {
         checkpoints_due(patched, 0)?;
     }
-    if changes.iter().any(|(key, _)| anchor_record(key)) {
+    if changes.keys().any(|key| anchor_record(key)) {
         anchors_due(patched, 0)?;
     }
     Ok(())
 }
 
-fn check_validator_authority(view: &StateView, changes: &[(String, V)]) -> Result<()> {
+fn check_validator_authority(view: &StateView, changes: &BTreeMap<String, V>) -> Result<()> {
     let protected = changes
-        .iter()
-        .any(|(key, _)| key.starts_with("validators.") || key.starts_with("validator_key_proofs."));
+        .keys()
+        .any(|key| key.starts_with("validators.") || key.starts_with("validator_key_proofs."));
     if protected {
         ensure!(
             !strict(view)? && get(view, SUITE)? != V::String("ml_dsa_65".into()),

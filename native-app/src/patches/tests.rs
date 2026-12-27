@@ -49,7 +49,7 @@ fn inventory(bundles: Vec<Value>) -> Inventory {
         let path = dir.path().join(format!("{i}.json"));
         fs::write(path, bundle.to_string()).unwrap();
     }
-    Inventory::load(dir.path()).unwrap()
+    Inventory::load(dir.path(), |_| Ok(None)).unwrap()
 }
 
 fn bundle(id: &str, changes: Value) -> Value {

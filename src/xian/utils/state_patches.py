@@ -83,14 +83,29 @@ def build_contract_artifacts_from_source(
         )
     except (TypeError, ValueError) as exc:
         raise ValueError(f"invalid source patch for {change['key']}: {exc}") from exc
-    if (failure := module_load_failure_json(artifacts["vm_ir_json"])) is not None:
-        raise ValueError(
-            f"invalid source patch for {change['key']}: contract cannot load: {failure}"
-        )
     return (
         artifacts["source"],
         artifacts["vm_ir_json"],
     )
+
+
+def _patched_code(changes) -> dict[str, str]:
+    """The generated IR of each contract whose source the expanded changes replace."""
+    suffix = f".{XIAN_VM_V1_IR_KEY}"
+    return {
+        change["key"].removesuffix(suffix): change["value"]
+        for change in changes
+        if change["key"].endswith(suffix)
+    }
+
+
+def _validate_patched_code(code: dict[str, str]) -> None:
+    """Refuse source that no call could load, whatever the chain holds."""
+    for contract, ir in code.items():
+        if (failure := module_load_failure_json(ir)) is not None:
+            raise ValueError(
+                f"invalid source patch for {contract}.__source__: contract cannot load: {failure}"
+            )
 
 
 def _validate_patched_keys(bundle_file: Path, key: str) -> None:
@@ -240,20 +255,14 @@ def _normalize_change(bundle_file: Path, raw_change: object) -> dict[str, Any]:
     key = raw_change.get("key")
     if not isinstance(key, str) or key == "":
         raise ValueError(f"{bundle_file} contains a patch change with no key")
-    _validate_patch_key(bundle_file, key)
-    # Generated IR embeds this comment as text. Displaying an object would
-    # depend on field order even though the approval hash sorts object keys.
-    comment = raw_change.get("comment", "")
-    if key.partition(".")[2] == "__source__" and not isinstance(comment, str):
-        raise ValueError(f"{bundle_file} requires a plain text comment for {key}")
     # The bundle hash sorts object keys recursively. LMDB preserves their
     # order, so apply that same canonical representation on every validator.
     value = loads_wire_json(_canonical_json(raw_change.get("value")))
-    _validate_patch_value(bundle_file, key, decode_wire_numbers(value))
-    return {"key": key, "value": value, "comment": comment}
+    return {"key": key, "value": value, "comment": raw_change.get("comment", "")}
 
 
 def _normalize_changes(bundle_file: Path, changes: object) -> list[dict[str, Any]]:
+    """The changes as the bundle hash covers them, whatever a release thinks of them."""
     if not isinstance(changes, list) or len(changes) == 0:
         raise ValueError(f"{bundle_file} must define a non-empty changes list")
     normalized_changes: list[dict[str, Any]] = []
@@ -264,13 +273,46 @@ def _normalize_changes(bundle_file: Path, changes: object) -> list[dict[str, Any
             raise ValueError(f"{bundle_file} contains duplicate key {change['key']!r}")
         seen_keys.add(change["key"])
         normalized_changes.append(change)
-    decoded = {change["key"]: decode_wire_numbers(change["value"]) for change in normalized_changes}
+    return normalized_changes
+
+
+def _validate_changes(bundle_file: Path, changes: list[dict[str, Any]]) -> None:
+    """Refuse changes that this release would not apply."""
+    decoded = {change["key"]: decode_wire_numbers(change["value"]) for change in changes}
+    for change in changes:
+        key = change["key"]
+        _validate_patch_key(bundle_file, key)
+        # Generated IR embeds this comment as text. Displaying an object would
+        # depend on field order even though the approval hash sorts object keys.
+        if key.partition(".")[2] == "__source__" and not isinstance(change["comment"], str):
+            raise ValueError(f"{bundle_file} requires a plain text comment for {key}")
+        _validate_patch_value(bundle_file, key, decoded[key])
     try:
         validate_checkpoint_changes(decoded)
         validate_anchor_changes(decoded)
     except ValueError as exc:
         raise ValueError(f"{bundle_file}: {exc}") from exc
-    return normalized_changes
+
+
+def _expanded_changes(
+    changes: tuple[dict[str, Any], ...], artifacts=build_contract_artifacts_from_source
+) -> tuple[dict[str, Any], ...]:
+    """The changes with normalized source and generated IR, as execution commits them."""
+    expanded: list[dict[str, Any]] = []
+    for change in changes:
+        expanded.append(dict(change))
+        contract_name, _, variable = change["key"].partition(".")
+        if variable == "__source__":
+            normalized_source, vm_ir_json = artifacts(change)
+            expanded[-1]["value"] = normalized_source
+            expanded.append(
+                {
+                    "key": f"{contract_name}.{XIAN_VM_V1_IR_KEY}",
+                    "value": vm_ir_json,
+                    "comment": f"Persisted VM IR for {change['comment']}",
+                }
+            )
+    return tuple(sorted(expanded, key=lambda item: item["key"]))
 
 
 def _bundle_identity(bundle_file: Path, payload: dict[str, Any]) -> tuple[str, int]:
@@ -316,23 +358,6 @@ def _hash_from_bundle_payload(payload: dict[str, Any]) -> str:
     return _hash_text(_canonical_json(canonical_payload))
 
 
-def _hash_from_execution_payload(payload: dict[str, Any]) -> str:
-    canonical_changes = sorted(
-        (_canonical_change(change) for change in payload["changes"]),
-        key=lambda item: item["key"],
-    )
-    canonical_payload = {
-        "activation_height": payload["activation_height"],
-        "bundle_hash": payload["bundle_hash"],
-        "changes": canonical_changes,
-        "emergency": payload["emergency"],
-        "governance_contract": payload["governance_contract"],
-        "patch_id": payload["patch_id"],
-        "proposal_id": payload["proposal_id"],
-    }
-    return _hash_text(_canonical_json(canonical_payload))
-
-
 @dataclass(frozen=True, slots=True)
 class StatePatchBundle:
     patch_id: str
@@ -343,7 +368,9 @@ class StatePatchBundle:
     uri: str
     chain_id: str | None
     changes: tuple[dict[str, Any], ...]
-    applied_changes: tuple[dict[str, Any], ...]
+    # None for a file the chain records as applied: it is identified by its hash
+    # and neither judged nor compiled again.
+    applied_changes: tuple[dict[str, Any], ...] | None
     file_path: str
 
     def to_inventory_record(self) -> dict[str, Any]:
@@ -386,6 +413,19 @@ class ScheduledPatchRecord:
             "local_bundle_available": local_bundle is not None,
             "local_file_path": None if local_bundle is None else local_bundle.file_path,
         }
+
+
+def _execution_hash(record: ScheduledPatchRecord, changes: tuple[dict[str, Any], ...]) -> str:
+    canonical_payload = {
+        "activation_height": record.activation_height,
+        "bundle_hash": record.bundle_hash,
+        "changes": sorted(map(_canonical_change, changes), key=lambda item: item["key"]),
+        "emergency": record.emergency,
+        "governance_contract": record.governance_contract,
+        "patch_id": record.patch_id,
+        "proposal_id": record.proposal_id,
+    }
+    return _hash_text(_canonical_json(canonical_payload))
 
 
 @dataclass(frozen=True, slots=True)
@@ -464,7 +504,7 @@ class StatePatchManager:
         governance_contract, chain_id = _bundle_target(
             bundle_file, payload, self.governance_contract
         )
-        normalized_changes = _normalize_changes(bundle_file, payload.get("changes"))
+        normalized_changes = tuple(_normalize_changes(bundle_file, payload.get("changes")))
 
         bundle_hash = _hash_from_bundle_payload(
             {
@@ -487,10 +527,33 @@ class StatePatchManager:
             summary=payload.get("summary", ""),
             uri=payload.get("uri", ""),
             chain_id=chain_id,
-            changes=tuple(normalized_changes),
-            applied_changes=self._build_applied_changes(normalized_changes),
+            changes=normalized_changes,
+            applied_changes=(
+                None
+                if self._is_applied(patch_id, bundle_hash)
+                else self._judged_changes(bundle_file, normalized_changes)
+            ),
             file_path=str(bundle_file.resolve()),
         )
+
+    def _patch_field(self, patch_id: str, name: str) -> Any:
+        return self.raw_driver.get_var(self.governance_contract, "patches", [patch_id, name])
+
+    def _is_applied(self, patch_id: str, bundle_hash: str) -> bool:
+        """Whether committed state records that exactly this bundle was applied."""
+        return (
+            self.raw_driver is not None
+            and self._patch_field(patch_id, "status") == "applied"
+            and self._patch_field(patch_id, "bundle_hash") == bundle_hash
+        )
+
+    @staticmethod
+    def _judged_changes(bundle_file: Path, changes: tuple[dict[str, Any], ...]):
+        """Compile at inventory load so an invalid program fails before activation."""
+        _validate_changes(bundle_file, list(changes))
+        expanded = _expanded_changes(changes)
+        _validate_patched_code(_patched_code(expanded))
+        return expanded
 
     def get_local_bundle_inventory(self) -> list[dict[str, Any]]:
         self._require_loaded()
@@ -599,32 +662,45 @@ class StatePatchManager:
         if bundle.chain_id is not None and self.chain_id != bundle.chain_id:
             raise ValueError(f"state patch {record.patch_id} targets chain_id {bundle.chain_id!r}")
 
-    @staticmethod
-    def _build_applied_changes(changes: list[dict[str, Any]]) -> tuple[dict[str, Any], ...]:
-        """Compile at inventory load so an invalid program fails before activation."""
-        applied_changes: list[dict[str, Any]] = []
-        for change in changes:
-            applied_changes.append(dict(change))
-            contract_name, _, variable = change["key"].partition(".")
-            if variable == "__source__":
-                normalized_source, vm_ir_json = build_contract_artifacts_from_source(change)
-                applied_changes[-1]["value"] = normalized_source
-                applied_changes.append(
-                    {
-                        "key": f"{contract_name}.{XIAN_VM_V1_IR_KEY}",
-                        "value": vm_ir_json,
-                        "comment": f"Persisted VM IR for {change['comment']}",
-                    }
-                )
+    def _recorded_changes(
+        self,
+        bundle: StatePatchBundle,
+        record: ScheduledPatchRecord,
+        system_receipt: dict[str, Any] | None,
+    ) -> tuple[dict[str, Any], ...]:
+        """What an applied bundle wrote, proven by the recorded execution hash.
 
-        applied_changes.sort(key=lambda item: item["key"])
-        return tuple(applied_changes)
+        This release may compile a source differently from the one that applied
+        it. The block's system receipt holds what was written then.
+        """
+        written = {
+            entry["key"]: entry["value"] for entry in (system_receipt or {}).get("state", ())
+        }
+
+        def recorded(change: dict[str, Any]) -> tuple[str, str]:
+            contract_name = change["key"].partition(".")[0]
+            return written[change["key"]], written[f"{contract_name}.{XIAN_VM_V1_IR_KEY}"]
+
+        execution_hash = self._patch_field(record.patch_id, "execution_hash")
+        for artifacts in (recorded, build_contract_artifacts_from_source):
+            try:
+                changes = _expanded_changes(bundle.changes, artifacts)
+            except (KeyError, ValueError):
+                continue
+            if _execution_hash(record, changes) == execution_hash:
+                return changes
+        raise ValueError(
+            f"cannot reproduce applied state patch {record.patch_id}: the block has no system "
+            "receipt with its code, and this release compiles the source differently. "
+            "Use the release that applied it"
+        )
 
     def _build_executions(
         self,
         *,
         height: int,
         include_applied: bool,
+        system_receipt: dict[str, Any] | None = None,
     ) -> list[PatchExecution]:
         self._require_loaded()
 
@@ -641,31 +717,24 @@ class StatePatchManager:
                 )
             self._validate_bundle_against_record(bundle, record)
             applied_changes = bundle.applied_changes
-            execution_hash = _hash_from_execution_payload(
-                {
-                    "patch_id": record.patch_id,
-                    "proposal_id": record.proposal_id,
-                    "bundle_hash": record.bundle_hash,
-                    "activation_height": record.activation_height,
-                    "governance_contract": record.governance_contract,
-                    "emergency": record.emergency,
-                    "changes": applied_changes,
-                }
-            )
+            if applied_changes is None:
+                applied_changes = self._recorded_changes(bundle, record, system_receipt)
             executions.append(
                 PatchExecution(
                     record=record,
                     bundle=bundle,
-                    execution_hash=execution_hash,
+                    execution_hash=_execution_hash(record, applied_changes),
                     applied_changes=applied_changes,
                 )
             )
         return executions
 
     def build_applied_patches_for_block(
-        self, height: int
+        self, height: int, system_receipt: dict[str, Any] | None = None
     ) -> tuple[str | None, list[dict[str, Any]]]:
-        executions = self._build_executions(height=height, include_applied=True)
+        executions = self._build_executions(
+            height=height, include_applied=True, system_receipt=system_receipt
+        )
         if not executions:
             return None, []
         aggregate_hash = _hash_text(

@@ -269,7 +269,7 @@ fn stage(view: &StateView, key: &str, value: Value) {
 fn registry(chi: u64) -> Value {
     json!({"version":1,"enrollment_open":true,"transition_chi":chi})
 }
-fn changes(items: &[(&str, Value)]) -> Vec<(String, V)> {
+fn changes(items: &[(&str, Value)]) -> BTreeMap<String, V> {
     items
         .iter()
         .map(|(key, value)| (key.to_string(), vm(value.clone())))

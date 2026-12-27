@@ -79,7 +79,7 @@ class _FakeStatePatchManager:
         self.patch_hash = patch_hash
         self.patches = patches or []
 
-    def build_applied_patches_for_block(self, height):
+    def build_applied_patches_for_block(self, height, system_receipt=None):
         return self.patch_hash, self.patches
 
 

@@ -19,12 +19,23 @@ const SOURCE: &str = r#"{"version":1,"patch_id":"abc","activation_height":1,
     "chain_id":"local", "governance_contract":"council", "uri":"local://patch",
     "changes":[{"key":"con_test.__source__","value":"@export\ndef check():\n    return 17\n","comment":"new 😀"}]}"#;
 
+/// A chain that applied nothing yet.
+fn never(_: &str) -> Result<Option<String>> {
+    Ok(None)
+}
+
+fn change(bundle: &Bundle, index: usize) -> (String, VmValue) {
+    let plan = bundle.plan.as_ref().unwrap();
+    let (key, value) = plan.changes.iter().nth(index).unwrap();
+    (key.clone(), value.clone())
+}
+
 #[test]
 fn hashes_sorted_json_but_hands_the_store_typed_values() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("test.json");
     fs::write(&path, RAW).unwrap();
-    let inventory = Inventory::load(&path).unwrap();
+    let inventory = Inventory::load(&path, never).unwrap();
     let b = inventory.get("a_0-hash").unwrap();
     assert_eq!(b.governance_contract, "governance");
     assert_eq!(b.chain_id, None);
@@ -34,16 +45,16 @@ fn hashes_sorted_json_but_hands_the_store_typed_values() {
         "a27a342e1437b2835a0a7c98d1ceabc02052570fa86fe9116fc2aceb44a4cf7d"
     );
     assert_eq!(
-        b.execution_hash(88, true),
+        b.execution_hash(b.plan.as_ref().unwrap(), 88, true),
         "ce326a61cca4f6c0711d38e895a59e2f05f169c830a109bc291270a995d1a1c6"
     );
-    assert_eq!(b.changes[0], ("a.delete".into(), VmValue::None));
+    assert_eq!(change(b, 0), ("a.delete".into(), VmValue::None));
     assert_eq!(
-        encode_stored_value(&b.changes[1].1).unwrap(),
+        encode_stored_value(&change(b, 1).1).unwrap(),
         br#"{"__fixed__":"1.75"}"#
     );
     assert_eq!(
-        encode_stored_value(&b.changes[2].1).unwrap(),
+        encode_stored_value(&change(b, 2).1).unwrap(),
         br#"{"a":{"__big_int__":"9007199254740992"},"z":"\u007f"}"#
     );
 }
@@ -52,7 +63,7 @@ fn hashes_sorted_json_but_hands_the_store_typed_values() {
 fn source_hashes_authored_text_then_execution_hashes_compiled_artifacts() {
     let dir = tempdir().unwrap();
     fs::write(dir.path().join("contract.json"), SOURCE).unwrap();
-    let inventory = Inventory::load(dir.path()).unwrap();
+    let inventory = Inventory::load(dir.path(), never).unwrap();
     let b = inventory.get("abc").unwrap();
     assert_eq!(b.governance_contract, "council");
     assert_eq!(b.chain_id.as_deref(), Some("local"));
@@ -61,18 +72,18 @@ fn source_hashes_authored_text_then_execution_hashes_compiled_artifacts() {
         "542d623ec0f032ba0c7ebec62d720e5db9e566cd790e8f5c181c21c807ad2767"
     );
     assert_eq!(
-        b.execution_hash(88, true),
+        b.execution_hash(b.plan.as_ref().unwrap(), 88, true),
         "809fb0ac24c8d335972f88b6252049014a8315d2623f88a05396e698e5c4c6b9"
     );
     assert_eq!(
-        b.changes[0],
+        change(b, 0),
         (
             "con_test.__source__".into(),
             VmValue::String("@export\ndef check():\n    return 17".into())
         )
     );
-    assert_eq!(b.changes[1].0, "con_test.__xian_ir_v1__");
-    let VmValue::String(ir) = &b.changes[1].1 else {
+    assert_eq!(change(b, 1).0, "con_test.__xian_ir_v1__");
+    let VmValue::String(ir) = &change(b, 1).1 else {
         panic!()
     };
     assert_eq!(
@@ -86,23 +97,23 @@ fn loading_is_atomic_and_ignores_non_bundles() {
     let dir = tempdir().unwrap();
     let home = dir.path();
     assert!(
-        Inventory::load(&home.join("missing"))
+        Inventory::load(&home.join("missing"), never)
             .unwrap()
             .get("abc")
             .is_none()
     );
     fs::write(home.join("README"), "ignored").unwrap();
     fs::write(home.join("one.json"), RAW).unwrap();
-    let inventory = Inventory::load(home).unwrap();
+    let inventory = Inventory::load(home, never).unwrap();
     assert!(inventory.get("a_0-hash").is_some());
     fs::write(home.join("two.json"), RAW).unwrap();
-    assert!(Inventory::load(home).is_err());
+    assert!(Inventory::load(home, never).is_err());
     fs::write(
         home.join("two.json"),
         SOURCE.replace("return 17", "return ("),
     )
     .unwrap();
-    assert!(Inventory::load(home).is_err());
+    assert!(Inventory::load(home, never).is_err());
 }
 
 #[test]
@@ -139,7 +150,7 @@ fn invalid_bundle_fields_fail_at_load() {
         let mut payload: serde_json::Value = serde_json::from_str(RAW).unwrap();
         payload[field] = invalid;
         fs::write(&path, payload.to_string()).unwrap();
-        assert!(Inventory::load(&path).is_err(), "{payload}");
+        assert!(Inventory::load(&path, never).is_err(), "{payload}");
     }
 }
 
@@ -156,7 +167,7 @@ fn source_comments_reject_all_non_text_values() {
         "null",
     ] {
         fs::write(&path, SOURCE.replace("\"new 😀\"", comment)).unwrap();
-        let err = Inventory::load(&path).err().expect(comment);
+        let err = Inventory::load(&path, never).err().expect(comment);
         assert!(format!("{err:#}").contains("comment"));
     }
 }
@@ -167,14 +178,14 @@ fn omitted_and_empty_source_comments_have_the_same_hashes() {
     let path = dir.path().join("contract.json");
     for comment in ["", r#","comment":"""#] {
         fs::write(&path, SOURCE.replace(r#","comment":"new 😀""#, comment)).unwrap();
-        let inventory = Inventory::load(&path).unwrap();
+        let inventory = Inventory::load(&path, never).unwrap();
         let b = inventory.get("abc").unwrap();
         assert_eq!(
             b.bundle_hash,
             "2d0000d48265f7f0b4ba5ffa058951c2abb140bce0c4a6c3f4caf296ce84632b"
         );
         assert_eq!(
-            b.execution_hash(88, true),
+            b.execution_hash(b.plan.as_ref().unwrap(), 88, true),
             "5ff3a33f0404099cdbd963a6252a6718fff158f7c2d5e377eb2e969fc1efa7d1"
         );
     }
@@ -194,9 +205,9 @@ fn patch_metadata_stays_untyped() {
         .replace("\"©\"", r#"{"reason":"metadata"}"#)
         .replace("\"unhashed\"", "-0");
     fs::write(&path, &payload).unwrap();
-    assert!(Inventory::load(&path).is_err());
+    assert!(Inventory::load(&path, never).is_err());
     fs::write(&path, payload.replace("-0", "0")).unwrap();
-    assert!(Inventory::load(&path).unwrap().get(&id).is_some());
+    assert!(Inventory::load(&path, never).unwrap().get(&id).is_some());
 }
 
 #[test]
@@ -207,7 +218,7 @@ fn a_source_that_no_call_could_load_is_refused_at_startup() {
         let bundle = json!({"version":1,"patch_id":"abc","activation_height":1,
             "changes":[{"key":"governance.__source__","value":source}]});
         fs::write(dir.path().join("patch.json"), bundle.to_string()).unwrap();
-        Inventory::load(dir.path()).map(|_| ())
+        Inventory::load(dir.path(), never).map(|_| ())
     };
     load("rate = 1 // 1").unwrap();
     // Only the chain knows these values, so the inventory cannot refuse them.
@@ -228,4 +239,31 @@ fn a_source_that_no_call_could_load_is_refused_at_startup() {
             "{error}"
         );
     }
+}
+
+#[test]
+fn an_applied_file_is_not_judged_again() {
+    let dir = tempdir().unwrap();
+    // This release refuses the file, as one with a stricter compiler would.
+    let refused = SOURCE.replace("return 17", "return (");
+    fs::write(dir.path().join("patch.json"), &refused).unwrap();
+    let load = |hash: Option<&str>| {
+        let hash = hash.map(str::to_owned);
+        Inventory::load(dir.path(), move |id| {
+            assert_eq!(id, "abc");
+            Ok(hash.clone())
+        })
+    };
+    // Computed by StatePatchManager for the same file.
+    let recorded = "625adf6eda3413ae9e61ef22b23534ce73d95b09220f19e01cf2f4469d646759";
+    let inventory = load(Some(recorded)).unwrap();
+    let bundle = inventory.get("abc").unwrap();
+    assert_eq!(bundle.bundle_hash, recorded);
+    assert_eq!(bundle.authored_count, 1);
+    assert!(bundle.plan.is_none());
+    // Not applied, or applied with other content: judged as always.
+    for other in [None, Some("00")] {
+        assert!(load(other).is_err());
+    }
+    assert!(Inventory::load(dir.path(), |_| bail!("unreadable state")).is_err());
 }

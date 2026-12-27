@@ -126,10 +126,15 @@ impl Replica {
         } else if let Some(schedule) = genesis.schedule()? {
             protocol::runnable(&schedule, 0)?;
         }
+        let view = store.view();
+        let patches = patches::Inventory::load(&home.join("config/state-patches"), |id| {
+            patches::applied(&view, id)
+        })?;
+        drop(view);
         Ok(Self {
             simulations: Default::default(),
             genesis,
-            patches: patches::Inventory::load(&home.join("config/state-patches"))?,
+            patches,
             store,
             notice: Default::default(),
         })

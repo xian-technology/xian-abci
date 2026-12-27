@@ -395,8 +395,9 @@ class BdsReindexer:
             if payload is not None:
                 transactions.append(payload)
 
+        system_receipt = _system_receipt(block_results)
         patch_hash, applied_patches = self.state_patch_manager.build_applied_patches_for_block(
-            height
+            height, system_receipt
         )
         return BdsBlockPayload(
             block_meta={
@@ -411,7 +412,7 @@ class BdsReindexer:
             transactions=transactions,
             state_patches=applied_patches,
             state_patch_hash=patch_hash,
-            system_receipt=_system_receipt(block_results),
+            system_receipt=system_receipt,
         )
 
     async def _read_block_and_results(self, height: int) -> tuple[dict, dict]:
