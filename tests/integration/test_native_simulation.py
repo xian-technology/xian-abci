@@ -14,6 +14,8 @@ from test_native_patches import inventory, prepare
 from test_native_rejected import RECIPIENT, metered_genesis, transfer
 from test_native_replay import BINARY
 
+from xian.simulator import TransactionSimulator
+
 pytestmark = pytest.mark.skipif(not BINARY, reason="Use scripts/validate-replay.sh")
 ROUTE = "/simulate_tx"
 BALANCE = f"currency.balances:{RECIPIENT}"
@@ -215,34 +217,53 @@ def test_simulated_submission_reports_any_name(tmp_path, name):
 NAMES = "con_nameservice"
 
 
-def test_quote_after_a_clock_starts_pays_for_the_next_block(tmp_path):
-    """A purchase starts a clock that the next block sets before its
-    transactions. A quote made in between must cover that block's work."""
+NAME_CALLS = [
+    ("mint_name", {"name": "second"}),
+    ("set_primary_name", {"name": "name0"}),
+    ("set_records", {"name": "name0", "records": {"url": "xian.org"}}),
+    ("renew_name", {"name": "name0"}),
+]
+
+
+@pytest.mark.parametrize(
+    ("contract", "setup", "start", "calls"),
+    [
+        (NAMES, [], lambda turn: ("mint_name", {"name": f"name{turn}"}), NAME_CALLS),
+        (
+            "validators",
+            [("validators", "delegate", {"validator": VALIDATOR_ID, "amount": 500})],
+            lambda turn: ("undelegate", {"validator": VALIDATOR_ID, "amount": 1}),
+            [("undelegate", {"validator": VALIDATOR_ID, "amount": 2})],
+        ),
+    ],
+    ids=["names", "staking"],
+)
+def test_quote_after_a_clock_starts_pays_for_the_next_block(
+    tmp_path, contract, setup, start, calls
+):
+    """A purchase or an unbonding starts a clock that the next block sets before
+    its transactions. A quote made in between must cover that block's work."""
 
     async def run():
         async with history(tmp_path, metered_genesis("paid_metered")) as chain:
 
-            async def send(contract, function, kwargs, chi=9000):
+            async def send(target, function, kwargs, chi=9000):
                 nonce = next(nonces)
-                tx = signed_tx(FOUNDER, contract, function, kwargs, nonce=nonce, chi=chi)
+                tx = signed_tx(FOUNDER, target, function, kwargs, nonce=nonce, chi=chi)
                 block = await chain.block([tx])
                 return json.loads(block.tx_results[0].data)["chi_used"]
 
             nonces = iter(range(100))
             await chain.block([])
-            await send("currency", "approve", {"to": NAMES, "amount": 1000})
-            calls = [
-                ("mint_name", {"name": "second"}),
-                ("set_primary_name", {"name": "name0"}),
-                ("set_records", {"name": "name0", "records": {"url": "xian.org"}}),
-                ("renew_name", {"name": "name0"}),
-            ]
+            await send("currency", "approve", {"to": contract, "amount": 1000})
+            for call in setup:
+                await send(*call)
             for turn, (function, kwargs) in enumerate(calls):
-                await send(NAMES, "mint_name", {"name": f"name{turn}"})
-                call = dict(sender=FOUNDER_ID, contract=NAMES, function=function, kwargs=kwargs)
+                await send(contract, *start(turn))
+                call = dict(sender=FOUNDER_ID, contract=contract, function=function, kwargs=kwargs)
                 quote = await simulate(chain, call)
                 assert quote["status"] == 0, quote
-                used = await send(NAMES, function, kwargs, chi=quote["chi_used"])
+                used = await send(contract, function, kwargs, chi=quote["chi_used"])
                 assert used == quote["chi_used"]
 
     asyncio.run(run())
@@ -254,6 +275,11 @@ def test_simulation_leaves_the_clocks_to_the_block(tmp_path):
             assert (await simulate(chain, payment()))["status"] == 0
             ready = "/get/time_checkpoints.keeper_ready"
             assert (await chain.query(ready)).value == b"False"
+            # Also when the caller's own pending state is what the call reads.
+            app = chain.node.app
+            local = TransactionSimulator(client=app.client, chain_id=app.chain_id)
+            assert local.simulate(payment(), block_meta={"height": 1, "nanos": 1})["status"] == 0
+            assert app.client.raw_driver.get("time_checkpoints.keeper_ready") is False
             await chain.block([])
             assert (await chain.query(ready)).value == b"True"
 
