@@ -380,6 +380,7 @@ class BdsWorkerTests(unittest.IsolatedAsyncioTestCase):
             ("\0" * 64, "Expecting value"),
             ("[]", "attribute"),
             ('{"version": 4, "protocol": 1}', "block_meta"),
+            (json.dumps({**old_format, "version": 4, "block_time": None}), "TypeError"),
             (json.dumps(old_format), "unsupported BDS spool format version"),
         ]:
             with self.subTest(text=text[:20]), TemporaryDirectory() as spool_dir:
