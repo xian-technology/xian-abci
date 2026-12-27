@@ -143,6 +143,9 @@ pub async fn run(settings: Settings) -> Result<()> {
         Some(address) => StoreIdentity::RemoteSigner(address),
     };
     let started = store.bind_identity(&peer.to_bytes(), binding, &wal)?;
+    if started {
+        crate::wal::drop_unwritten_tail(&wal).context("checking the end of the consensus WAL")?;
+    }
     let signing_fence = fence_path
         .zip(validator)
         .map(|(path, address)| {

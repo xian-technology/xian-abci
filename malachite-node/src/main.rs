@@ -15,6 +15,7 @@ mod rpc;
 mod signing_fence;
 mod snapshot;
 mod store;
+mod wal;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};

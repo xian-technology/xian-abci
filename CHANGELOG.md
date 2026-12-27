@@ -36,6 +36,9 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 ### Fixed
 
+- A power loss can leave zeros at the end of the consensus WAL, where the last
+  writes never reached the disk. The node removes them and starts. Until now
+  every start failed with `Corrupted WAL entry encountered`.
 - The dashboard writes numbers in English like the rest of the page. In a German
   browser block 1,234 was "1.234".
 - A voted `rebalance_interval` of any size can no longer stop the chain.
