@@ -199,13 +199,17 @@ def validate_transition_budget(policy, fees):
             raise ValueError("registry transition exceeds the transaction chi cap")
 
 
+def _require_still_strict(current, candidate):
+    if candidate is None or candidate.version != 2:
+        raise ValueError("strict account registry cannot return to legacy authorization")
+    change = (current.enrollment_open, candidate.enrollment_open)
+    if change[0] is not change[1] and change != (True, False):
+        raise ValueError("strict enrollment can only be closed, never opened or removed")
+
+
 def validate_policy_change(current, candidate, zk_enabled):
     if current is not None and current.version == 2:
-        if candidate is None or candidate.version != 2:
-            raise ValueError("strict account registry cannot return to legacy authorization")
-        change = (current.enrollment_open, candidate.enrollment_open)
-        if change[0] is not change[1] and change != (True, False):
-            raise ValueError("strict enrollment can only be closed, never opened or removed")
+        _require_still_strict(current, candidate)
     if candidate is not None and candidate.version == 2 and zk_enabled:
         raise ValueError("strict account registry requires disabled zk proofs")
 
@@ -354,7 +358,8 @@ def _verify_spend(payload, auth, current, compact_wire):
         raise ValueError("invalid hybrid transaction signature")
 
 
-def _verify_transition(payload, auth, current, policy, listed):
+def _require_transition(payload, current, policy, listed):
+    """Whether this account may make this change now, before any proof is read."""
     operation = payload["function"]
     if operation not in {"create", "enroll", "rotate", "recover"}:
         raise ValueError("unsupported registry operation")
@@ -366,6 +371,11 @@ def _verify_transition(payload, auth, current, policy, listed):
         raise ValueError("invalid account transition for current authority")
     if operation == "enroll" and policy.version == 2 and not listed:
         raise ValueError("account is not listed for enrollment")
+
+
+def _verify_transition(payload, auth, current, policy, listed):
+    _require_transition(payload, current, policy, listed)
+    operation = payload["function"]
     fields = {"scheme", "signature", "recovery_proof"}
     if operation != "create":
         fields.add("active_proof")
