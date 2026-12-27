@@ -209,7 +209,27 @@ def fail(key: str, value: Any):
     notes[key] = value
     assert False, f"refused {value}"
 """
-BROKEN = ("def f(:\n", "import os\n", "@export\ndef a():\n    return 1.5\n", "x = 1\n", "")
+BROKEN = (
+    "def f(:\n",
+    "import os\n",
+    "@export\ndef a():\n    return 1.5\n",
+    "x = 1\n",
+    "",
+    "seen = Hash()\nif True:\n    seen = 1\n@export\ndef a():\n    return seen['a']\n",
+)
+# These compile, and all but the last fail when the module loads.
+UNLOADABLE = [
+    f"{code}\n@export\ndef note(key: str, value: Any):\n    return value\n"
+    for code in (
+        "rate = 1 // 0",
+        "seen = Hash()\nseen['a'] = 1\nassert seen['a'] == 2, 'fresh ' + ctx.caller",
+        "import currency\nassert currency.balance_of(address=ctx.caller) < 0, 'rich'",
+        "big = [0] * 10000\nwhile True:\n    big = sorted(big)",
+        "def deep(n):\n    return deep(n + 1)\nend = deep(0)",
+        "import con_fuzz2",
+        "assert ctx.submission_name is not None, 'only its deployment loads this'",
+    )
+]
 
 VALUES = [
     0,
@@ -485,7 +505,7 @@ class History:
     def deploy(self):
         rng, name = self.rng, f"con_fuzz{self.rng.randint(0, 3)}"
         name = rng.choice([name, name, name, "con_Fuzz", "nope", "con_" + "z" * 300])
-        kwargs = {"name": name, "code": rng.choice([LOGIC, LOGIC, LOGIC, *BROKEN])}
+        kwargs = {"name": name, "code": rng.choice([LOGIC, LOGIC, LOGIC, *BROKEN, *UNLOADABLE[:3], *UNLOADABLE])}
         if rng.random() < 0.3:
             kwargs["constructor_args"] = {"start": rng.choice([3, "x", 10**30])}
         if rng.random() < 0.3:
