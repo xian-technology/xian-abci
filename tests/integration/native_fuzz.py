@@ -1235,25 +1235,8 @@ class History:
 
     async def run(self):
         genesis = self.genesis()
-        constants = node_constants(self.root / "p", genesis)
-        python, native = constants.NODE_HOME, self.root / "n"
-        config = python / "config/xian.toml"
-        config.write_text(config.read_text().replace("metrics_enabled = true", ""))
-        subprocess.run([BINARY, "init", constants.GENESIS, native], env=NATIVE_ENV, check=True)
-        self.patches([python, native])
-        command = [sys.executable, "-m", "xian.xian_abci", "--malachite-home", python]
-        self.apps = [
-            Application(
-                "python",
-                [*command, "--socket", self.root / "p.sock"],
-                python,
-                self.root / "p.sock",
-                {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
-            ),
-            Application(
-                "native", [BINARY, "serve", native], native, native / "replay.sock", NATIVE_ENV
-            ),
-        ]
+        self.apps = pair_of_applications(self.root, genesis)
+        self.patches([app.home for app in self.apps])
         self.exports = genesis_exports(genesis)
         self.nonces, self.permits, self.tokens = {}, {}, []
         self.proposals, self.voted = {}, set()
@@ -1350,6 +1333,28 @@ class History:
         if keys:
             lines = [f"{key!r}: {python.get(key)!r} != {native.get(key)!r}" for key in keys[:10]]
             raise Difference("stored rows differ\n" + "\n".join(lines))
+
+
+def pair_of_applications(root: Path, genesis: dict) -> list[Application]:
+    """The Python application and the native replica, each with a home for this genesis."""
+    constants = node_constants(root / "p", genesis)
+    python, native = constants.NODE_HOME, root / "n"
+    config = python / "config/xian.toml"
+    config.write_text(config.read_text().replace("metrics_enabled = true", ""))
+    subprocess.run([BINARY, "init", constants.GENESIS, native], env=NATIVE_ENV, check=True)
+    command = [sys.executable, "-m", "xian.xian_abci", "--malachite-home", python]
+    return [
+        Application(
+            "python",
+            [*command, "--socket", root / "p.sock"],
+            python,
+            root / "p.sock",
+            {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+        ),
+        Application(
+            "native", [BINARY, "serve", native], native, native / "replay.sock", NATIVE_ENV
+        ),
+    ]
 
 
 def describe(replies) -> str:
