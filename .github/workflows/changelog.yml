@@ -28,5 +28,10 @@ jobs:
           ref: main
           path: xian-meta
 
+      - name: Set up Python 3.14
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.14"
+
       - name: Check the changelog
-        run: python3 xian-meta/scripts/check_release_catalog.py --workspace-root .
+        run: python xian-meta/scripts/check_release_catalog.py --workspace-root .
