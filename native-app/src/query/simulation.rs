@@ -73,8 +73,9 @@ impl Payload {
             Err(reason) => return self.invalid(reason),
         };
         let view = StateView::new(Arc::new(snapshot), Default::default());
-        let meta = super::meta("simulate", &chain, self.height as u64, nanos);
+        // The next block's time is not known yet. Keep the committed one.
         let next = self.height as u64 + 1;
+        let meta = super::meta("simulate", &chain, next, nanos);
         match simulate(&input, &view, &chain, &meta, next) {
             Ok(outcome) => self.reply(outcome),
             Err(reason) => self.failure(input.payload, format!("Simulation error: {reason}")),
@@ -139,6 +140,8 @@ fn simulate(
     let limits = Limits::read(view).map_err(|e| e.to_string())?;
     let policy =
         crate::admission::policy(view, next).map_err(|e| crate::protocol::query_error(&e))?;
+    let height = i64::try_from(next).map_err(|e| e.to_string())?;
+    crate::system::clocks(view, meta, height, &policy).map_err(|e| e.to_string())?;
     let hash = Sha3_256::digest(format!("{}:{}", meta.nanos, input.hash));
     let call = QueryCall {
         sender: input.sender.clone(),

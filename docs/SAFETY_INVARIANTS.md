@@ -154,8 +154,10 @@ This file records the runtime properties that must hold before an
 
 ## Readonly Execution And Operator Identity
 
-- Readonly simulation uses the latest committed height H and timestamp,
-  rather than a guessed H+1 or wall-clock time. Its committed LMDB snapshot,
+- Readonly simulation models block H+1 on the latest committed state H: the
+  next height, the clock batches that block runs before its transactions, and
+  the committed timestamp rather than wall-clock time. It never reads an
+  in-flight block. Its committed LMDB snapshot,
   pending overlay, nonce, runtime-feature fallback and metadata are captured
   under the state-transition lock and kept consistent through all estimation
   rounds. A map resize invalidates the snapshot explicitly and requires a new

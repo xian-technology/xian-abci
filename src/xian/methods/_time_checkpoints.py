@@ -3,6 +3,7 @@
 from xian.methods._time_batch import is_clock_integer, process_time_batch
 
 PREFIX = "time_checkpoints."
+SYSTEM_CHECKPOINT_SENDER = "__time_checkpoints__"
 MARKERS = ("protocol_version", "keeper_ready", "queue_head")
 
 # What every block must be able to read. A patch may write nothing else.
@@ -61,7 +62,7 @@ def maybe_process_time_checkpoints(self, *, height):
             self,
             height=height,
             contract="time_checkpoints",
-            sender="__time_checkpoints__",
+            sender=SYSTEM_CHECKPOINT_SENDER,
             signature="time-checkpoint-batch",
             stage="finalize_time_checkpoints",
             message="Processed immutable time-checkpoint batch",

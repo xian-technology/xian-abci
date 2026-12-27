@@ -53,6 +53,9 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 ### Fixed
 
+- The fee estimate runs a call as the next block would. Right after somebody
+  bought a name, estimates for names came out too low, so the next purchase,
+  renewal or main name ran out of chi on the first try.
 - A power loss can leave zeros at the end of the consensus WAL, where the last
   writes never reached the disk. The node removes them and starts. Until now
   every start failed with `Corrupted WAL entry encountered`.

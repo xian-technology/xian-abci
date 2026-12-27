@@ -712,7 +712,7 @@ class TestQuery(unittest.IsolatedAsyncioTestCase):
 
     async def test_idle_simulation_uses_durable_height_and_time_instead_of_stale_mirror(self):
         self.app.client.submit(
-            "@export\ndef gated():\n    assert block_num >= 100, 'too early'\n"
+            "@export\ndef gated():\n    assert block_num >= 101, 'too early'\n"
             "    return {'height': block_num, 'year': now.year}\n",
             name="con_height",
         )
@@ -731,7 +731,7 @@ class TestQuery(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(response.height, 100)
         self.assertEqual(result["status"], 0, result)
-        self.assertEqual(result["result"], {"height": 100, "year": 2024})
+        self.assertEqual(result["result"], {"height": 101, "year": 2024})
 
     async def test_simulate_tx_query_releases_state_lock_while_worker_runs(self):
         # A simulation may run until simulation_timeout_ms. Untrusted RPC
@@ -767,7 +767,8 @@ class TestQuery(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(response.code, self.constants.OkCode)
         self.assertEqual(json.loads(response.value), {"status": 0, "result": "done"})
-        self.assertEqual(captured[0].block_meta, self.app.committed_block_meta())
+        committed = self.app.committed_block_meta()
+        self.assertEqual(captured[0].block_meta, {**committed, "height": committed["height"] + 1})
 
     async def test_simulation_keeps_committed_epoch_and_values_when_next_block_commits(self):
         self.app.client.submit(
@@ -777,7 +778,7 @@ class TestQuery(unittest.IsolatedAsyncioTestCase):
         )
         driver = self.app.client.raw_driver
         driver.set("con_epoch.value", 99)
-        stage_latest_block(driver, block_hash=b"1" * 32, height=99, nanos=1_710_000_000_000_000_000)
+        stage_latest_block(driver, block_hash=b"1" * 32, height=98, nanos=1_710_000_000_000_000_000)
         driver.commit()
         started, release = threading.Event(), threading.Event()
         run = PreparedSimulation.run_in_rust
@@ -796,7 +797,7 @@ class TestQuery(unittest.IsolatedAsyncioTestCase):
                 async with self.app._state_transition_lock:
                     driver.set("con_epoch.value", 100)
                     stage_latest_block(
-                        driver, block_hash=b"2" * 32, height=100, nanos=1_740_000_000_000_000_000
+                        driver, block_hash=b"2" * 32, height=99, nanos=1_740_000_000_000_000_000
                     )
                     driver.commit()
             finally:
@@ -804,10 +805,10 @@ class TestQuery(unittest.IsolatedAsyncioTestCase):
             response = await task
 
         result = json.loads(response.value)
-        self.assertEqual(response.height, 99)
+        self.assertEqual(response.height, 98)
         self.assertEqual(result["status"], 0, result)
         self.assertEqual(result["result"], {"epoch": 0, "value": 99, "year": 2024})
-        self.assertEqual(self.app.committed_block_meta()["height"], 100)
+        self.assertEqual(self.app.committed_block_meta()["height"], 99)
 
     async def test_simulate_tx_query_returns_structured_failure_when_disabled(
         self,

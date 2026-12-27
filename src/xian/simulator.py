@@ -26,6 +26,8 @@ from xian.execution_engine import (
 )
 from xian.execution_policy import EXECUTION_POLICY_KEY, CommittedReader, next_protocol
 from xian.fee_policy import CHI_MINIMUMS_KEY, ChiMinimums
+from xian.methods._stake_time import SYSTEM_STAKE_TIME_SENDER, anchor_batch_due
+from xian.methods._time_checkpoints import SYSTEM_CHECKPOINT_SENDER, checkpoint_batch_due
 from xian.node_defaults import RUNTIME_DEFAULTS
 from xian.utils.block import (
     get_latest_block_nanos,
@@ -53,6 +55,12 @@ def decode_simulation_payload(encoded: str | bytes):
 
 
 DEFAULT_SIMULATION_CHI = 1_000_000
+
+# The clock batches a block runs before its transactions, in order.
+_CLOCKS = (
+    (checkpoint_batch_due, "time_checkpoints", SYSTEM_CHECKPOINT_SENDER),
+    (anchor_batch_due, "validator_penalties", SYSTEM_STAKE_TIME_SENDER),
+)
 NONCE_FILENAME = Constants.NONCE_FILENAME
 
 
@@ -175,6 +183,13 @@ def estimate_chi_supply(
             break
         supplied, estimate = supplied - 1, lower
     return supplied, estimate
+
+
+def _next_block(committed: dict) -> dict:
+    """The block a simulation models: the next height. Its time is not known
+    yet, so it keeps the committed one."""
+    height = committed.get("height")
+    return committed if height is None else {**committed, "height": height + 1}
 
 
 def _simulation_result(payload: dict, *, status: int, writes, events, chi_used, result) -> dict:
@@ -335,6 +350,8 @@ class TransactionSimulator:
             if raw_minimums is not None
             else None
         )
+        pending = pending.snapshot()
+        self._run_clocks(storage, pending, environment, protocol)
         chi_supplied, run = estimate_chi_supply(
             lambda chi_supplied: self._run_in_rust(
                 storage,
@@ -354,6 +371,31 @@ class TransactionSimulator:
         # The response reports the chi to supply (above the run's own chi
         # only when no nearby supply uses exactly itself).
         return self._rust_result(payload, replace(run, chi_used=chi_supplied))
+
+    @staticmethod
+    def _run_clocks(storage, pending, environment, protocol) -> None:
+        """Stage the clock batches this block runs before its transactions."""
+        committed = CommittedReader(storage)
+
+        def read(key):
+            staged, raw = pending.lookup(key)
+            if not staged:
+                return committed.value_from_disk(key)
+            return None if raw is None else loads_wire_json(raw)
+
+        kwargs = {"max_work": 32}
+        for due, contract, sender in _CLOCKS:
+            if due(read, environment["block_num"]):
+                call = {
+                    "sender": sender,
+                    "contract_name": contract,
+                    "function_name": "process_time_anchors",
+                    "kwargs": kwargs,
+                }
+                context = vm_call_context(environment=environment, **call)
+                execute_tx(
+                    storage, pending, context=context, meter=False, protocol=protocol, **call
+                )
 
     def _run_in_rust(
         self,
@@ -581,7 +623,7 @@ class QuerySimulationService:
                 simulator=simulator,
                 payload=payload,
                 nonce=simulator.envelope_nonce(payload),
-                block_meta=self.get_block_meta() or {},
+                block_meta=_next_block(self.get_block_meta() or {}),
                 max_chi=self.max_chi,
                 pending=overlay.snapshot(),
                 storage=reservation.reader,

@@ -106,9 +106,11 @@ Readonly simulation is exposed through:
 
 - `/simulate_tx/<encoded_payload>`
 
-The simulator uses the latest known block metadata when available so that
-`now`, `block_num`, `chain_id`, and execution mode match real execution as
-closely as possible.
+The simulator runs the call as the next block would: `block_num` is the
+committed height plus one, and clocks that earlier blocks started (a name
+lease, a DAO lock, an unbonding) are set first, as a block does before its
+transactions. The next block's time is not known yet, so `now` is the
+committed block's time.
 
 Its chi budget is the chain's per-transaction cap `max_tx_chi` from
 `__fee_policy`. The optional xian.toml `simulation_max_chi` can only lower it

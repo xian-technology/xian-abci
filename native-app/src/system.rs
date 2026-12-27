@@ -50,26 +50,84 @@ pub fn before<'a>(
     };
     view.record_chain(true);
     evidence::apply(&host, &req.misbehavior, parent_nanos)?;
-    if checkpoints_due(|key| get(view, key), height)? {
-        host.run(
-            "__time_checkpoints__",
-            "time_checkpoints",
+    clocks(view, meta, height, policy)?;
+    view.record_chain(false);
+    Ok(host)
+}
+
+/// Advance the clocks that earlier blocks started. A block does this before
+/// its transactions, and a simulation of that block does the same.
+pub(crate) fn clocks(
+    view: &StateView,
+    meta: &BlockMeta,
+    height: i64,
+    policy: &BlockPolicy,
+) -> Result<()> {
+    let batch = |sender, contract, signature: &str| {
+        call(
+            view,
+            meta,
+            policy,
+            sender,
+            contract,
             "process_time_anchors",
             json!({"max_work":32}),
-            format!("time-checkpoint-batch:{height}"),
+            format!("{signature}:{height}"),
+        )
+    };
+    if checkpoints_due(|key| get(view, key), height)? {
+        batch(
+            "__time_checkpoints__",
+            "time_checkpoints",
+            "time-checkpoint-batch",
         )?;
     }
     if anchors_due(|key| get(view, key), height)? {
-        host.run(
+        batch(
             "__stake_time_driver__",
             "validator_penalties",
-            "process_time_anchors",
-            json!({"max_work":32}),
-            format!("stake-time-anchor-batch:{height}"),
+            "stake-time-anchor-batch",
         )?;
     }
-    view.record_chain(false);
-    Ok(host)
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn call(
+    view: &StateView,
+    meta: &BlockMeta,
+    policy: &BlockPolicy,
+    sender: &str,
+    contract: &str,
+    function: &str,
+    kwargs: Value,
+    signature: String,
+) -> Result<()> {
+    let doc = json!({
+        "metadata": {"signature": signature},
+        "payload": {
+            "sender": sender,
+            "contract": contract,
+            "function": function,
+            "kwargs": kwargs,
+            "chi_supplied": 0
+        }
+    });
+    let raw = hex::encode(xian_fastpath_core::canonical_json(&doc).map_err(|e| anyhow!("{e}"))?);
+    let tx = prepared_tx(raw.as_bytes(), meta).context("invalid system transaction")?;
+    let policy = BlockPolicy {
+        meter_execution: false,
+        charge_fees: false,
+        distribute_fee_rewards: false,
+        ..policy.clone()
+    };
+    let executor = BlockExecutor::new(view.clone(), policy);
+    // As in the Python application a contract refusal leaves no effects.
+    // Only a host failure aborts finalization.
+    executor
+        .execute(&tx)
+        .map_err(|e| anyhow!("system call {contract}.{function}: {e:?}"))?;
+    Ok(())
 }
 
 impl System<'_> {
@@ -81,32 +139,16 @@ impl System<'_> {
         kwargs: Value,
         signature: String,
     ) -> Result<()> {
-        let doc = json!({
-            "metadata": {"signature": signature},
-            "payload": {
-                "sender": sender,
-                "contract": contract,
-                "function": function,
-                "kwargs": kwargs,
-                "chi_supplied": 0
-            }
-        });
-        let raw =
-            hex::encode(xian_fastpath_core::canonical_json(&doc).map_err(|e| anyhow!("{e}"))?);
-        let tx = prepared_tx(raw.as_bytes(), self.meta).context("invalid system transaction")?;
-        let policy = BlockPolicy {
-            meter_execution: false,
-            charge_fees: false,
-            distribute_fee_rewards: false,
-            ..self.policy.clone()
-        };
-        let executor = BlockExecutor::new(self.view.clone(), policy);
-        // As in the Python application a contract refusal leaves no effects.
-        // Only a host failure aborts finalization.
-        executor
-            .execute(&tx)
-            .map_err(|e| anyhow!("system call {contract}.{function}: {e:?}"))?;
-        Ok(())
+        call(
+            self.view,
+            self.meta,
+            self.policy,
+            sender,
+            contract,
+            function,
+            kwargs,
+            signature,
+        )
     }
 
     /// Retain the longest obligation, even if another transaction lowers the period.

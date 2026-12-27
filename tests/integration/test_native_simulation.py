@@ -148,11 +148,11 @@ def test_simulated_deployment_is_discarded_and_kwargs_follow_signing_order(tmp_p
             tx = signed_tx(FOUNDER, "submission", "submit_contract", args, nonce=0, chi=150_000)
             await chain.block([tx])
             result = (await simulate(chain, view))["result"]
-            assert result[:2] == [1, 2026]
+            assert result[:2] == [2, 2026]
             assert result[3:] == [["a", "z"], options]
             await chain.block([])
             later = (await simulate(chain, view))["result"]
-            assert later[0] == 2 and later[2] != result[2]
+            assert later[0] == 3 and later[2] != result[2]
 
     asyncio.run(run())
 
@@ -208,5 +208,53 @@ def test_simulated_submission_reports_any_name(tmp_path, name):
             call = dict(payment(), contract="submission", function="submit_contract")
             quote = await simulate(chain, dict(call, kwargs={"name": name, "code": "x = 1\n"}))
             assert quote["status"] == 1 and quote["chi_used"] > 0
+
+    asyncio.run(run())
+
+
+NAMES = "con_nameservice"
+
+
+def test_quote_after_a_clock_starts_pays_for_the_next_block(tmp_path):
+    """A purchase starts a clock that the next block sets before its
+    transactions. A quote made in between must cover that block's work."""
+
+    async def run():
+        async with history(tmp_path, metered_genesis("paid_metered")) as chain:
+
+            async def send(contract, function, kwargs, chi=9000):
+                nonce = next(nonces)
+                tx = signed_tx(FOUNDER, contract, function, kwargs, nonce=nonce, chi=chi)
+                block = await chain.block([tx])
+                return json.loads(block.tx_results[0].data)["chi_used"]
+
+            nonces = iter(range(100))
+            await chain.block([])
+            await send("currency", "approve", {"to": NAMES, "amount": 1000})
+            calls = [
+                ("mint_name", {"name": "second"}),
+                ("set_primary_name", {"name": "name0"}),
+                ("set_records", {"name": "name0", "records": {"url": "xian.org"}}),
+                ("renew_name", {"name": "name0"}),
+            ]
+            for turn, (function, kwargs) in enumerate(calls):
+                await send(NAMES, "mint_name", {"name": f"name{turn}"})
+                call = dict(sender=FOUNDER_ID, contract=NAMES, function=function, kwargs=kwargs)
+                quote = await simulate(chain, call)
+                assert quote["status"] == 0, quote
+                used = await send(NAMES, function, kwargs, chi=quote["chi_used"])
+                assert used == quote["chi_used"]
+
+    asyncio.run(run())
+
+
+def test_simulation_leaves_the_clocks_to_the_block(tmp_path):
+    async def run():
+        async with history(tmp_path, local_genesis()) as chain:
+            assert (await simulate(chain, payment()))["status"] == 0
+            ready = "/get/time_checkpoints.keeper_ready"
+            assert (await chain.query(ready)).value == b"False"
+            await chain.block([])
+            assert (await chain.query(ready)).value == b"True"
 
     asyncio.run(run())
