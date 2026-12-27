@@ -461,6 +461,46 @@ class StatePatchManagerTests(unittest.TestCase):
         with self.assertRaisesRegex(FileNotFoundError, "patch-source"):
             manager.build_applied_patches_for_block(44)
 
+    def test_a_bundle_cannot_contain_an_import_cycle(self):
+        cycle = {"con_a": "import con_b\n" + PATCHED, "con_b": "import con_a\n" + PATCHED}
+        path = self.write_bundle("cycle.json", self._source_bundle(**cycle))
+        with self.assertRaisesRegex(ValueError, "cycle: con_a -> con_b -> con_a"):
+            self.manager.load_patches(path)
+        # Only the chain knows what a contract outside the bundle imports.
+        path = self.write_bundle("cycle.json", self._source_bundle(con_a=cycle["con_a"]))
+        self.manager.load_patches(path)
+
+    def test_a_patch_that_would_close_an_import_cycle_is_rejected_at_activation(self):
+        self._approve(self._source_bundle(con_b=PATCHED))
+        self.manager.apply_patches_for_block(44, 1)
+        self._approve(self._source_bundle("patch-a", con_a="import con_b\n" + PATCHED))
+        self._approve(self._source_bundle("patch-b", con_b="import con_a\n" + PATCHED))
+        self._approve(self._source_bundle("patch-c", con_c="import con_b\n" + PATCHED))
+        before = self.driver.get("con_b.__source__")
+
+        _, executions = self.manager.apply_patches_for_block(44, 1)
+
+        self.assertEqual([entry["patch_id"] for entry in executions], ["patch-a", "patch-c"])
+        self.assertEqual(self.driver.get("con_b.__source__"), before)
+        for patch_id, status in (("a", "applied"), ("b", "rejected"), ("c", "applied")):
+            self.assertEqual(self.driver.get(f"governance.patches:patch-{patch_id}:status"), status)
+        self.assertIsNone(self.driver.get("governance.patches:patch-b:execution_hash"))
+        # The rebuilt index does not contain the rejected patch either.
+        _, rebuilt = self.manager.build_applied_patches_for_block(44)
+        self.assertEqual(
+            [entry["patch_id"] for entry in rebuilt], ["patch-a", "patch-c", "patch-source"]
+        )
+
+    def test_a_block_whose_only_patch_is_rejected_reports_no_patch(self):
+        self._approve(self._source_bundle(con_a="import con_b\n" + PATCHED))
+        # Deployed after the vote, when con_a did not import it yet.
+        ir = build_contract_artifacts(
+            module_name="con_b", source="import con_a\n" + PATCHED, vm_profile="xian_vm_v2"
+        )["vm_ir_json"]
+        self.driver.set("con_b.__xian_ir_v1__", ir)
+        self.assertEqual(self.manager.apply_patches_for_block(44, 1), (None, []))
+        self.assertIsNone(self.driver.get("con_a.__source__"))
+
     def test_missing_local_bundle_for_governed_patch_is_an_error(self):
         self.manager.load_patches(self.test_dir)
         self.schedule_bundle(

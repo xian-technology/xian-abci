@@ -114,6 +114,18 @@ fn resolve<'a>(
 impl Execution<'_> {
     fn stage(self, view: &StateView, height: i64, meta: &BlockMeta) -> Result<i64> {
         let changes = &self.plan.changes;
+        // A deployment after the vote can cause this, so it must not stop the chain.
+        let stored = |key: &str| view.get(key).map_err(anyhow::Error::msg);
+        if let Some(failure) = self.plan.import_failure(stored)? {
+            let patch = self.prefix.trim_end_matches(':');
+            eprintln!("ERROR state patch {patch} is rejected, not applied: {failure}");
+            write(
+                view,
+                &format!("{}status", self.prefix),
+                V::String("rejected".into()),
+            )?;
+            return Ok(0);
+        }
         rules::check(view, changes)?;
         let mut required = 0;
         for (key, value) in changes {

@@ -12,7 +12,7 @@ from contracting.storage.driver import XIAN_VM_V1_IR_KEY
 from contracting.storage.lmdb_environment import validate_storage_key
 from loguru import logger
 from xian_runtime_types.encoding import decode_wire_numbers, loads_wire_json
-from xian_vm_core import module_load_failure_json
+from xian_vm_core import contract_import_failure, module_load_failure_json
 
 from xian.account_registry import (
     POLICY_KEY,
@@ -99,6 +99,17 @@ def _patched_code(changes) -> dict[str, str]:
     }
 
 
+def _import_failure(code: dict[str, str], read_ir) -> str | None:
+    """Why no call of a patched contract could prepare its imports, such as a cycle."""
+
+    def ir(contract: str) -> str | None:
+        value = code[contract] if contract in code else read_ir(contract)
+        return value if isinstance(value, str) else None
+
+    failures = (contract_import_failure(contract, ir) for contract in sorted(code))
+    return next((failure for failure in failures if failure is not None), None)
+
+
 def _validate_patched_code(code: dict[str, str]) -> None:
     """Refuse source that no call could load, whatever the chain holds."""
     for contract, ir in code.items():
@@ -106,6 +117,8 @@ def _validate_patched_code(code: dict[str, str]) -> None:
             raise ValueError(
                 f"invalid source patch for {contract}.__source__: contract cannot load: {failure}"
             )
+    if (failure := _import_failure(code, lambda _: None)) is not None:
+        raise ValueError(f"invalid source patch: {failure}")
 
 
 def _validate_patched_keys(bundle_file: Path, key: str) -> None:
@@ -753,6 +766,25 @@ class StatePatchManager:
         for change in execution.applied_changes:
             self.raw_driver.set(change["key"], decode_wire_numbers(change["value"]))
 
+    def _refuse_import_failure(self, execution: PatchExecution) -> bool:
+        """Reject a patch whose new code no call could run with the current state.
+
+        A deployment after the vote can cause this, so it must not stop the chain.
+        """
+
+        def read_ir(contract: str) -> Any:
+            return self.raw_driver.get(f"{contract}.{XIAN_VM_V1_IR_KEY}")
+
+        patch_id = execution.record.patch_id
+        failure = _import_failure(_patched_code(execution.applied_changes), read_ir)
+        if failure is None:
+            return False
+        logger.error("Governed state patch {} is rejected, not applied: {}", patch_id, failure)
+        self.raw_driver.set_var(
+            self.governance_contract, "patches", [patch_id, "status"], "rejected"
+        )
+        return True
+
     def _mark_patch_applied(
         self,
         execution: PatchExecution,
@@ -805,7 +837,10 @@ class StatePatchManager:
 
         for execution in executions:
             _require_runtime_feature_support(execution.bundle)
+        applied = []
         for execution in executions:
+            if self._refuse_import_failure(execution):
+                continue
             self._apply_single_bundle(execution)
             self._mark_patch_applied(
                 execution,
@@ -813,13 +848,16 @@ class StatePatchManager:
                 nanos=nanos,
                 block_hash=block_hash,
             )
+            applied.append(execution)
+        if not applied:
+            return None, []
 
         aggregate_hash = _hash_text(
-            _canonical_json([execution.execution_hash for execution in executions])
+            _canonical_json([execution.execution_hash for execution in applied])
         )
         logger.info(
             "Applied {} governed state patch bundle(s) for block {}",
-            len(executions),
+            len(applied),
             height,
         )
-        return aggregate_hash, [execution.to_payload_dict() for execution in executions]
+        return aggregate_hash, [execution.to_payload_dict() for execution in applied]

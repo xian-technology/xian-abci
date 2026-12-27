@@ -26,6 +26,9 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 - The node refuses a state patch file whose contract source can't load, when it
   starts. Until now such a patch could be voted in, and then every call of the
   patched contract failed.
+- A deployment that would close an import cycle is refused. A state patch that
+  would create one is refused at the start or, if only the state at its height
+  shows it, skipped and marked as rejected.
 - A state patch file that the chain already applied is no longer checked or
   compiled at a start, only compared by its hash. A release with stricter rules
   starts with it, and an index rebuild shows what was applied then. Keep the

@@ -13,7 +13,7 @@ use xian_compiler_core::{
     CompileOptions, XIAN_VM_V2_PROFILE, compile_contract_artifact, compiler_error_message,
 };
 use xian_vm_core::{
-    VmValue, XIAN_VM_MAX_TRANSACTION_CHI, load_failure, parse_module_ir,
+    VmValue, XIAN_VM_MAX_TRANSACTION_CHI, import_failure, load_failure, parse_module_ir,
     validator::{decode_stored_value, parse_wire_json},
 };
 
@@ -244,7 +244,35 @@ impl Plan {
             plan.documents.push(change.document);
             plan.changes.insert(key, change.value);
         }
+        if let Some(failure) = plan.import_failure(|_| Ok(None))? {
+            bail!("invalid source patch: {failure}");
+        }
         Ok(plan)
+    }
+
+    /// Why no call of a patched contract could prepare its imports, such as a
+    /// cycle. `stored` reads what the chain holds.
+    pub fn import_failure(
+        &self,
+        stored: impl Fn(&str) -> Result<Option<VmValue>>,
+    ) -> Result<Option<String>> {
+        for contract in self.changes.keys().filter_map(|key| key.strip_suffix(IR)) {
+            let failure = import_failure(contract, |name| {
+                let key = format!("{name}{IR}");
+                let ir = match self.changes.get(&key) {
+                    Some(patched) => Some(patched.clone()),
+                    None => stored(&key)?,
+                };
+                Ok::<_, anyhow::Error>(match ir {
+                    Some(VmValue::String(ir)) => Some(ir),
+                    _ => None,
+                })
+            })?;
+            if failure.is_some() {
+                return Ok(failure);
+            }
+        }
+        Ok(None)
     }
 }
 

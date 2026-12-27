@@ -89,6 +89,10 @@ derived VM artifacts directly.
 
 The node compiles replacement source when it loads the inventory. Compilation
 errors and extra path segments after `.__source__` invalidate the bundle.
+Contracts of one bundle that import each other in a circle invalidate it too. If
+the circle includes a contract outside the bundle, only the state at activation
+shows it. The node then skips the bundle, sets its status to `rejected` and logs
+the circle, because anyone can deploy such a contract after the vote.
 For a source change, omit `comment` or supply a JSON string. Omission and
 an empty string are equivalent. The node embeds this text in the generated
 IR comment and rejects other types, including `null`, at inventory load.

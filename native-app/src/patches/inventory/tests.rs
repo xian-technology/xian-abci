@@ -267,3 +267,30 @@ fn an_applied_file_is_not_judged_again() {
     }
     assert!(Inventory::load(dir.path(), |_| bail!("unreadable state")).is_err());
 }
+
+#[test]
+fn a_bundle_cannot_contain_an_import_cycle() {
+    let dir = tempdir().unwrap();
+    let load = |contracts: &[(&str, &str)]| {
+        let changes: Vec<_> = contracts
+            .iter()
+            .map(|(name, import)| {
+                let source = format!("import {import}\n@export\ndef ping():\n    return 1\n");
+                json!({"key": format!("{name}.__source__"), "value": source})
+            })
+            .collect();
+        let bundle = json!({"version":1,"patch_id":"abc","activation_height":1,"changes":changes});
+        fs::write(dir.path().join("patch.json"), bundle.to_string()).unwrap();
+        Inventory::load(dir.path(), never).map(|_| ())
+    };
+    // Only the chain knows what a contract outside the bundle imports.
+    load(&[("con_a", "con_b")]).unwrap();
+    let error = format!(
+        "{:#}",
+        load(&[("con_a", "con_b"), ("con_b", "con_a")]).unwrap_err()
+    );
+    assert!(
+        error.ends_with("import graph contains a cycle: con_a -> con_b -> con_a"),
+        "{error}"
+    );
+}

@@ -123,7 +123,7 @@ def propose(bundle, nonce):
     )
 
 
-async def prepare(chain, bundles):
+async def prepare(chain, bundles, late=None):
     install(chain, bundles)
     loaded = chain.node.app.state_patch_manager.local_bundles
     deploy = signed_tx(
@@ -135,6 +135,11 @@ async def prepare(chain, bundles):
         chi=150_000,
     )
     await chain.block([propose(loaded["zeta"], 0), propose(loaded["alpha"], 1), deploy])
+    if late is not None:
+        arguments = {"name": "con_late", "code": late}
+        await chain.block(
+            [signed_tx(FOUNDER, "submission", "submit_contract", arguments, nonce=3, chi=150_000)]
+        )
     while chain.height < ACTIVATION:
         await chain.block([])
     assert chain.node.app.client.raw_driver.get("con_cutover.obsolete") == "old"
@@ -227,5 +232,37 @@ def test_native_patch_refuses_a_staking_clock_the_next_block_cannot_read(tmp_pat
             bundles[1]["changes"].append(head)
             await prepare(chain, bundles)
             await refuses(chain, [update(3, 4999)], RuntimeError, "time-anchor")
+
+    asyncio.run(run())
+
+
+def test_native_patch_that_would_close_an_import_cycle_is_rejected(tmp_path):
+    async def run():
+        async with history(tmp_path, genesis()) as chain:
+            source = "import con_late\n" + SOURCE.replace("11", "77")
+            changes = {
+                "alpha": {"key": "con_cutover.__source__", "value": source},
+                "zeta": {"key": "con_cutover.current", "value": 5},
+            }
+            bundles = [
+                {
+                    "version": 1,
+                    "patch_id": patch_id,
+                    "activation_height": ACTIVATION,
+                    "changes": [change],
+                }
+                for patch_id, change in changes.items()
+            ]
+            # Allowed, because the voted code is not there yet.
+            late = "import con_cutover\n@export\ndef read():\n    return 1\n"
+            await prepare(chain, bundles, late=late)
+            interrupted = await chain.interrupted([])
+            assert await chain.block([]) == interrupted
+            driver = chain.node.app.client.raw_driver
+            assert driver.get("governance.patches:alpha:status") == "rejected"
+            assert driver.get("governance.patches:zeta:status") == "applied"
+            assert driver.get("con_cutover.current") == 5
+            await chain.block([update(4, 50_000)])
+            assert driver.get("con_cutover.current") == 11
 
     asyncio.run(run())
