@@ -1,0 +1,32 @@
+name: Changelog
+
+# The same file in every repo with releases, see REPO_CONVENTIONS.md in xian-meta.
+on:
+  push:
+    branches: ["*"]
+    paths: ["**/CHANGELOG.md"]
+  pull_request:
+    paths: ["**/CHANGELOG.md"]
+
+permissions:
+  contents: read
+
+jobs:
+  changelog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: ${{ github.event.repository.name }}
+
+      - name: Check out xian-meta
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ github.repository_owner }}/xian-meta
+          ref: main
+          path: xian-meta
+
+      - name: Check the changelog
+        run: python3 xian-meta/scripts/check_release_catalog.py --workspace-root .
