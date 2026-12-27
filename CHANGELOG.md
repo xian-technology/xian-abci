@@ -57,6 +57,8 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 - The dashboard lists the state variables of a contract.
 - The state query of the dashboard shows decimals and integers with all their
   digits. Until now it rounded them to about 16 digits.
+- A block of more than about 3 MB no longer cuts the dashboard off from live
+  updates for a second, and the page no longer misses that block.
 - The dashboard finds state keys that contain a quotation mark or a backslash.
 - One dashboard client with a malformed filter no longer cuts off the events
   of all others.

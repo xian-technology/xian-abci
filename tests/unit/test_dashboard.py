@@ -721,6 +721,37 @@ class DashboardRouteTests(unittest.IsolatedAsyncioTestCase):
                     await asyncio.wait_for(rejected.wait(), timeout=1)
                     self.assertEqual((await browser.receive_json(timeout=1))["status"], "offline")
 
+    async def test_a_full_block_reaches_the_browser_over_the_live_feed(self) -> None:
+        # The largest block of a chain has 8 MiB of transactions, sent as base64.
+        block = {
+            "header": {"height": "7", "time": "2026-12-27T00:00:00Z"},
+            "data": {"txs": [base64.b64encode(b"x" * 8 * 2**20).decode()]},
+        }
+        value = {"block_id": {"hash": "AB"}, "block": block}
+
+        async def upstream_socket(request):
+            socket = web.WebSocketResponse()
+            await socket.prepare(request)
+            for _ in range(2):
+                await socket.send_json({"id": (await socket.receive_json())["id"], "result": {}})
+            data = {"type": "xian/event/NewBlock", "value": value}
+            await socket.send_json({"id": 0, "result": {"data": data}})
+            await socket.receive()
+            return socket
+
+        upstream = web.Application()
+        upstream.router.add_get("/websocket", upstream_socket)
+        async with TestServer(upstream) as node:
+            dashboard = create_app(str(node.make_url("/")))
+            async with TestClient(TestServer(dashboard)) as client:
+                async with client.ws_connect("/ws") as browser:
+                    while (message := await browser.receive_json(timeout=5)).get(
+                        "status"
+                    ) != "online":
+                        pass
+                    message = await browser.receive_json(timeout=5)
+                    self.assertEqual((message.get("height"), message.get("num_txs")), (7, 1))
+
     async def test_malformed_filters_of_one_client_do_not_stop_the_others(self) -> None:
         subscriptions = SubscriptionManager()
         hostile, viewer = object(), object()

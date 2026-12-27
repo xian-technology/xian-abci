@@ -754,7 +754,8 @@ async def _node_event_subscriber(app: web.Application) -> None:
     while True:
         try:
             logger.info("Connecting to node event WebSocket")
-            async with session.ws_connect(ws_url, heartbeat=20.0) as ws:
+            # The node limits its blocks; a smaller limit here would cut the feed off.
+            async with session.ws_connect(ws_url, heartbeat=20.0, max_msg_size=0) as ws:
                 await _read_node_events(app, ws)
 
         except asyncio.CancelledError:
