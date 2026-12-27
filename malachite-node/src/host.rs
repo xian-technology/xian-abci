@@ -41,6 +41,7 @@ use crate::peer_tls::Transport;
 use crate::peer_wait::wait_for_quorum;
 use crate::signing_fence::SigningFence;
 use crate::store::{ChainState, Reader, Store, StoreIdentity};
+use crate::sync_watch::SyncWatch;
 
 const BLOCK_INTERVAL: Duration = Duration::from_secs(1);
 /// As long as the first proposal timeout, which a start without peers would waste.
@@ -207,9 +208,11 @@ pub async fn run(settings: Settings) -> Result<()> {
         ),
         None => ConsensusContext::new_full_node(address, Box::new(verifier.clone())),
     };
+    let sync_watch = SyncWatch::new(state.height);
+    let genesis_time = (state.height == 0).then_some(state.time_nanos);
     let (mut channels, mut engine) = EngineBuilder::new(XianContext, config)
         .with_default_wal(WalContext::new(wal, XianCodec))
-        .with_default_network(NetworkContext::new(identity, XianCodec))
+        .with_default_network(NetworkContext::new(identity, sync_watch.clone()))
         .with_default_consensus(consensus)
         .with_default_sync(SyncContext::new(XianCodec))
         .with_default_request(RequestContext::new(100))
@@ -256,6 +259,7 @@ pub async fn run(settings: Settings) -> Result<()> {
         result = crate::rpc::serve(rpc_listener, backend.clone()) => result.map_err(Into::into),
         result = crate::rpc::serve_metrics(metrics_listener, backend.clone()) => result.map_err(Into::into),
         result = maintenance => result,
+        result = watch_sync(&sync_watch, &backend, genesis_time) => result,
         result = gossip => result.map_err(Into::into),
         result = &mut engine.handle => result.context("Malachite engine task failed").and_then(|_| Err(anyhow!("Malachite engine stopped"))),
         result = remote_signer_failure(signer_failure) => result,
@@ -268,6 +272,19 @@ pub async fn run(settings: Settings) -> Result<()> {
         bail!("Malachite safety halt: {reason}");
     }
     result
+}
+
+async fn watch_sync(watch: &SyncWatch, backend: &Backend, genesis_time: Option<u64>) -> Result<()> {
+    if let Some(time) = genesis_time {
+        wait_for_genesis_clock(time).await?;
+    }
+    watch
+        .run(
+            || backend.store().published_height(),
+            || backend.catching_up(),
+        )
+        .await;
+    Ok(())
 }
 
 async fn listen(setting: &str, addr: SocketAddr) -> Result<TcpListener> {

@@ -11,6 +11,8 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 ### Added
 
 - The node logs a warning when the application does not answer for ten seconds.
+- The node logs a warning when it cannot catch up for a minute because no peer
+  is reachable or all of them have pruned the block it needs.
 
 ### Changed
 

@@ -121,6 +121,11 @@ The node logs its own warnings and the errors of the consensus engine. Set
 `RUST_LOG` to choose other levels. A call that the application does not answer
 within ten seconds shows as `the application has not answered yet`.
 
+A node that stands still for one minute because no peer offers its next block
+logs `cannot catch up` with that height. Either no peer is reachable, or all of
+them have pruned the block. The warning repeats after ten minutes and then every
+hour. A slow sync and a chain that waits for votes do not cause it.
+
 A live proposal may be up to five seconds ahead of the receiving validator's
 clock. When a certified parent is already beyond that limit, a proposal may
 advance its time by one nanosecond. Synchronization and replay validate

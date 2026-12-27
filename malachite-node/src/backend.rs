@@ -170,6 +170,10 @@ impl Backend {
         self.0.catching_up.store(catching_up, Ordering::Relaxed);
     }
 
+    pub fn catching_up(&self) -> bool {
+        self.0.catching_up.load(Ordering::Relaxed)
+    }
+
     pub fn candidates(&self, max_bytes: usize) -> Vec<Bytes> {
         let mut pool = self.0.pool.write().expect("mempool lock");
         pool.expire(Instant::now());
@@ -405,7 +409,7 @@ impl Backend {
             .as_ref()
             .and_then(|signer| signer.active(&state.current_validators))
             .map(Self::validator_view);
-        let catching_up = self.0.catching_up.load(Ordering::Relaxed);
+        let catching_up = self.catching_up();
         let eligible_at = (validator_info.is_some() && !catching_up).then_some(state.height);
         Ok(NodeStatus {
             chain_id: self.0.genesis.chain_id.clone(),
@@ -460,7 +464,7 @@ impl RpcBackend for Backend {
     }
 
     async fn readiness(&self) -> Result<Value, RpcError> {
-        if self.0.catching_up.load(Ordering::Relaxed) {
+        if self.catching_up() {
             return Err(RpcError::unavailable("consensus is catching up"));
         }
         let _permit = request_slot(&self.0.read_slots)?;
