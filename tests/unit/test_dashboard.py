@@ -563,6 +563,11 @@ class DashboardRouteTests(unittest.IsolatedAsyncioTestCase):
         cases.extend(
             [("", None, None), ("", b"\x00", None), ("dict", b'{"ready":true}', {"ready": True})]
         )
+        # A browser rounds numbers with more than about 16 digits.
+        exact = "123456789.123456789012345678901234567890"
+        cases += [("decimal", exact.encode(), exact), ("decimal", b"5", "5"), ("int", b"-7", -7)]
+        cases += [("int", str(n).encode(), n) for n in (2**53 - 1, 1 - 2**53)]
+        cases += [("int", str(n).encode(), str(n)) for n in (2**53, -(2**53), 10**60)]
         for info, raw, expected in cases:
             value = None if raw is None else base64.b64encode(raw).decode()
             with (

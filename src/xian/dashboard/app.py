@@ -56,6 +56,7 @@ _EXPENSIVE_API_PREFIXES = (
     "/api/contract/",
     "/api/tx/",
 )
+_MAX_BROWSER_INTEGER = 2**53 - 1
 
 
 def _normalized_positive_int(value: int, *, minimum: int = 1) -> int:
@@ -320,16 +321,18 @@ def _decode_block_tx_entry(b64: str, chain_id: str | None = None) -> dict:
     return entry
 
 
-def _decode_abci_value(b64: str, *, info: str | None = None) -> str | dict | list | None:
+def _decode_abci_value(b64: str, *, info: str | None = None) -> str | int | dict | list | None:
     """Decode a base64 ABCI response value."""
     try:
         raw = _decode_b64(b64)
-        if info == "str":
+        if info in ("str", "decimal"):
             return raw
         try:
-            return json.loads(raw)
+            value = json.loads(raw)
         except json.JSONDecodeError:
             return raw
+        # A browser would round the number.
+        return raw if type(value) is int and abs(value) > _MAX_BROWSER_INTEGER else value
     except Exception:
         return None
 
