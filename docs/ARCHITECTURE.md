@@ -187,6 +187,7 @@ The committed key `_accounts.policy` selects the account rules.
 | Absent | Ordinary legacy transactions from unregistered senders. Any existing registry entry blocks legacy authorization. |
 | `{"version":1,"enrollment_open":true,"transition_chi":1000}` | A legacy owner can enroll independently generated active and recovery keys. Closing enrollment prevents new Ed25519-authorized migrations. Registered users keep hybrid spending and recovery. |
 | `{"version":2,"transition_chi":1000}` | Every sender requires hybrid authorization. Anyone can create an account by proving possession of both initial key pairs. ML-DSA-65 validators and disabled BN254 proofs are required for hardened genesis. |
+| `{"version":2,"enrollment_open":true,"transition_chi":1000}` | The same, and each address that genesis listed can enroll once with its old Ed25519 key. |
 
 The transition costs shown are examples in chi. A paid transition reserves its
 transaction budget, charges the rooted transition cost, settles the fee under
@@ -196,6 +197,17 @@ that transition excludes the sender's remaining transactions until the next
 block, including when execution later fails for lack of funds. Other senders
 continue normally. CheckTx and recheck read the last committed record. Commit
 stores record, balance, nonce and root together.
+
+An entry `_accounts.legacy:<address>` with the value `true` lists an address of
+the previous network. Only genesis writes it, only under an open strict policy, and
+only for a usable Ed25519 key without a record. The old key can sign one
+`enroll` for this address and nothing else: no spend, no permit and no message
+in a contract. The entry stays after the enrollment, and the record then refuses
+a second one. A governed patch can change `enrollment_open` from true to false. It
+can't open enrollment, add or remove the field, or write the list. The balances
+of addresses that did not enroll stay where they are. A network with the native
+private pool can't have `enrollment_open` at all, so an old key never reaches
+the pool.
 
 A fresh account's ID is the lowercase SHA3-256 digest of
 `XIAN_ACCOUNT_ADDRESS_V1` followed by one zero byte and the four raw public

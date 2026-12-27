@@ -2,7 +2,7 @@
 //! policy at activation, including effects of earlier patches in the block.
 use crate::{
     admission::{
-        policy::{FEES, Fees, Limits, MINIMUMS},
+        policy::{FEES, Fees, Limits, MINIMUMS, RegistryPolicy},
         strict,
     },
     matrict,
@@ -111,12 +111,25 @@ pub(crate) fn check(view: &StateView, changes: &BTreeMap<String, V>) -> Result<(
         );
     }
     if let Some(next) = candidate(POLICY_KEY) {
-        ensure!(
-            strict(view)? == (policy_version(next) == Some(2)),
-            "cannot change strict account mode"
-        );
+        check_account_policy(view, next)?;
     }
     check_validator_authority(view, changes)
+}
+
+/// The strict mode is fixed at genesis. Its enrollment can only be closed.
+fn check_account_policy(view: &StateView, next: &V) -> Result<()> {
+    let next = RegistryPolicy::parse(next)?;
+    let Some(current) = RegistryPolicy::read(view)?.filter(|policy| policy.version == 2) else {
+        ensure!(next.version != 2, "cannot change strict account mode");
+        return Ok(());
+    };
+    ensure!(next.version == 2, "cannot change strict account mode");
+    let change = (current.enrollment_open, next.enrollment_open);
+    ensure!(
+        change.0 == change.1 || change == (Some(true), Some(false)),
+        "strict enrollment can only be closed, never opened or removed"
+    );
+    Ok(())
 }
 
 /// The queues the next block reads, including records already on chain.

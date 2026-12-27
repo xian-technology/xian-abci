@@ -20,9 +20,11 @@ Active network assets live in `xian-configs`:
 
 ## Bundled account authority
 
-A contract bundle can commit a top-level `account_registry` with exactly
+A contract bundle can commit a top-level `account_registry` with 
 `policy` and `records`. Use strict policy version 2 and a map from account
-handles to public hybrid account records. The builder checks duplicate JSON
+handles to public hybrid account records. An optional `legacy` list names the
+old Ed25519 addresses that may enroll once. It needs `"enrollment_open": true` in
+the policy. A funded address has a record or is listed, never both. The builder checks duplicate JSON
 keys and refuses registry overrides. The network builder requires ML-DSA-65
 consensus keys and checks custody for funded public keys, validator accounts
 and their reward keys. For operator inputs see

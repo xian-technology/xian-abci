@@ -324,6 +324,38 @@ fn strict_accounts_and_validator_suite_are_independent_authority_gates() {
 }
 
 #[test]
+fn enrollment_can_only_be_closed() {
+    let view = fixture();
+    stage(&view, "__fee_policy", fees(500));
+    stage(&view, "__chi_minimums", minimums(100));
+    let plain = json!({"version":2,"transition_chi":500});
+    let open = json!({"version":2,"transition_chi":500,"enrollment_open":true});
+    let closed = json!({"version":2,"transition_chi":500,"enrollment_open":false});
+    for (current, next, allowed) in [
+        (&open, &closed, true),
+        (&open, &open, true),
+        (&closed, &closed, true),
+        (&closed, &open, false),
+        (&plain, &open, false),
+        (&plain, &closed, false),
+        (&open, &plain, false),
+        (&closed, &plain, false),
+    ] {
+        // The view holds the overlay, so an earlier patch of the block counts.
+        stage(&view, "_accounts.policy", current.clone());
+        let result = check(&view, &changes(&[("_accounts.policy", next.clone())]));
+        assert_eq!(result.is_ok(), allowed, "{current} to {next}");
+    }
+    assert!(
+        validate(
+            &format!("_accounts.legacy:{}", "ab".repeat(32)),
+            &vm(json!(true))
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn enabled_pool_pins_currency_and_paid_mode_at_activation() {
     let view = fixture();
     stage(&view, "__fee_policy", fees(500));

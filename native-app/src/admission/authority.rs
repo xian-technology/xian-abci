@@ -22,6 +22,10 @@ const SCHEME: &str = "ed25519_ml_dsa_65_v1";
 const BAD_FIELDS: &str = "unexpected or missing fields";
 const BAD_HEX: &str = "invalid canonical hex or length";
 
+/// Marks an address of the previous network that may register its first keys
+/// once. Only genesis writes it, and it stays after the address has a record.
+pub(crate) const LEGACY_PREFIX: &str = "_accounts.legacy:";
+
 pub(crate) fn validate_record(value: &VmValue) -> Result<()> {
     Record::parse(value).map(drop)
 }
@@ -30,6 +34,7 @@ pub(super) fn verify(
     document: &Value,
     current: Option<&VmValue>,
     policy: &RegistryPolicy,
+    listed: bool,
 ) -> Result<()> {
     let payload = &document["payload"];
     let auth = &document["metadata"]["auth"];
@@ -39,7 +44,8 @@ pub(super) fn verify(
     let bytes = canonical_json(payload)?;
     let message = bytes.as_bytes();
     if payload["contract"] == "_accounts" {
-        transition(payload, auth, current.as_ref(), policy, message)
+        let authority = authority(payload, current.as_ref(), policy, listed)?;
+        transition(payload, auth, current.as_ref(), authority, message)
     } else {
         exact_fields(auth, &["scheme", "signature"])?;
         let record = current
@@ -70,6 +76,7 @@ fn authority<'a>(
     payload: &Value,
     current: Option<&'a Record>,
     policy: &RegistryPolicy,
+    listed: bool,
 ) -> Result<Authority<'a>> {
     let operation = payload["function"].as_str().unwrap_or_default();
     ensure!(
@@ -84,11 +91,20 @@ fn authority<'a>(
         "insufficient registry chi budget"
     );
     if operation == "enroll" {
-        ensure!(policy.enrollment_open, "legacy enrollment is unavailable");
+        ensure!(
+            policy.enrollment_open == Some(true),
+            "legacy enrollment is unavailable"
+        );
     }
     match (operation, current) {
         ("create", None) => Ok(Authority::Create),
-        ("enroll", None) => Ok(Authority::Enroll),
+        ("enroll", None) => {
+            ensure!(
+                policy.version != 2 || listed,
+                "account is not listed for enrollment"
+            );
+            Ok(Authority::Enroll)
+        }
         ("rotate" | "recover", Some(old)) => Ok(Authority::Replace(old)),
         _ => bail!("invalid account transition for current authority"),
     }
@@ -98,10 +114,9 @@ fn transition(
     payload: &Value,
     auth: &Value,
     current: Option<&Record>,
-    policy: &RegistryPolicy,
+    authority: Authority,
     message: &[u8],
 ) -> Result<()> {
-    let authority = authority(payload, current, policy)?;
     // A create carries the new active proof in signature. Other operations
     // reserve signature for the incumbent authority.
     let active_field = if matches!(authority, Authority::Create) {

@@ -327,10 +327,18 @@ fn rejects_sequence_and_tagged_alternatives_to_canonical_chain_records() {
 #[test]
 fn strict_registry_is_supported_but_never_accepts_classical_calls() {
     let f = Fixture::new();
-    f.put(POLICY_KEY, json!({"version":2, "transition_chi":500}));
-    policy(&f.view, 43).unwrap();
-    process(&f.view, &f.meta, &[]).unwrap();
-    f.refuses(&[wire(1, 0, 250)], "hybrid");
+    let sender = hex::encode(SigningKey::from_bytes(&[1; 32]).verifying_key().to_bytes());
+    f.put(&format!("_accounts.legacy:{sender}"), json!(true));
+    for registry in [
+        json!({"version":2, "transition_chi":500}),
+        json!({"version":2, "transition_chi":500, "enrollment_open":true}),
+        json!({"version":2, "transition_chi":500, "enrollment_open":false}),
+    ] {
+        f.put(POLICY_KEY, registry);
+        policy(&f.view, 43).unwrap();
+        process(&f.view, &f.meta, &[]).unwrap();
+        f.refuses(&[wire(1, 0, 250)], "hybrid");
+    }
 }
 
 #[test]
@@ -340,7 +348,8 @@ fn both_registry_versions_require_valid_fields_and_feasible_transition_costs() {
         json!({"version":1,"enrollment_open":true,"transition_chi":501}),
         json!({"version":1,"transition_chi":500}),
         json!({"version":2,"transition_chi":0}),
-        json!({"version":2,"enrollment_open":false,"transition_chi":1}),
+        json!({"version":2,"enrollment_open":null,"transition_chi":1}),
+        json!({"version":2,"enrollment_open":1,"transition_chi":1}),
         json!({"version":2,"transition_chi":-1}),
         json!({"version":3,"transition_chi":1}),
     ] {

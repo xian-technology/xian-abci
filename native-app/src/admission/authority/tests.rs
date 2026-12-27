@@ -1,4 +1,4 @@
-use super::{RegistryPolicy, verify};
+use super::RegistryPolicy;
 use ed25519_dalek::{Signer, SigningKey};
 use libcrux_ml_dsa::ml_dsa_65::{generate_key_pair, sign};
 use serde_json::{Value, json};
@@ -9,13 +9,21 @@ use xian_vm_core::{VmValue, validator::decode_stored_value};
 const STRICT: RegistryPolicy = RegistryPolicy {
     version: 2,
     transition_chi: 500,
-    enrollment_open: false,
+    enrollment_open: None,
+};
+const STRICT_OPEN: RegistryPolicy = RegistryPolicy {
+    enrollment_open: Some(true),
+    ..STRICT
 };
 const OPEN: RegistryPolicy = RegistryPolicy {
     version: 1,
     transition_chi: 500,
-    enrollment_open: true,
+    enrollment_open: Some(true),
 };
+
+fn verify(tx: &Value, current: Option<&VmValue>, policy: &RegistryPolicy) -> anyhow::Result<()> {
+    super::verify(tx, current, policy, false)
+}
 
 fn pair(seed: u8) -> Value {
     let ed = SigningKey::from_bytes(&[seed; 32]);
@@ -363,6 +371,39 @@ fn legacy_enrollment_starts_at_zero_with_two_fresh_keys() {
         let reused = transition_signed_by("enroll", 0, seed);
         rejected(&reused, None, &OPEN, "replacement keys must be fresh");
     }
+}
+
+#[test]
+fn a_strict_network_enrolls_only_listed_accounts_while_it_is_open() {
+    const UNAVAILABLE: &str = "legacy enrollment is unavailable";
+    let enroll = transition("enroll", 0);
+    super::verify(&enroll, None, &STRICT_OPEN, true).unwrap();
+    rejected(
+        &enroll,
+        None,
+        &STRICT_OPEN,
+        "account is not listed for enrollment",
+    );
+    let closed = RegistryPolicy {
+        enrollment_open: Some(false),
+        ..STRICT
+    };
+    for policy in [&STRICT, &closed] {
+        let error = super::verify(&enroll, None, policy, true).unwrap_err();
+        assert_eq!(error.to_string(), UNAVAILABLE);
+    }
+    // The record ends it: a second enrollment, even with the old key, is refused.
+    let error = super::verify(&enroll, Some(&stored(&record(0, 3))), &STRICT_OPEN, true);
+    assert_eq!(
+        error.unwrap_err().to_string(),
+        "invalid account transition for current authority"
+    );
+    // Being listed gives no other operation and no weaker check.
+    super::verify(&transition("create", 0), None, &STRICT_OPEN, true).unwrap();
+    assert!(super::verify(&transition("rotate", 1), None, &STRICT_OPEN, true).is_err());
+    let reused = transition_signed_by("enroll", 0, 3);
+    let error = super::verify(&reused, None, &STRICT_OPEN, true).unwrap_err();
+    assert_eq!(error.to_string(), "replacement keys must be fresh");
 }
 
 #[test]

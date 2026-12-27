@@ -87,11 +87,11 @@ impl Fees {
 }
 
 #[derive(Deserialize)]
-pub(super) struct RegistryPolicy {
+pub(crate) struct RegistryPolicy {
     pub version: u64,
     pub transition_chi: u64,
-    #[serde(default)]
-    pub enrollment_open: bool,
+    // None on a strict network whose genesis has no enrollment at all.
+    pub enrollment_open: Option<bool>,
 }
 
 impl RegistryPolicy {
@@ -102,7 +102,7 @@ impl RegistryPolicy {
             .transpose()
     }
 
-    fn parse(value: &VmValue) -> Result<Self> {
+    pub fn parse(value: &VmValue) -> Result<Self> {
         // The VM defines the exact allowed fields and types for each version.
         policy_version(value).context("invalid account registry policy")?;
         decode_record(value, POLICY_KEY)

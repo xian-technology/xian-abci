@@ -144,6 +144,7 @@ fn reject_duplicate_or_overridden_settings_even_if_identical() {
         "currency.__xian_ir_v1__",
         "_accounts.policy",
         "_accounts.records:a",
+        "_accounts.legacy:a",
         "validators.consensus_key_type",
         "currency.balances:con_native_shielded_pool",
         "currency.approvals:con_native_shielded_pool:abc",
@@ -205,6 +206,85 @@ fn strict_custody_covers_each_balance_even_before_overrides() {
     check(&block).unwrap();
     block["genesis"][8]["value"]["version"] = json!(2);
     assert!(check(&block).is_err());
+}
+
+fn listed(policy: Value, owner: &str, value: Value) -> Value {
+    let mut block = genesis();
+    block["genesis"].as_array_mut().unwrap().extend([
+        row("_accounts.policy", policy),
+        row(&format!("_accounts.legacy:{owner}"), value),
+        row(&format!("currency.balances:{ADDRESS}"), json!(10)),
+    ]);
+    block
+}
+
+fn open() -> Value {
+    json!({"version":2,"transition_chi":500,"enrollment_open":true})
+}
+
+#[test]
+fn a_listed_address_replaces_the_record_of_a_funded_account() {
+    check(&listed(open(), ADDRESS, json!(true))).unwrap();
+    let other = hex::encode(
+        ed25519_dalek::SigningKey::from_bytes(&[9; 32])
+            .verifying_key()
+            .to_bytes(),
+    );
+    let error = check(&listed(open(), &other, json!(true))).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!("missing strict genesis custody for {ADDRESS}")
+    );
+}
+
+#[test]
+fn only_an_open_strict_genesis_lists_usable_canonical_keys_once() {
+    let refused = |block: &Value, expected: &str| {
+        let error = check(block).unwrap_err().to_string();
+        assert!(error.contains(expected), "{error}");
+    };
+    for policy in [
+        json!({"version":1,"transition_chi":500,"enrollment_open":true}),
+        json!({"version":2,"transition_chi":500}),
+        json!({"version":2,"transition_chi":500,"enrollment_open":false}),
+    ] {
+        refused(
+            &listed(policy, ADDRESS, json!(true)),
+            "listed accounts require open enrollment",
+        );
+    }
+    for value in [json!(false), json!(1), Value::Null, json!("true")] {
+        refused(
+            &listed(open(), ADDRESS, value),
+            "invalid listing of account",
+        );
+    }
+    for owner in [&ADDRESS.to_uppercase(), &ADDRESS[1..], "dao", ""] {
+        refused(
+            &listed(open(), owner, json!(true)),
+            "invalid genesis account record key",
+        );
+    }
+    // The identity, a second spelling of it, and a point off the curve.
+    for owner in [
+        format!("01{}", "00".repeat(31)),
+        format!("ee{}7f", "ff".repeat(30)),
+        format!("02{}", "00".repeat(31)),
+    ] {
+        refused(
+            &listed(open(), &owner, json!(true)),
+            &format!("listed account {owner} is not a usable Ed25519 key"),
+        );
+    }
+    let mut both = listed(open(), ADDRESS, json!(true));
+    let keys = |seed| {
+        let ed = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]).verifying_key();
+        json!({"ed25519":hex::encode(ed.to_bytes()),"ml_dsa_65":hex::encode([seed;1952])})
+    };
+    let record = json!({"version":1,"epoch":0,"active":keys(1),"recovery":keys(2)});
+    let rows = both["genesis"].as_array_mut().unwrap();
+    rows.push(row(&format!("_accounts.records:{ADDRESS}"), record));
+    refused(&both, "both a record and a listing");
 }
 
 #[test]

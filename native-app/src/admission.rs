@@ -17,7 +17,7 @@ use xian_vm_core::validator::{
 mod authority;
 pub(crate) mod policy;
 mod queue;
-pub(crate) use authority::validate_record;
+pub(crate) use authority::{LEGACY_PREFIX, validate_record};
 pub(crate) use policy::policy;
 use policy::{Limits, RegistryPolicy};
 
@@ -273,7 +273,14 @@ impl<'a> Batch<'a> {
             ));
         }
         let current = read(self.view, &record_key(sender))?;
-        authority::verify(document, current.as_ref(), policy).map_err(Failure::account)?;
+        let listed = read(self.view, &format!("{LEGACY_PREFIX}{sender}"))?;
+        authority::verify(
+            document,
+            current.as_ref(),
+            policy,
+            listed == Some(VmValue::Bool(true)),
+        )
+        .map_err(Failure::account)?;
         Ok(transition.then_some(policy.transition_chi))
     }
 }

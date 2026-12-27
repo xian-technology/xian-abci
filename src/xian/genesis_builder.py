@@ -232,20 +232,28 @@ def _genesis_contract_name(contract: dict[str, Any], substitutions: dict[str, st
 
 
 def _bundle_accounts(bundle: dict, policy: dict | None, records: dict | None):
+    """The policy, the records and the old addresses that may still enroll."""
     if "account_registry" not in bundle:
-        return policy, records
+        return policy, records, []
     if policy is not None or records is not None:
         raise ValueError("cannot override a bundle account_registry")
     registry = bundle["account_registry"]
     if (
         not isinstance(registry, dict)
-        or registry.keys() != {"policy", "records"}
+        or registry.keys() - {"legacy"} != {"policy", "records"}
         or not isinstance(registry["records"], dict)
     ):
         raise ValueError("bundle account_registry requires policy and records objects")
+    listed = registry.get("legacy", [])
+    if (
+        not isinstance(listed, list)
+        or not all(isinstance(address, str) for address in listed)
+        or len(set(listed)) != len(listed)
+    ):
+        raise ValueError("bundle account_registry legacy must be a list of unique addresses")
     if RegistryPolicy.parse(registry["policy"]).version != 2:
         raise ValueError("bundle account_registry requires strict policy v2")
-    return registry["policy"], registry["records"]
+    return registry["policy"], registry["records"], listed
 
 
 def deploy_bundle_contracts(
@@ -294,7 +302,7 @@ def deploy_bundle_contracts(
         contracts_dir=contracts_dir,
     )
 
-    policy, records = _bundle_accounts(contract_config, account_policy, account_records)
+    policy, records, listed = _bundle_accounts(contract_config, account_policy, account_records)
     write_schedule(driver, initial_schedule_text(bundle_schedule_limits(contract_config)))
     _deploy_bundle_sources(
         driver,
@@ -313,7 +321,7 @@ def deploy_bundle_contracts(
     driver.set(CHI_MINIMUMS_KEY, minimums)
     _require_chi_rate(driver)
     _refuse_deployer_roles(driver)
-    stage_account_genesis(driver, policy, records)
+    stage_account_genesis(driver, policy, records, listed)
 
 
 def bundle_schedule_limits(bundle: dict) -> ScheduleLimits:

@@ -29,6 +29,9 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 - A deployment that would close an import cycle is refused. A state patch that
   would create one is refused at the start or, if only the state at its height
   shows it, skipped and marked as rejected.
+- A strict genesis can list old Ed25519 addresses that may register their first
+  keys once. Until then such an address can only receive. A vote can close this,
+  but nothing can open it. A network with the private pool can't have such a list.
 - A state patch file that the chain already applied is no longer checked or
   compiled at a start, only compared by its hash. A release with stricter rules
   starts with it, and an index rebuild shows what was applied then. Keep the

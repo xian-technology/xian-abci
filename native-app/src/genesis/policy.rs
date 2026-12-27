@@ -17,6 +17,7 @@ use xian_vm_core::{
 
 use crate::{
     admission::{
+        LEGACY_PREFIX,
         policy::{EXECUTION, FEES, MINIMUMS, staged_policy},
         strict, validate_record,
     },
@@ -153,15 +154,44 @@ fn records(entries: &Entries, view: &StateView) -> Result<()> {
         .keys()
         .filter(|k| k.starts_with("_accounts.") && **k != POLICY_KEY)
     {
-        let owner = key
-            .strip_prefix("_accounts.records:")
+        let listed = key.strip_prefix(LEGACY_PREFIX);
+        let owner = listed
+            .or_else(|| key.strip_prefix("_accounts.records:"))
             .context("invalid account registry entry")?;
         ensure!(
             registry.is_some() && canonical_id(owner),
             "invalid genesis account record key"
         );
-        validate_record(&get(view, key)?)?;
+        if listed.is_some() {
+            listing(owner, entries)?;
+        } else {
+            validate_record(&get(view, key)?)?;
+        }
     }
+    Ok(())
+}
+
+fn listing(owner: &str, entries: &Entries) -> Result<()> {
+    let policy = entries[POLICY_KEY];
+    ensure!(
+        policy["version"] == 2 && policy["enrollment_open"] == true,
+        "listed accounts require open enrollment under strict accounts"
+    );
+    ensure!(
+        entries[format!("{LEGACY_PREFIX}{owner}").as_str()] == true,
+        "invalid listing of account {owner}"
+    );
+    // Nobody could ever sign for another point, so its balance would be lost.
+    ensure!(
+        hex::decode(owner)?
+            .try_into()
+            .is_ok_and(crate::valid_ed25519),
+        "listed account {owner} is not a usable Ed25519 key"
+    );
+    ensure!(
+        !entries.contains_key(record_key(owner).as_str()),
+        "strict genesis has both a record and a listing for {owner}"
+    );
     Ok(())
 }
 
@@ -177,7 +207,8 @@ fn custody(row: &Value, entries: &Entries) -> Result<()> {
     }
     // Record keys are already required to be canonical lowercase hex.
     ensure!(
-        entries.contains_key(record_key(owner).as_str()),
+        entries.contains_key(record_key(owner).as_str())
+            || entries.contains_key(format!("{LEGACY_PREFIX}{owner}").as_str()),
         "missing strict genesis custody for {owner}"
     );
     Ok(())

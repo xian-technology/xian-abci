@@ -5,6 +5,7 @@ from functools import cached_property, lru_cache
 from hashlib import sha256
 from re import fullmatch
 
+from nacl.bindings import crypto_core_ed25519_is_valid_point
 from nacl.exceptions import BadSignatureError
 from nacl.signing import VerifyKey
 from xian_accounts import hybrid
@@ -18,6 +19,9 @@ from xian.utils.encoding import canonical_json_text
 
 POLICY_KEY = "_accounts.policy"
 RECORD_PREFIX = "_accounts.records:"
+# An address of the previous network that may register its first keys once. Only
+# genesis writes these entries. They stay after the address has a record.
+LEGACY_PREFIX = "_accounts.legacy:"
 BALANCE_PREFIX = "currency.balances:"
 SYSTEM_CONTRACT = "_accounts"
 # Canonical sorted JSON puts auth first. Both decoders independently validate
@@ -29,7 +33,8 @@ ACCOUNT_WIRE_PREFIX = b'{"metadata":{"auth":'.hex().encode("ascii")
 @dataclass(frozen=True, slots=True)
 class RegistryPolicy:
     version: int
-    enrollment_open: bool
+    # None on a strict network whose genesis has no enrollment at all.
+    enrollment_open: bool | None
     transition_chi: int
 
     @classmethod
@@ -37,18 +42,18 @@ class RegistryPolicy:
         if not isinstance(value, dict) or type(value.get("version")) is not int:
             raise ValueError("invalid account registry policy")
         version = value["version"]
-        if version == 1:
-            hybrid.exact_dict(value, {"version", "enrollment_open", "transition_chi"})
-            if type(value["enrollment_open"]) is not bool:
-                raise ValueError("invalid enrollment policy")
-        elif version == 2:
-            hybrid.exact_dict(value, {"version", "transition_chi"})
-        else:
+        if version not in (1, 2):
             raise ValueError("unsupported account registry policy")
+        fields = {"version", "transition_chi"}
+        if version == 1 or "enrollment_open" in value:
+            fields.add("enrollment_open")
+        hybrid.exact_dict(value, fields)
+        if "enrollment_open" in fields and type(value["enrollment_open"]) is not bool:
+            raise ValueError("invalid enrollment policy")
         cost = hybrid.uint64(value["transition_chi"])
         if cost == 0:
             raise ValueError("registry transition cost must be positive")
-        return cls(version, value.get("enrollment_open", False), cost)
+        return cls(version, value.get("enrollment_open"), cost)
 
 
 def _account_setting(key):
@@ -92,39 +97,59 @@ def validate_account_genesis(state, *, checkpoint=False):
     policy = RegistryPolicy.parse(entries[POLICY_KEY]) if POLICY_KEY in entries else None
     validate_policy_change(None, policy, entries.get("__runtime_features.zk", False))
     validate_transition_budget(policy, entries.get("__fee_policy"))
-    records = _validated_records(entries, policy)
+    records, listed = _validated_records(entries, policy)
     if policy is not None and policy.version == 2 and not checkpoint:
-        _require_initial_custody(state, records)
+        _require_initial_custody(state, policy, records, listed)
     return policy
 
 
 def _validated_records(entries, policy):
-    records = set()
+    """The addresses with a record and those listed for enrollment."""
+    records, listed = set(), set()
     for key, value in entries.items():
         if key in {POLICY_KEY, "__runtime_features.zk", FEE_POLICY_KEY, CHI_MINIMUMS_KEY}:
             continue
-        address = key.removeprefix(RECORD_PREFIX)
+        prefix, separator, address = key.partition(":")
         if (
             policy is None
-            or not key.startswith(RECORD_PREFIX)
+            or prefix + separator not in {RECORD_PREFIX, LEGACY_PREFIX}
             or not fullmatch(r"[0-9a-f]{64}", address)
         ):
             raise ValueError("invalid genesis account registry entry")
-        hybrid.AccountRecord.from_dict(value)
-        records.add(address)
-    return records
+        if key.startswith(RECORD_PREFIX):
+            hybrid.AccountRecord.from_dict(value)
+            records.add(address)
+        else:
+            _validate_listing(policy, address, value)
+            listed.add(address)
+    return records, listed
 
 
-def _require_initial_custody(state, records):
-    # Positive-height recovery may include accounts funded before registration.
+def _validate_listing(policy, address, value):
+    if policy.version != 2 or policy.enrollment_open is None:
+        raise ValueError("listed accounts require a strict policy with enrollment")
+    if value is not True:
+        raise ValueError(f"invalid listing of account {address}")
+    # Nobody could ever sign for another point, so its balance would be lost.
+    if not crypto_core_ed25519_is_valid_point(bytes.fromhex(address)):
+        raise ValueError(f"listed account {address} is not a usable Ed25519 key")
+
+
+def _require_initial_custody(state, policy, records, listed):
+    # Positive-height recovery may include accounts funded before registration,
+    # accounts with a record that were listed, and closed enrollment.
     if evidence_checkpoint_height(state) > 0:
         return
+    if listed and not policy.enrollment_open:
+        raise ValueError("listed accounts require open enrollment at genesis")
+    if both := sorted(records & listed):
+        raise ValueError(f"strict genesis has both a record and a listing for {', '.join(both)}")
     items = (
         (entry["key"], entry["value"])
         for section in ("genesis", "rewards")
         for entry in state.get(section, [])
     )
-    require_custody(_funded_accounts(items), records)
+    require_custody(_funded_accounts(items), records | listed)
 
 
 def validate_persisted_account_policy(driver, genesis_policy, marker_key):
@@ -141,12 +166,13 @@ def require_custody(authorities, records):
         raise ValueError(f"strict genesis lacks account custody records for {', '.join(missing)}")
 
 
-def stage_account_genesis(driver, policy, records):
+def stage_account_genesis(driver, policy, records, listed=()):
     records = records or {}
-    if policy is None and not records:
+    if policy is None and not records and not listed:
         return
     entries = [{"key": POLICY_KEY, "value": policy}] if policy is not None else []
     entries.extend({"key": RECORD_PREFIX + key, "value": record} for key, record in records.items())
+    entries.extend({"key": LEGACY_PREFIX + address, "value": True} for address in listed)
     parsed = validate_account_genesis(
         {
             "genesis": [
@@ -157,7 +183,9 @@ def stage_account_genesis(driver, policy, records):
         }
     )
     if parsed is not None and parsed.version == 2:
-        require_custody(_funded_accounts(driver.iter_items(BALANCE_PREFIX)), records)
+        require_custody(
+            _funded_accounts(driver.iter_items(BALANCE_PREFIX)), records.keys() | set(listed)
+        )
     for entry in entries:
         driver.set(entry["key"], entry["value"])
 
@@ -172,12 +200,12 @@ def validate_transition_budget(policy, fees):
 
 
 def validate_policy_change(current, candidate, zk_enabled):
-    if (
-        current is not None
-        and current.version == 2
-        and (candidate is None or candidate.version != 2)
-    ):
-        raise ValueError("strict account registry cannot return to legacy authorization")
+    if current is not None and current.version == 2:
+        if candidate is None or candidate.version != 2:
+            raise ValueError("strict account registry cannot return to legacy authorization")
+        change = (current.enrollment_open, candidate.enrollment_open)
+        if change[0] is not change[1] and change != (True, False):
+            raise ValueError("strict enrollment can only be closed, never opened or removed")
     if candidate is not None and candidate.version == 2 and zk_enabled:
         raise ValueError("strict account registry requires disabled zk proofs")
 
@@ -231,6 +259,10 @@ class AccountRegistry:
             self._records[sender] = self.environment.get((RECORD_PREFIX + sender).encode())
         return self._records[sender]
 
+    def _listed(self, sender):
+        stored = self.environment.get((LEGACY_PREFIX + sender).encode())
+        return stored is not None and decode(stored) is True
+
     def accept(self, tx):
         if is_registry_transaction(tx):
             self._transitioned.add(tx["payload"]["sender"])
@@ -279,7 +311,8 @@ class AccountRegistry:
                 return
         record = None if current is None else _committed_record(current)
         if transition:
-            _verify_transition(tx["payload"], tx["metadata"]["auth"], record, self.policy)
+            listed = self._listed(tx["payload"]["sender"])
+            _verify_transition(tx["payload"], tx["metadata"]["auth"], record, self.policy, listed)
         else:
             _verify_spend(tx["payload"], tx["metadata"]["auth"], record, raw if compact else None)
         if key is not None:
@@ -321,7 +354,7 @@ def _verify_spend(payload, auth, current, compact_wire):
         raise ValueError("invalid hybrid transaction signature")
 
 
-def _verify_transition(payload, auth, current, policy):
+def _verify_transition(payload, auth, current, policy, listed):
     operation = payload["function"]
     if operation not in {"create", "enroll", "rotate", "recover"}:
         raise ValueError("unsupported registry operation")
@@ -331,6 +364,8 @@ def _verify_transition(payload, auth, current, policy):
         raise ValueError("legacy enrollment is unavailable")
     if (current is None) != (operation in {"create", "enroll"}):
         raise ValueError("invalid account transition for current authority")
+    if operation == "enroll" and policy.version == 2 and not listed:
+        raise ValueError("account is not listed for enrollment")
     fields = {"scheme", "signature", "recovery_proof"}
     if operation != "create":
         fields.add("active_proof")
