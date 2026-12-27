@@ -496,6 +496,7 @@ mod tests {
     use malachitebft_core_types::NilOrVal;
     use malachitebft_signing::Signer;
 
+    use super::super::signing_bytes;
     use super::*;
     use crate::consensus::{SignatureSuite, Vote, VoteBody, XianSigner};
 
@@ -645,6 +646,66 @@ mod tests {
         let replacement = own(home.path()).await.unwrap();
         replacement.peer_proof(b"peer").await.unwrap();
         assert!(lost.peer_proof(b"peer").await.is_err());
+    }
+
+    /// Several nodes with the validator's identity push each other out while the signer restarts.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn changing_sessions_never_release_two_payloads_for_one_vote() {
+        let home = tempfile::tempdir().unwrap();
+        let key = PrivateKey::from_seed(SignatureSuite::Ed25519, [7; 32]);
+        let address = Address::from_public_key(&key.public_key());
+        let journal = home.path().join(JOURNAL);
+        drop(SigningFence::open(&journal, [1; 32], address, b"peer", false).unwrap());
+        let released = Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new()));
+        let nodes: Vec<_> = (0..4u8)
+            .map(|node| {
+                let (home, released) = (home.path().to_owned(), released.clone());
+                tokio::spawn(async move {
+                    for turn in 0u64.. {
+                        let start = SignerStart::WalRestart;
+                        let socket = home.join(SOCKET);
+                        let peer = b"peer".to_vec();
+                        let Ok(session) =
+                            Client::connect(&socket, [1; 32], address, peer, 1000, start).await
+                        else {
+                            tokio::time::sleep(Duration::from_millis(1)).await;
+                            continue;
+                        };
+                        for next in [0, 1, 1, 0] {
+                            // Every node asks for the last released height or the one after.
+                            let last = released
+                                .lock()
+                                .unwrap()
+                                .last_key_value()
+                                .map_or(0, |v| *v.0);
+                            let height = (last + next).max(1);
+                            let body = vote_at(height, address, node).body;
+                            let bytes = signing_bytes([1; 32], Purpose::Vote, &body).unwrap();
+                            // An impatient node drops its request at any point.
+                            let patience = Duration::from_millis(5 + 15 * (turn % 5));
+                            if let Ok(Ok(_)) = timeout(patience, session.sign(&bytes)).await {
+                                let mut released = released.lock().unwrap();
+                                assert_eq!(*released.entry(height).or_insert(node), node);
+                            }
+                        }
+                    }
+                })
+            })
+            .collect();
+        for _ in 0..12 {
+            let mut server =
+                Server::open(&journal, [1; 32], b"peer".to_vec(), key.clone()).unwrap();
+            server.max_silence = Duration::from_millis(10);
+            let listener = bind(&home.path().join(SOCKET)).await.unwrap();
+            let _ = timeout(Duration::from_millis(250), server.run(listener)).await;
+        }
+        for node in nodes {
+            assert!(!node.is_finished(), "a second payload was released");
+            node.abort();
+        }
+        let released = released.lock().unwrap();
+        let owners: std::collections::BTreeSet<_> = released.values().collect();
+        assert!(released.len() > 20 && owners.len() > 1, "{released:?}");
     }
 
     #[tokio::test(flavor = "multi_thread")]
