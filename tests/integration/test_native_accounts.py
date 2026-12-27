@@ -105,8 +105,9 @@ def transition(sender, nonce, operation, keys, current=None, *, signer="recovery
     message = canonical_json_text(call).encode()
     first = proof(candidate.active, candidate.epoch, message, active, "new_active")
     second = proof(candidate.recovery, candidate.epoch, message, recovery, "new_recovery")
-    if operation == "create":
-        return envelope(call, scheme=hybrid.CREATE_SCHEME, signature=first, recovery_proof=second)
+    if operation == "create":  # The registration of earlier releases, refused everywhere.
+        scheme = "xian_account_create_v1"
+        return envelope(call, scheme=scheme, signature=first, recovery_proof=second)
     if operation == "enroll":
         scheme = hybrid.ENROLL_SCHEME
         signature = current.sign(hybrid.enrollment_transcript(message)).signature.hex()
@@ -310,7 +311,9 @@ def test_native_legacy_enrollment(tmp_path):
         async with history(tmp_path, genesis()) as chain:
             old = SigningKey(bytes.fromhex(FOUNDER.private_key))
             enroll = transition(FOUNDER_ID, 1, "enroll", enrolled, old)
-            await chain.block([legacy(0), enroll], rejected=[[enroll, legacy(2)]])
+            newcomer = record()
+            create = transition(hybrid.account_address(newcomer[0]), 0, "create", newcomer)
+            await chain.block([legacy(0), enroll], rejected=[[enroll, legacy(2)], [create]])
             chain.check(FOUNDER_ID, 1, enrolled)
             transfer = spend(FOUNDER_ID, enrolled, 2, compact=False)
             rotate = transition(FOUNDER_ID, 3, "rotate", replacement, enrolled)

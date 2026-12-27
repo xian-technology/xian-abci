@@ -239,7 +239,7 @@ the role `opening`, so neither form can be turned into the other. The rules:
 - CheckTx looks at the nonce, the budget and the balance before it checks the
   signatures. An address without money costs a node no signature check.
 
-`create` stays available in version 1 and is refused in version 2.
+The registry function `create` of earlier releases is gone in both versions.
 
 New deployments provide public records to the genesis builder. Existing-chain
 operators must perform any migration while Ed25519 still authenticates their

@@ -415,17 +415,17 @@ def _verify_spend(payload, auth, current, raw):
 def _require_transition(payload, current, policy, listed):
     """Whether this account may make this change now, before any proof is read."""
     operation = payload["function"]
-    if operation not in {"create", "enroll", "rotate", "recover"}:
-        raise ValueError("unsupported registry operation")
     if operation == "create" and policy.version == 2:
         raise ValueError(
             "a new account needs no registration, its first transaction carries its keys"
         )
+    if operation not in {"enroll", "rotate", "recover"}:
+        raise ValueError("unsupported registry operation")
     if payload["chi_supplied"] < policy.transition_chi:
         raise ValueError("insufficient registry chi budget")
     if operation == "enroll" and not policy.enrollment_open:
         raise ValueError("legacy enrollment is unavailable")
-    if (current is None) != (operation in {"create", "enroll"}):
+    if (current is None) != (operation == "enroll"):
         raise ValueError("invalid account transition for current authority")
     if operation == "enroll" and policy.version == 2 and not listed:
         raise ValueError("account is not listed for enrollment")
@@ -433,25 +433,15 @@ def _require_transition(payload, current, policy, listed):
 
 def _verify_transition(payload, auth, current, policy, listed):
     _require_transition(payload, current, policy, listed)
-    operation = payload["function"]
-    fields = {"scheme", "signature", "recovery_proof"}
-    if operation != "create":
-        fields.add("active_proof")
-    hybrid.exact_dict(auth, fields)
+    hybrid.exact_dict(auth, {"scheme", "signature", "active_proof", "recovery_proof"})
     hybrid.exact_dict(payload["kwargs"], {"record"})
     candidate = hybrid.AccountRecord.from_dict(decode_wire_numbers(payload["kwargs"]["record"]))
     if candidate.epoch != (0 if current is None else current.epoch + 1):
         raise ValueError("invalid next key epoch")
-    active_field = "signature" if operation == "create" else "active_proof"
-    active = hybrid.hex_bytes(auth[active_field], hybrid.AUTH_BYTES)
+    active = hybrid.hex_bytes(auth["active_proof"], hybrid.AUTH_BYTES)
     recovery = hybrid.hex_bytes(auth["recovery_proof"], hybrid.AUTH_BYTES)
     message = _payload_bytes(payload)
-    sender = payload["sender"]
-    if operation == "create":
-        if auth["scheme"] != hybrid.CREATE_SCHEME or sender != hybrid.account_address(candidate):
-            raise ValueError("invalid self-certifying account address or scheme")
-    else:
-        _verify_authority(auth, sender, message, current, candidate)
+    _verify_authority(auth, payload["sender"], message, current, candidate)
     if not _verified(candidate.active, candidate.epoch, message, active, "new_active"):
         raise ValueError("invalid active possession proof")
     if not _verified(candidate.recovery, candidate.epoch, message, recovery, "new_recovery"):

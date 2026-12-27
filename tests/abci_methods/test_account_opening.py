@@ -245,7 +245,7 @@ class TestAccountOpening(unittest.IsolatedAsyncioTestCase):
             self.assertIn(reason, receipt["error"])
         self.assertEqual(self.app.nonce_storage.get_nonce(account.address), 0)
 
-    async def test_an_opening_needs_the_strict_policy_and_no_registration(self):
+    async def test_nobody_registers_a_new_account(self):
         account = self.account
         create = json.loads(
             account.call(chi_supplied=5000, contract="_accounts", function="create")
@@ -253,7 +253,7 @@ class TestAccountOpening(unittest.IsolatedAsyncioTestCase):
         create["kwargs"] = {"record": account.record.to_dict()}
         message = canonical_json_text(create).encode()
         auth = {
-            "scheme": hybrid.CREATE_SCHEME,
+            "scheme": "xian_account_create_v1",
             "signature": proof(account.record.active, 0, message, account.active, "new_active"),
             "recovery_proof": proof(
                 account.record.recovery, 0, message, account.recovery, "new_recovery"
@@ -265,7 +265,7 @@ class TestAccountOpening(unittest.IsolatedAsyncioTestCase):
         self.assertIn("needs no registration", await self.check(registration))
         self.driver.set(POLICY_KEY, {"version": 1, "enrollment_open": True, "transition_chi": 1000})
         self.driver.commit()
-        self.assertIsNone(await self.check(registration))
+        self.assertIn("unsupported registry operation", await self.check(registration))
         self.assertIn("incorrect wire encoding", await self.check(account.opening()))
         self.driver.set(POLICY_KEY, None)
         self.driver.commit()

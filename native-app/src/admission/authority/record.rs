@@ -2,7 +2,7 @@
 //! In particular an epoch above the JSON safe range is a tagged integer.
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
-use xian_fastpath_core::compact_account::{OPENING_KEY_BYTES, PAIR_BYTES, account_address};
+use xian_fastpath_core::compact_account::{OPENING_KEY_BYTES, PAIR_BYTES};
 use xian_vm_core::{VmValue as V, validator::decode_stored_value};
 
 use super::{BAD_FIELDS, BAD_HEX, decode_hex, exact_fields};
@@ -123,10 +123,6 @@ impl Record {
         let bytes = serde_json::to_vec(&kwargs["record"])?;
         let stored = decode_stored_value(&bytes).map_err(|e| anyhow::anyhow!("{e}"))?;
         Self::parse(&stored)
-    }
-
-    pub fn address(&self) -> String {
-        account_address(&self.opening_keys())
     }
 
     pub fn check_replacement(&self, next: &Self) -> Result<()> {

@@ -2,7 +2,6 @@ use super::RegistryPolicy;
 use ed25519_dalek::{Signer, SigningKey};
 use libcrux_ml_dsa::ml_dsa_65::{generate_key_pair, sign};
 use serde_json::{Value, json};
-use sha3::{Digest, Sha3_256};
 use xian_fastpath_core::canonical_json;
 use xian_vm_core::{VmValue, validator::decode_stored_value};
 
@@ -172,16 +171,6 @@ fn transition_signed_by(operation: &str, epoch: u64, legacy_seed: u8) -> Value {
     payload["contract"] = json!("_accounts");
     payload["function"] = json!(operation);
     let next = record(epoch, 3);
-    if operation == "create" {
-        let mut hash = Sha3_256::new();
-        hash.update(b"XIAN_ACCOUNT_ADDRESS_V1\0");
-        for role in ["active", "recovery"] {
-            for field in ["ed25519", "ml_dsa_65"] {
-                hash.update(hex::decode(next[role][field].as_str().unwrap()).unwrap());
-            }
-        }
-        payload["sender"] = json!(hex::encode(hash.finalize()));
-    }
     let old = SigningKey::from_bytes(&[legacy_seed; 32]);
     if operation == "enroll" {
         payload["sender"] = json!(hex::encode(old.verifying_key().to_bytes()));
@@ -189,51 +178,45 @@ fn transition_signed_by(operation: &str, epoch: u64, legacy_seed: u8) -> Value {
     payload["kwargs"] = json!({"record":next});
     let active = proof(3, epoch, &payload, "new_active");
     let recovery = proof(4, epoch, &payload, "new_recovery");
-    let mut auth = json!({"recovery_proof":recovery});
-    if operation == "create" {
-        auth["scheme"] = json!("xian_account_create_v1");
-        auth["signature"] = json!(active);
+    let mut auth = json!({"active_proof":active,"recovery_proof":recovery});
+    if operation == "enroll" {
+        let data = canonical_json(&payload).unwrap();
+        let message = [
+            b"XIAN-ACCOUNT-ENROLL\0\x01\x01".as_slice(),
+            &(data.len() as u32).to_be_bytes(),
+            data.as_bytes(),
+        ]
+        .concat();
+        auth["scheme"] = json!("ed25519_enroll_v1");
+        auth["signature"] = json!(hex::encode(old.sign(&message).to_bytes()));
     } else {
-        auth["active_proof"] = json!(active);
-        if operation == "enroll" {
-            let data = canonical_json(&payload).unwrap();
-            let message = [
-                b"XIAN-ACCOUNT-ENROLL\0\x01\x01".as_slice(),
-                &(data.len() as u32).to_be_bytes(),
-                data.as_bytes(),
-            ]
-            .concat();
-            auth["scheme"] = json!("ed25519_enroll_v1");
-            auth["signature"] = json!(hex::encode(old.sign(&message).to_bytes()));
-        } else {
-            auth["scheme"] = json!("ed25519_ml_dsa_65_v1");
-            auth["signature"] = json!(proof(2, epoch - 1, &payload, "authority"));
-        }
+        auth["scheme"] = json!("ed25519_ml_dsa_65_v1");
+        auth["signature"] = json!(proof(2, epoch - 1, &payload, "authority"));
     }
     call(payload, auth)
 }
 
 #[test]
-fn a_strict_account_needs_no_registration() {
-    for policy in [&STRICT, &STRICT_OPEN] {
-        rejected(
-            &transition("create", 0),
-            None,
-            policy,
-            "a new account needs no registration, its first transaction carries its keys",
-        );
+fn nobody_registers_a_new_account() {
+    let mut create = transition("enroll", 0);
+    create["payload"]["function"] = json!("create");
+    let first_transaction =
+        "a new account needs no registration, its first transaction carries its keys";
+    for (policy, expected) in [
+        (&STRICT, first_transaction),
+        (&STRICT_OPEN, first_transaction),
+        (&OPEN, "unsupported registry operation"),
+    ] {
+        rejected(&create, None, policy, expected);
     }
 }
 
 #[test]
-fn new_accounts_use_self_certification_or_open_enrollment() {
-    let create = transition("create", 0);
+fn an_enrollment_needs_an_open_policy_and_no_record() {
     let enroll = transition("enroll", 0);
-    verify(&create, None, &OPEN).unwrap();
     verify(&enroll, None, &OPEN).unwrap();
     assert!(verify(&enroll, None, &STRICT).is_err());
     let existing = stored(&record(0, 1));
-    assert!(verify(&create, Some(&existing), &OPEN).is_err());
     assert!(verify(&enroll, Some(&existing), &OPEN).is_err());
 }
 
@@ -351,7 +334,7 @@ fn record_grammar_requires_canonical_keys_and_unsigned_integer_fields() {
 
 #[test]
 fn transitions_bind_policy_budget_account_and_authentication_fields() {
-    let tx = transition("create", 0);
+    let tx = transition("enroll", 0);
     verify(&tx, None, &OPEN).unwrap();
     let unaffordable = RegistryPolicy {
         transition_chi: 501,
@@ -359,7 +342,7 @@ fn transitions_bind_policy_budget_account_and_authentication_fields() {
     };
     assert!(verify(&tx, None, &unaffordable).is_err());
     let mut changed = tx.clone();
-    changed["metadata"]["auth"]["active_proof"] = tx["metadata"]["auth"]["signature"].clone();
+    changed["metadata"]["auth"]["more"] = tx["metadata"]["auth"]["signature"].clone();
     assert!(verify(&changed, None, &OPEN).is_err());
     let mut changed = tx.clone();
     changed["metadata"]["auth"]["scheme"] = json!("ed25519_ml_dsa_65_v1");

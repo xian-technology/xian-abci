@@ -831,48 +831,6 @@ def transfer(to: str, amount: int):
             tx_result_rpc={"code": 0, "data": base64.b64encode(response.tx_results[0].data)},
         )
 
-    async def test_version_1_registration_needs_both_possession_proofs(self):
-        old_sender = self.sender
-        self.sender = hybrid.account_address(self.current)
-        payload = self.payload()
-        payload.update(
-            chi_supplied=1000,
-            contract="_accounts",
-            function="create",
-            kwargs={"record": self.current.to_dict()},
-        )
-        message = canonical_json_text(payload).encode()
-        create = {
-            "payload": payload,
-            "metadata": {
-                "tx_format": hybrid.TX_FORMAT,
-                "auth": {
-                    "scheme": hybrid.CREATE_SCHEME,
-                    "signature": proof(self.current.active, 0, message, self.active, "new_active"),
-                    "recovery_proof": proof(
-                        self.current.recovery, 0, message, self.recovery, "new_recovery"
-                    ),
-                },
-            },
-        }
-        self.assertEqual((await self.app.check_tx(wire(create))).code, 0)
-        for field in ("signature", "recovery_proof"):
-            for offset in (hybrid.HEADER_BYTES, hybrid.AUTH_BYTES - 1):
-                bad = copy.deepcopy(create)
-                encoded = bytearray.fromhex(bad["metadata"]["auth"][field])
-                encoded[offset] ^= 1
-                bad["metadata"]["auth"][field] = encoded.hex()
-                self.assertEqual((await self.app.check_tx(wire(bad))).code, 1)
-        bad = copy.deepcopy(create)
-        bad["payload"]["sender"] = old_sender
-        self.assertEqual((await self.app.check_tx(wire(bad))).code, 1)
-        response = await self.finalize([create])
-        self.assertEqual(response.tx_results[0].code, 0, response.tx_results[0].data)
-        self.assertEqual(
-            self.driver.value_from_disk(RECORD_PREFIX + self.sender), self.current.to_dict()
-        )
-        self.assertEqual((await self.app.check_tx(wire(create))).code, 1)
-
     async def test_strict_chain_uses_key_commitment_for_new_accounts(self):
         from xian.fee_policy import CHI_MINIMUMS_KEY
 

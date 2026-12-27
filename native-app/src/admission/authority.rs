@@ -95,7 +95,6 @@ pub(super) fn verify_opening(document: &Value, keys: &[u8; OPENING_KEY_BYTES]) -
 }
 
 enum Authority<'a> {
-    Create,
     Enroll,
     Replace(&'a Record),
 }
@@ -108,12 +107,12 @@ fn authority<'a>(
 ) -> Result<Authority<'a>> {
     let operation = payload["function"].as_str().unwrap_or_default();
     ensure!(
-        matches!(operation, "create" | "enroll" | "rotate" | "recover"),
-        "unsupported registry operation"
-    );
-    ensure!(
         operation != "create" || policy.version != 2,
         "a new account needs no registration, its first transaction carries its keys"
+    );
+    ensure!(
+        matches!(operation, "enroll" | "rotate" | "recover"),
+        "unsupported registry operation"
     );
     let budget = payload["chi_supplied"]
         .as_u64()
@@ -129,7 +128,6 @@ fn authority<'a>(
         );
     }
     match (operation, current) {
-        ("create", None) => Ok(Authority::Create),
         ("enroll", None) => {
             ensure!(
                 policy.version != 2 || listed,
@@ -149,22 +147,14 @@ fn transition(
     authority: Authority,
     message: &[u8],
 ) -> Result<()> {
-    // A create carries the new active proof in signature. Other operations
-    // reserve signature for the incumbent authority.
-    let active_field = if matches!(authority, Authority::Create) {
-        exact_fields(auth, &["scheme", "signature", "recovery_proof"])?;
-        "signature"
-    } else {
-        exact_fields(
-            auth,
-            &["scheme", "signature", "active_proof", "recovery_proof"],
-        )?;
-        "active_proof"
-    };
+    exact_fields(
+        auth,
+        &["scheme", "signature", "active_proof", "recovery_proof"],
+    )?;
     let next = Record::proposed(&payload["kwargs"])?;
     let epoch = current.map_or(Some(0), |old| old.epoch.checked_add(1));
     ensure!(epoch == Some(next.epoch), "invalid next key epoch");
-    let active = signature(&auth[active_field])?;
+    let active = signature(&auth["active_proof"])?;
     let recovery = signature(&auth["recovery_proof"])?;
     authority.verify(&payload["sender"], auth, &next, message)?;
     ensure!(
@@ -193,10 +183,6 @@ fn transition(
 impl Authority<'_> {
     fn verify(&self, sender: &Value, auth: &Value, next: &Record, message: &[u8]) -> Result<()> {
         match self {
-            Self::Create => ensure!(
-                auth["scheme"] == "xian_account_create_v1" && sender == &next.address(),
-                "invalid self-certifying account address or scheme"
-            ),
             Self::Enroll => enroll(sender, message, auth, next)?,
             Self::Replace(old) => {
                 ensure!(auth["scheme"] == SCHEME, "invalid authority scheme");
