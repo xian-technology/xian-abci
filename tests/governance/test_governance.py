@@ -94,7 +94,7 @@ class MyTestCase(unittest.TestCase):
 
         with open(dao_contract_path) as f:
             contract = f.read()
-        self.c.submit(contract, name="dao", owner="validators")
+        self.c.submit(contract, name="dao")
 
         with open(rewards_contract_path) as f:
             contract = f.read()
@@ -1233,7 +1233,24 @@ class MyTestCase(unittest.TestCase):
         self.assertEqual(self.validators.votes[1]["yes"], 4)
         self.assertEqual(self.validators.votes[1]["no"], 0)
         self.assertEqual(self.validators.votes[1]["finalized"], True)
-        self.assertEqual(self.currency.balances[NEW_NODE], 1100000)
+        # Approved, but it runs only seven days later.
+        self.assertEqual(self.currency.balances[NEW_NODE], 1000000)
+        for days, paid in ((6, 0), (8, 100000)):
+            process_tx(
+                self.tx_processor,
+                tx={
+                    "payload": {
+                        "sender": NEW_NODE,
+                        "contract": "dao",
+                        "function": "pay",
+                        "kwargs": {"proposal_id": 1},
+                        "chi_supplied": 1000,
+                    },
+                    "metadata": {"signature": "abc"},
+                    "b_meta": create_block_meta(datetime.now() + timedelta(days=days)),
+                }
+            )
+            self.assertEqual(self.currency.balances[NEW_NODE], 1000000 + paid)
 
     def test_reg_fee_change(self):
         self.assertEqual(self.validators.registration_fee.get(), 100000)

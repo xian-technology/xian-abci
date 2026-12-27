@@ -632,6 +632,9 @@ class History:
             ]
         )
         voter = rng.choice(self.validators)
+        if rng.random() < 0.1:
+            action = rng.choice(["pay", "cancel_payout"])
+            return self.tx(voter, "dao", action, {"proposal_id": rng.randint(1, 20)})
         return self.tx(
             voter, "validators", "propose_vote", {"type_of_vote": kind, "arg": arg}, 400_000
         )
