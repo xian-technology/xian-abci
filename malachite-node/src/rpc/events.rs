@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::response::{IntoResponse, Response};
-use tokio::time::{Instant, interval_at};
+use tokio::time::{Instant, MissedTickBehavior, interval_at};
 
 use super::event_filter::Filter;
 use super::*;
@@ -50,6 +50,8 @@ async fn serve<B: RpcBackend>(rpc: &Rpc<B>, socket: &mut WebSocket) -> Result<()
     let mut subscriptions = BTreeMap::new();
     let mut cursor = 0;
     let mut pings = interval_at(Instant::now() + rpc.ping_interval, rpc.ping_interval);
+    // After a long publication, a burst of late pings would leave no time to answer.
+    pings.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut unanswered = 0;
     let chain_id = rpc.backend.status().await?.chain_id;
 

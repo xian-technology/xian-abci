@@ -497,6 +497,53 @@ async fn a_subscriber_that_stops_answering_frees_its_connection() {
     server.abort();
 }
 
+#[tokio::test]
+async fn a_subscriber_answers_its_pings_after_the_node_was_busy() {
+    let commits = watch::Sender::new(9);
+    let chain = TestChain {
+        commits: Some(commits.clone()),
+        ..TestChain::default()
+    };
+    let rpc = Arc::new(Rpc {
+        ping_interval: Duration::from_millis(100),
+        ..Rpc::new(Arc::new(chain))
+    });
+    let service = Router::new()
+        .route("/websocket", get(events::upgrade::<TestChain>))
+        .with_state(rpc.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/websocket", listener.local_addr().unwrap());
+    let server = tokio::spawn(axum::serve(listener, service).into_future());
+    let (mut socket, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    let command = json!({"jsonrpc": "2.0", "id": 1, "method": "subscribe",
+        "params": {"query": "xian.event='NewBlock'"}});
+    socket
+        .send(Message::Text(command.to_string().into()))
+        .await
+        .unwrap();
+    assert_eq!(socket_reply(&mut socket).await["result"], json!({}));
+
+    // Other subscribers hold every publishing place while several pings fall due.
+    let places = rpc
+        .publishers
+        .acquire_many(events::MAX_PUBLISHERS as u32)
+        .await
+        .unwrap();
+    commits.send_replace(10);
+    tokio::time::sleep(Duration::from_millis(450)).await;
+    drop(places);
+
+    let mut blocks = 0;
+    let listening = timeout(Duration::from_secs(1), async {
+        while let Some(Ok(message)) = socket.next().await {
+            blocks += usize::from(message.is_text());
+        }
+    });
+    assert!(listening.await.is_err(), "an answering client was dropped");
+    assert_eq!(blocks, 1);
+    server.abort();
+}
+
 async fn socket_reply(
     socket: &mut (impl StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin),
 ) -> Value {
