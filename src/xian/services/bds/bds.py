@@ -372,7 +372,14 @@ class BDS:
         await self.db.close_pool()
 
     def _read_spool_file(self, spool_path: Path) -> BdsBlockPayload:
-        return BdsBlockPayload.from_spool_dict(json.loads(spool_path.read_text(encoding="utf-8")))
+        try:
+            return BdsBlockPayload.from_spool_dict(
+                json.loads(spool_path.read_text(encoding="utf-8"))
+            )
+        except (ValueError, LookupError, TypeError, AttributeError) as exc:
+            raise ValueError(
+                f"BDS spool file {spool_path} is not readable: {type(exc).__name__}: {exc}"
+            ) from exc
 
     def _pending_spool_files(self) -> list[Path]:
         return sorted(self.spool_dir.glob("*.json"))
@@ -470,15 +477,15 @@ class BDS:
             self._indexed_height = height
         return True
 
-    def _spool_entry_metadata(
-        self,
-        spool_file: SpoolFileInfo,
-        payload: BdsBlockPayload | None = None,
-    ) -> dict[str, Any]:
-        loaded_payload = payload or self._read_spool_file(spool_file.path)
+    def _spool_entry_metadata(self, spool_file: SpoolFileInfo) -> dict[str, Any]:
+        entry = {"file": spool_file.path.name, "size_bytes": spool_file.size_bytes}
+        try:
+            loaded_payload = self._read_spool_file(spool_file.path)
+        except ValueError as exc:
+            # The follower does not need the file, so the status stays available.
+            return {**entry, "error": str(exc)}
         return {
-            "file": spool_file.path.name,
-            "size_bytes": spool_file.size_bytes,
+            **entry,
             "block_height": int(loaded_payload.block_meta["height"]),
             "block_hash": str(loaded_payload.block_meta["hash"]),
             "block_time": utc_datetime(loaded_payload.block_time).isoformat(),

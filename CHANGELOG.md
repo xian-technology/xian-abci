@@ -55,6 +55,8 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 - `/dex_candles` ignores a `start` or `end` too large to be a date, like any
   other value that is no date, instead of failing.
 - The dashboard lists the state variables of a contract.
+- A leftover spool file that is damaged or from an older release no longer
+  makes `/bds_status` fail. The status and `xian-bds-spool` name the file.
 - The state query of the dashboard shows decimals and integers with all their
   digits. Until now it rounded them to about 16 digits.
 - A block of more than about 3 MB no longer cuts the dashboard off from live

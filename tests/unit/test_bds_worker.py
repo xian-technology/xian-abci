@@ -373,6 +373,32 @@ class BdsWorkerTests(unittest.IsolatedAsyncioTestCase):
                 }.isdisjoint(status)
             )
 
+    async def test_status_names_a_leftover_spool_file_it_cannot_read(self):
+        old_format = {**_payload(12, "B").to_spool_dict(), "version": 3}
+        for text, reason in [
+            ("", "Expecting value"),
+            ("\0" * 64, "Expecting value"),
+            ("[]", "attribute"),
+            ('{"version": 4, "protocol": 1}', "block_meta"),
+            (json.dumps(old_format), "unsupported BDS spool format version"),
+        ]:
+            with self.subTest(text=text[:20]), TemporaryDirectory() as spool_dir:
+                bds = _RecordingBDS(spool_dir)
+                _legacy_spool(bds, _payload(11, "A"))
+                damaged = Path(spool_dir) / f"{12:020d}-B.json"
+                damaged.write_text(text)
+
+                status = await bds.get_status(current_block_height=12)
+
+                self.assertEqual(status["spool_oldest_pending"]["block_height"], 11)
+                newest = status["spool_newest_pending"]
+                self.assertEqual((newest["file"], newest["size_bytes"]), (damaged.name, len(text)))
+                self.assertIn(reason, newest["error"])
+                self.assertEqual((await bds.get_spool_entries())[1], newest)
+                with self.assertRaisesRegex(ValueError, damaged.name):
+                    await bds.compact_spool()
+                self.assertTrue(damaged.exists())
+
     async def test_status_alerts_when_indexed_height_is_ahead_of_chain(self):
         with TemporaryDirectory() as spool_dir:
             bds = _RecordingBDS(spool_dir)
