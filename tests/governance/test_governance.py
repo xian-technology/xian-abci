@@ -944,11 +944,17 @@ class MyTestCase(unittest.TestCase):
         self.assertEqual(self.validators.pending_registrations[NEW_NODE], True)
         self.assertEqual(self.currency.balances[NEW_NODE], 900000)
 
+    def assert_stake_is_unbonding(self):
+        """The registration payment waits like all own stake and is not paid back at once."""
+        self.assertEqual(self.currency.balances[NEW_NODE], 900000)
+        [unbond] = self.validators.get_pending_unbond_ids(owner=NEW_NODE)
+        self.assertEqual(self.validators.get_pending_unbond(unbond_id=unbond)["amount"], 100000)
+
     def test_unregister(self):
         self.register()
         self.unregister()
         self.assertEqual(self.validators.pending_registrations[NEW_NODE], False)
-        self.assertEqual(self.currency.balances[NEW_NODE], 1000000)
+        self.assert_stake_is_unbonding()
 
     def test_register_propose_unregister_and_validate(self):
         self.register()
@@ -965,7 +971,7 @@ class MyTestCase(unittest.TestCase):
         assert final_vote["result"]["status"] == "rejected"
 
         self.assertEqual(self.validators.pending_registrations[NEW_NODE], False)
-        self.assertEqual(self.currency.balances[NEW_NODE], 1000000)
+        self.assert_stake_is_unbonding()
 
         nodes = self.validators.active_validators.get()
         self.assertNotIn(
@@ -1150,7 +1156,7 @@ class MyTestCase(unittest.TestCase):
         self.vote_out()
         self.assertEqual(self.validators.pending_leave[NEW_NODE], False)
         self.assertEqual(self.validators.statuses[NEW_NODE], "removed")
-        self.assertEqual(self.currency.balances[NEW_NODE], 1000000)
+        self.assert_stake_is_unbonding()
 
     def test_jail_member(self):
         self.register()
@@ -1179,24 +1185,25 @@ class MyTestCase(unittest.TestCase):
         dao_balance_before = self.currency.balances["dao"]
         self.vote_slash()
 
-        self.assertEqual(self.validators.self_bond[NEW_NODE], 150)
-        self.assertEqual(self.validators.total_slashed[NEW_NODE], 50)
-        self.assertEqual(self.currency.balances["dao"], dao_balance_before + 50)
+        # The registration payment of 100,000 is own stake as well.
+        self.assertEqual(self.validators.self_bond[NEW_NODE], 75150)
+        self.assertEqual(self.validators.total_slashed[NEW_NODE], 25050)
+        self.assertEqual(self.currency.balances["dao"], dao_balance_before + 25050)
         self.assertEqual(self.validators.votes[2]["status"], "approved")
-        self.assertEqual(self.validators.votes[2]["result"]["slash_amount"], 50)
+        self.assertEqual(self.validators.votes[2]["result"]["slash_amount"], 25050)
 
-    def test_leave_payback(self):
+    def test_leave_unbonds_the_stake(self):
         self.register()
         self.vote_in()
         self.announce_leave()
         self.leave()
-        self.assertEqual(self.currency.balances[NEW_NODE], 1000000)
+        self.assert_stake_is_unbonding()
 
-    def test_force_leave_payback(self):
+    def test_force_leave_unbonds_the_stake(self):
         self.register()
         self.vote_in()
         self.vote_out()
-        self.assertEqual(self.currency.balances[NEW_NODE], 1000000)
+        self.assert_stake_is_unbonding()
 
     def test_leave_before_pending_period_passed(self):
         self.register()

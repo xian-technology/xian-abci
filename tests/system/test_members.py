@@ -162,7 +162,7 @@ class TestMembersContract(unittest.TestCase):
         # THEN registration should be pending
         validator = self.members.get_validator(account=NEW_MEMBER, signer=NEW_MEMBER)
         self.assertTrue(self.members.pending_registrations[NEW_MEMBER])
-        self.assertEqual(self.members.holdings[NEW_MEMBER], 1000)
+        self.assertEqual(self.members.self_bond[NEW_MEMBER], 1000)
         self.assertEqual(self.members.statuses[NEW_MEMBER], "pending")
         self.assertEqual(self.members.reward_keys[NEW_MEMBER], NEW_MEMBER)
         self.assertEqual(self.members.requested_power[NEW_MEMBER], 10)
@@ -1052,31 +1052,6 @@ class TestMembersContract(unittest.TestCase):
         self.assertFalse(self.members.jailed[NODE1])
         self.assertEqual(self.members.active_validators.get(), [NODE1, NODE2])
 
-    def test_leave_refunds_registration_bond(self):
-        self.currency.approve(amount=1000, to="validators", signer=NEW_MEMBER)
-        self.currency.transfer(amount=1000, to=NEW_MEMBER, signer=self.deployer_vk)
-        self.members.register(signer=NEW_MEMBER)
-        self.members.propose_vote(
-            type_of_vote="add_member",
-            arg=NEW_MEMBER,
-            signer=NODE1,
-        )
-        self.members.vote(proposal_id=1, vote="yes", signer=NODE2)
-        self.members.vote(proposal_id=1, vote="yes", signer=NODE3)
-
-        before_balance = self.currency.balances[NEW_MEMBER]
-        current_time = Datetime(year=2024, month=1, day=1)
-        self.members.announce_leave(
-            signer=NEW_MEMBER, environment={"now": current_time, "block_num": 0}
-        )
-
-        future_time = Datetime(year=2024, month=1, day=8, hour=1)
-        self.members.leave(signer=NEW_MEMBER, environment={"now": future_time, "block_num": 1})
-
-        self.assertEqual(self.members.statuses[NEW_MEMBER], "left")
-        self.assertEqual(self.members.holdings[NEW_MEMBER], 0)
-        self.assertEqual(self.currency.balances[NEW_MEMBER], before_balance + 1000)
-
     def test_leave_unbonds_the_self_bond_and_delegators_leave_on_the_exit_clock(self):
         start_time = Datetime(year=2024, month=1, day=1, hour=12, minute=0, second=0)
         leave_time = Datetime(year=2024, month=1, day=8, hour=13, minute=0, second=0)
@@ -1155,7 +1130,7 @@ class TestMembersContract(unittest.TestCase):
         )
 
         self.assertEqual(validator_unbond["kind"], "self_bond")
-        self.assertEqual(validator_unbond["amount"], 300)
+        self.assertEqual(validator_unbond["amount"], 1300)
         self.assertEqual(validator_unbond["reason"], "left")
         self.assertEqual(delegator_unbond["kind"], "delegation")
         self.assertEqual(delegator_unbond["amount"], 200)
@@ -1486,7 +1461,7 @@ class TestMembersContract(unittest.TestCase):
         self.assertEqual(withdrawn["status"], "withdrawn")
         self.assertFalse(withdrawn["active"])
         self.assertEqual(withdrawn["pending_unbond_count"], 2)
-        self.assertEqual(withdrawn["pending_unbond_total"], 500)
+        self.assertEqual(withdrawn["pending_unbond_total"], 1500)
         self.assertIsNotNone(withdrawn["next_unbond_unlock_at"])
         self.assertIn("last_rebalance_epoch", withdrawn)
         self.assertIn("selection_eligible_at_last_rebalance", withdrawn)
