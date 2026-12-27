@@ -305,14 +305,15 @@ class Newcomer(Actor):
 
     def __init__(self, seed: bytes):
         super().__init__(seed)
-        self.keys = record()
+        self.keys = self.first_keys = record()
         self.id = hybrid.account_address(self.keys[0])
 
     def sign(self, payload: dict, rng) -> bytes:
         if rng.random() < 0.4:
             return super().sign(payload, rng)
         message = canonical_json_text(payload).encode()
-        current, active, _ = self.keys
+        # The address belongs to the first keys, also after a rotation.
+        current, active, _ = self.first_keys
         frame = proof(current.active, 0, message, active, "opening")
         return hybrid.OPENING_TAG + bytes.fromhex(frame) + current.opening_keys() + message
 

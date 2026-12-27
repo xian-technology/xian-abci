@@ -299,58 +299,58 @@ class AccountRegistry:
             self._verify_current(tx, self._record(tx["payload"]["sender"]), raw)
 
     def _check_rules(self, tx, raw):
-        payload = tx["payload"]
-        sender = payload["sender"]
+        sender = tx["payload"]["sender"]
         if sender in self._transitioned:
             raise ValueError("account key change requires the next committed block")
         current = self._record(sender)
-        policy = self.policy
         if "tx_format" not in tx["metadata"]:
-            if (
-                self.strict_genesis
-                or current is not None
-                or (policy is not None and policy.version == 2)
-            ):
-                raise ValueError("hybrid authorization required")
+            self._require_classical(current)
             return
+        self._require_wire_form(tx, raw)
+        if current is not None and _is_opening(raw):
+            _require_opened_with(_opening_keys(raw), _committed_record(current))
+
+    def _require_classical(self, current):
+        strict = self.strict_genesis or (self.policy is not None and self.policy.version == 2)
+        if strict or current is not None:
+            raise ValueError("hybrid authorization required")
+
+    def _require_wire_form(self, tx, raw):
+        policy = self.policy
         if (
             policy is None
             or (self.strict_genesis and policy.version != 2)
-            or payload["chain_id"] != self.chain_id
+            or tx["payload"]["chain_id"] != self.chain_id
         ):
             raise ValueError("inactive account registry or incorrect chain")
-        transition = is_registry_transaction(tx)
         compact = raw is not None and raw.startswith(COMPACT_PREFIXES)
-        if compact != (policy.version == 2 and not transition):
+        if compact != (policy.version == 2 and not is_registry_transaction(tx)):
             raise ValueError("incorrect wire encoding for committed account policy")
-        if current is not None and compact and raw.startswith(OPENING_PREFIX):
-            # A second opening may land after the first. It cannot bring other keys.
-            record = _committed_record(current)
-            if record.epoch != 0 or record.opening_keys() != _opening_keys(raw):
-                raise ValueError("the account already has other keys")
 
     def _verify_current(self, tx, current, raw):
         # Cache only a positive proof for the exact wire bytes, record and policy.
         # The block barrier, current authority, fee and nonce checks always run.
-        key = None
-        if self._proofs is not None and raw is not None:
-            key = (sha256(raw).digest(), sha256(current or b"").digest(), self.policy)
-            if key in self._proofs:
-                self._proofs.move_to_end(key)
-                return
+        if self._proofs is None or raw is None:
+            self._verify_signatures(tx, current, raw)
+            return
+        key = (sha256(raw).digest(), sha256(current or b"").digest(), self.policy)
+        if key in self._proofs:
+            self._proofs.move_to_end(key)
+            return
+        self._verify_signatures(tx, current, raw)
+        self._proofs[key] = None
+        if len(self._proofs) > 8192:
+            self._proofs.popitem(last=False)
+
+    def _verify_signatures(self, tx, current, raw):
+        payload, auth = tx["payload"], tx["metadata"]["auth"]
         record = None if current is None else _committed_record(current)
-        if raw is not None and raw.startswith(OPENING_PREFIX):
+        if _is_opening(raw):
             _verify_opening(raw)
         elif is_registry_transaction(tx):
-            listed = self._listed(tx["payload"]["sender"])
-            _verify_transition(tx["payload"], tx["metadata"]["auth"], record, self.policy, listed)
+            _verify_transition(payload, auth, record, self.policy, self._listed(payload["sender"]))
         else:
-            compact = raw is not None and raw.startswith(COMPACT_PREFIX)
-            _verify_spend(tx["payload"], tx["metadata"]["auth"], record, raw if compact else None)
-        if key is not None:
-            self._proofs[key] = None
-            if len(self._proofs) > 8192:
-                self._proofs.popitem(last=False)
+            _verify_spend(payload, auth, record, raw)
 
 
 def _payload_bytes(payload):
@@ -369,8 +369,18 @@ _FRAME_END = len(COMPACT_PREFIX) + hybrid.AUTH_BYTES
 _KEYS_END = _FRAME_END + hybrid.OPENING_KEY_BYTES
 
 
+def _is_opening(raw):
+    return raw is not None and raw.startswith(OPENING_PREFIX)
+
+
 def _opening_keys(raw):
     return raw[_FRAME_END:_KEYS_END]
+
+
+def _require_opened_with(keys, record):
+    """A second opening may land after the first. It cannot bring other keys."""
+    if record.epoch != 0 or record.opening_keys() != keys:
+        raise ValueError("the account already has other keys")
 
 
 def _compact_message(raw, start):
@@ -388,16 +398,16 @@ def _verify_opening(raw):
         raise ValueError("invalid hybrid transaction signature")
 
 
-def _verify_spend(payload, auth, current, compact_wire):
+def _verify_spend(payload, auth, current, raw):
     hybrid.exact_dict(auth, {"scheme", "signature"})
     if current is None or auth["scheme"] != hybrid.SCHEME:
         raise ValueError("hybrid account required")
-    if compact_wire is None:
+    if raw is not None and raw.startswith(COMPACT_PREFIX):
+        signature = raw[len(COMPACT_PREFIX) : _FRAME_END]
+        message = _compact_message(raw, _FRAME_END)
+    else:
         signature = hybrid.hex_bytes(auth["signature"], hybrid.AUTH_BYTES)
         message = _payload_bytes(payload)
-    else:
-        signature = compact_wire[len(COMPACT_PREFIX) : _FRAME_END]
-        message = _compact_message(compact_wire, _FRAME_END)
     if not _verified(current.active, current.epoch, message, signature, "transaction"):
         raise ValueError("invalid hybrid transaction signature")
 

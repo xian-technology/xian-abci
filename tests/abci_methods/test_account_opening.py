@@ -2,6 +2,7 @@
 
 import json
 import unittest
+from collections import OrderedDict
 from unittest.mock import patch
 
 import pytest
@@ -14,8 +15,9 @@ from abci.malachite.v1.types_pb2 import (
     RequestPrepareProposal,
     RequestProcessProposal,
 )
-from xian.account_registry import POLICY_KEY, RECORD_PREFIX
+from xian.account_registry import POLICY_KEY, RECORD_PREFIX, AccountRegistry
 from xian.fee_policy import CHI_MINIMUMS_KEY, ChiMinimums, TxFeePolicy
+from xian.methods.check_tx import check_executing_parent
 from xian.simulator import TransactionSimulator
 from xian.utils.encoding import canonical_json_text
 from xian.xian_abci import Xian
@@ -278,3 +280,68 @@ class TestAccountOpening(unittest.IsolatedAsyncioTestCase):
             # A pending block write sends the check through the driver instead.
             self.driver.set("con_note.last", "pending")
             self.assertIn("cannot cover", await self.check(poor.opening()))
+
+    async def test_a_refused_signature_is_refused_again(self):
+        account = self.account
+        forged = account.opening(role="transaction")
+        for _ in range(2):
+            self.assertIn("signature", await self.check(forged))
+        # The keys of a known account are there: its signature is checked first.
+        await self.finalize(account.opening())
+        self.assertIn("signature", await self.check(account.spend(0, role="opening")))
+
+    async def test_a_check_against_the_parent_leaves_the_rest_for_later(self):
+        storage = self.driver.committed_storage()
+        # The native check does not judge a nonce that is not a plain number.
+        irregular = self.new_account()
+        self.driver.set(f"__n.{irregular.address}:", "none")
+        self.driver.commit()
+        self.assertIsNone(check_executing_parent(self.app, irregular.opening(), storage))
+        self.assertEqual(check_executing_parent(self.app, self.account.opening(), storage).code, 0)
+
+    def test_the_policy_names_the_wire_form(self):
+        account = self.account
+        chain = self.app.chain_id
+        payload = json.loads(account.call())
+        classical = {"payload": payload, "metadata": {"signature": ""}}
+        modern = {"payload": payload, "metadata": {"tx_format": hybrid.TX_FORMAT}}
+        opening, document = account.opening(), wire(modern)
+        inactive, encoding = "inactive account registry", "incorrect wire encoding"
+        cases = [
+            # stored policy, strict genesis, chain, transaction, wire bytes, refusal
+            (None, False, chain, classical, None, None),
+            (1, False, chain, classical, None, None),
+            (2, False, chain, classical, None, "hybrid authorization required"),
+            (None, True, chain, classical, None, "hybrid authorization required"),
+            (None, True, chain, modern, opening, inactive),
+            (1, False, chain, modern, document, None),
+            (1, True, chain, modern, document, inactive),
+            (2, False, chain, modern, opening, None),
+            (2, True, chain, modern, opening, None),
+            (2, True, chain, modern, document, encoding),
+            (2, True, "other", modern, opening, inactive),
+        ]
+        for version, strict, chain_id, tx, raw, refusal in cases:
+            policy = {"version": version, "transition_chi": 1000}
+            if version == 1:
+                policy["enrollment_open"] = True
+            self.driver.set(POLICY_KEY, policy if version else None)
+            self.driver.commit()
+            registry = AccountRegistry(self.driver, chain_id, strict_genesis=strict)
+            with self.subTest(version=version, strict=strict, refusal=refusal):
+                if refusal is None:
+                    registry.check_rules(tx, raw)
+                else:
+                    with self.assertRaisesRegex(Exception, refusal):
+                        registry.check_rules(tx, raw)
+
+    def test_the_proof_cache_forgets_the_oldest(self):
+        proofs = OrderedDict.fromkeys(range(8191))
+        for oldest, account in enumerate((self.account, self.new_account())):
+            tx = {
+                "payload": json.loads(account.call()),
+                "metadata": {"tx_format": hybrid.TX_FORMAT, "auth": {}},
+            }
+            registry = AccountRegistry(self.driver, self.app.chain_id, proofs)
+            registry.verify(tx, account.opening())
+            self.assertEqual((len(proofs), next(iter(proofs))), (8192, oldest))
