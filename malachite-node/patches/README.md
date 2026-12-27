@@ -20,8 +20,8 @@ formal extraction configuration outside the node runtime.
 
 ## Check for retirement candidates
 
-From the xian-abci root, run `python3 scripts/check_malachite_patches.py`
-with Python 3.11+, Cargo and cargo-audit (tested with 0.23.0). The check
+From the xian-abci root, run `python3.14 scripts/check_malachite_patches.py`
+with Cargo and cargo-audit (tested with 0.23.0). The check
 needs network access to refresh registry and advisory data. It removes one
 compatibility patch at a time in a temporary copy, resolves a fresh lockfile
 and audits it without compiling packages or editing the checkout. The local
