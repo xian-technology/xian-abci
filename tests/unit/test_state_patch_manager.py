@@ -303,6 +303,35 @@ class StatePatchManagerTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, field):
                         self.manager.load_patches(path)
 
+    def test_inventory_rejects_source_that_no_call_could_load(self):
+        def load(code):
+            source = f"{code}\n@export\ndef ping():\n    return 1\n"
+            self.manager.load_patches(
+                self.write_bundle(
+                    "patch-load.json",
+                    {
+                        "version": 1,
+                        "patch_id": "patch-load",
+                        "activation_height": 12,
+                        "changes": [{"key": "governance.__source__", "value": source}],
+                    },
+                )
+            )
+
+        load("rate = 1 // 1")
+        # Only the chain knows these values, so the inventory cannot refuse them.
+        load("state = Variable()\nrate = 1 // state.get()")
+        load("assert ctx.submission_name is None")
+        for code, reason in {
+            "rate = 1 // 0": "division by zero",
+            "def deep(n):\n    return deep(n + 1)\nrate = deep(0)": "execution depth limit",
+            "big = [0] * 10000\nwhile True:\n    big = sorted(big)": "Out of chi",
+        }.items():
+            with self.subTest(code), self.assertRaisesRegex(
+                ValueError, f"governance.__source__: contract cannot load: .*({reason})"
+            ):
+                load(code)
+
     def test_build_applied_patches_for_source_patch_includes_vm_ir(self):
         self.write_bundle(
             "patch-source.json",

@@ -198,3 +198,34 @@ fn patch_metadata_stays_untyped() {
     fs::write(&path, payload.replace("-0", "0")).unwrap();
     assert!(Inventory::load(&path).unwrap().get(&id).is_some());
 }
+
+#[test]
+fn a_source_that_no_call_could_load_is_refused_at_startup() {
+    let dir = tempdir().unwrap();
+    let load = |code: &str| {
+        let source = format!("{code}\n@export\ndef ping():\n    return 1\n");
+        let bundle = json!({"version":1,"patch_id":"abc","activation_height":1,
+            "changes":[{"key":"governance.__source__","value":source}]});
+        fs::write(dir.path().join("patch.json"), bundle.to_string()).unwrap();
+        Inventory::load(dir.path()).map(|_| ())
+    };
+    load("rate = 1 // 1").unwrap();
+    // Only the chain knows these values, so the inventory cannot refuse them.
+    load("state = Variable()\nrate = 1 // state.get()").unwrap();
+    load("assert ctx.submission_name is None").unwrap();
+    for (code, reason) in [
+        ("rate = 1 // 0", "division by zero"),
+        (
+            "big = [0] * 10000\nwhile True:\n    big = sorted(big)",
+            "Out of chi.",
+        ),
+    ] {
+        let error = format!("{:#}", load(code).unwrap_err());
+        assert!(
+            error.ends_with(&format!(
+                "invalid source patch for governance: contract cannot load: {reason}"
+            )),
+            "{error}"
+        );
+    }
+}

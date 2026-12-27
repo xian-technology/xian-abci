@@ -21,6 +21,9 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
   a jailed validator no longer looks active there.
 - State patches can't write the validator record of the node, or time records
   that would stop the chain. This includes the clock for staking deadlines.
+- The node refuses a state patch file whose contract source can't load, when it
+  starts. Until now such a patch could be voted in, and then every call of the
+  patched contract failed. If a chain already applied one, remove its file.
 - One sender can hold at most 64 transactions and 512 KiB in the transaction
   pool once it is half full.
 - RPC connections, open replies and request sizes have fixed limits, listed in

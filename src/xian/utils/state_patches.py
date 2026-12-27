@@ -12,6 +12,7 @@ from contracting.storage.driver import XIAN_VM_V1_IR_KEY
 from contracting.storage.lmdb_environment import validate_storage_key
 from loguru import logger
 from xian_runtime_types.encoding import decode_wire_numbers, loads_wire_json
+from xian_vm_core import module_load_failure_json
 
 from xian.account_registry import (
     POLICY_KEY,
@@ -82,6 +83,10 @@ def build_contract_artifacts_from_source(
         )
     except (TypeError, ValueError) as exc:
         raise ValueError(f"invalid source patch for {change['key']}: {exc}") from exc
+    if (failure := module_load_failure_json(artifacts["vm_ir_json"])) is not None:
+        raise ValueError(
+            f"invalid source patch for {change['key']}: contract cannot load: {failure}"
+        )
     return (
         artifacts["source"],
         artifacts["vm_ir_json"],

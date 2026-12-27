@@ -13,7 +13,7 @@ use xian_compiler_core::{
     CompileOptions, XIAN_VM_V2_PROFILE, compile_contract_artifact, compiler_error_message,
 };
 use xian_vm_core::{
-    VmValue,
+    VmValue, XIAN_VM_MAX_TRANSACTION_CHI, load_failure, parse_module_ir,
     validator::{decode_stored_value, parse_wire_json},
 };
 
@@ -239,6 +239,10 @@ impl Changes {
                 compiler_error_message(&e)
             )
         })?;
+        let module = parse_module_ir(&artifact.vm_ir_json)?;
+        if let Some(failure) = load_failure(module, XIAN_VM_MAX_TRANSACTION_CHI) {
+            bail!("invalid source patch for {contract}: contract cannot load: {failure}");
+        }
         let key = format!("{contract}.__xian_ir_v1__");
         let ir = json!({
             "key": key,
