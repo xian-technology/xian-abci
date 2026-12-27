@@ -34,6 +34,7 @@ from contracting.storage.driver import Driver
 from contracting.storage.lmdb_environment import standalone_environment
 from google.protobuf.timestamp_pb2 import Timestamp
 from node_requests import init_request
+from pqcrypto.sign import ml_dsa_65
 from test_native_accounts import envelope, proof, transition
 from test_native_replay import BINARY, NATIVE_ENV
 from xian_accounts import Ed25519Account, hybrid
@@ -274,11 +275,16 @@ def wide(value):
     return value
 
 
+OPEN_POLICY = {"enrollment_open": True, "transition_chi": 4096}
+STRICT_POLICY = {"version": 2, "transition_chi": 4096}
+
+
 class Actor:
     def __init__(self, seed: bytes):
         self.account = Ed25519Account(seed.hex())
         self.id = self.account.public_key
         self.keys = None  # hybrid keys once enrolled
+        self.consensus_key = self.id
 
     def sign(self, payload: dict, rng) -> bytes:
         message = canonical_json_text(payload)
@@ -327,7 +333,9 @@ class History:
             "manual_override_enabled": rng.random() < 0.8,
         }
         self.accounts = rng.random() < 0.4
-        policy = {"version": 1, "enrollment_open": True, "transition_chi": 4096}
+        # A separate source, so the other choices of a seed stay as they were.
+        self.strict = self.accounts and random.Random(f"strict {self.seed}").random() < 0.5
+        policy = STRICT_POLICY if self.strict else {"version": 1, **OPEN_POLICY}
         power = [10 if power_mode == "equal" else rng.choice([1, 3, 10]) for _ in self.validators]
         fees = rng.choice(["paid_metered", "paid_metered", "paid_metered", "free_metered"])
         blocks = rng.choice([1_200_000, 5_000_000, 10_000_000])
@@ -348,11 +356,33 @@ class History:
             "fee_policy": {"tx_fee_mode": fees, "max_tx_chi": 1_000_000, "max_block_chi": blocks},
             **({"account_policy": policy} if self.accounts else {}),
         }
+        if self.strict:
+            self.strict_accounts(options)
         self.options = options
-        genesis = cached_genesis(options)
+        genesis = cached_genesis(options, keep=not self.strict)
+        if self.strict:
+            self.list_users(genesis)
         # What the consensus node sends does not depend on the odd records.
         self.request = init_request(genesis)
         return self.odd_records(genesis)
+
+    def strict_accounts(self, options: dict):
+        """Members and founder have keys, three users are listed and one can never enroll."""
+        for actor in (self.founder, *self.validators):
+            actor.keys = record()
+        for actor, entry in zip(self.validators, options["validators"], strict=True):
+            actor.consensus_key = ml_dsa_65.generate_keypair()[0].hex()
+            entry["validator_public_key_hex"] = actor.consensus_key
+            entry["validator_key_type"] = "ml_dsa_65"
+        options["account_records"] = {
+            actor.id: actor.keys[0].to_dict() for actor in (self.founder, *self.validators)
+        }
+
+    def list_users(self, genesis: dict):
+        rows = {row["key"]: row["value"] for row in genesis["abci_genesis"]["genesis"]}
+        rows["_accounts.policy"] = STRICT_POLICY | OPEN_POLICY
+        rows |= {f"_accounts.legacy:{actor.id}": True for actor in self.users[:3]}
+        seal(genesis, rows)
 
     def odd_records(self, genesis: dict) -> dict:
         """Sometimes start from system records a state patch could leave behind."""
@@ -382,10 +412,7 @@ class History:
                 value = decode(json.dumps(wide(value)), vm_profile=VM_EXECUTION_MODE)
             rows[key] = value
             self.trace.append((0, key, "=", repr(rows[key])[:80]))
-        block = genesis["abci_genesis"]
-        block["genesis"] = [{"key": key, "value": value} for key, value in sorted(rows.items())]
-        root = merkle_root_from_items(exported_state_items(block))
-        genesis["app_hash"] = block["hash"] = root.hex()
+        seal(genesis, rows)
         return genesis
 
     # -- transactions ---------------------------------------------------
@@ -821,7 +848,8 @@ class History:
         # Patches, evidence and an epoch change often meet in this block.
         self.meeting = rng.randint(8, max(9, self.blocks - 2))
         member = self.validators[0].id
-        address = hashlib.sha256(bytes.fromhex(member)).hexdigest()[:40]
+        consensus_key = self.validators[0].consensus_key
+        address = hashlib.sha256(bytes.fromhex(consensus_key)).hexdigest()[:40]
         changes = [
             ("validators.config:unbonding_period_days", [0, 1, 45, 106750]),
             ("validators.config:rebalance_interval", [1, 5, 0, -2, "3", " 4 ", "x", True, 2**70]),
@@ -850,9 +878,14 @@ class History:
             ("validator_penalties.time_anchor_head", [None]),
             ("time_checkpoints.job_heights:1", [None, 1, 2**62]),
         ]  # fmt: skip
+        opened = STRICT_POLICY | OPEN_POLICY
+        closed = opened | {"enrollment_open": False}
         documents = []
         for index in range(rng.randint(2, 5)):
             picked = rng.sample(changes, rng.randint(1, 3))
+            if self.strict and rng.random() < 0.5:
+                policies = [closed, closed, closed, closed, opened, STRICT_POLICY]
+                picked = [("_accounts.policy", policies), *picked[: rng.randint(0, 1)]]
             documents.append(
                 {
                     "version": 1,
@@ -896,7 +929,7 @@ class History:
             )
             if rng.random() < 0.05:
                 entry.ClearField("time")
-            address = hashlib.sha256(bytes.fromhex(actor.id)).digest()[:20]
+            address = hashlib.sha256(bytes.fromhex(actor.consensus_key)).digest()[:20]
             entry.validator.address = rng.choice([address] * 8 + [b"", address[:5], b"x" * 20])
             entry.validator.power = 10
             entries.append(entry)
@@ -1347,14 +1380,22 @@ def outcome(raw: bytes, result) -> tuple[str, str]:
     return call, str(data.get("result", data.get("error")))[:90]
 
 
-def cached_genesis(options: dict) -> dict:
-    if not GENESIS_CACHE:
+def cached_genesis(options: dict, *, keep: bool = True) -> dict:
+    if not GENESIS_CACHE or not keep:  # new keys make another genesis each time
         return build_local_network_genesis(**options)
     digest = hashlib.sha256(json.dumps(options, sort_keys=True).encode()).hexdigest()[:24]
     path = Path(GENESIS_CACHE) / f"xian-fuzz-genesis-{digest}.pickle"
     if not path.exists():
         path.write_bytes(pickle.dumps(build_local_network_genesis(**options)))
     return pickle.loads(path.read_bytes())
+
+
+def seal(genesis: dict, rows: dict):
+    """Put these records in the genesis, with the hash they have."""
+    block = genesis["abci_genesis"]
+    block["genesis"] = [{"key": key, "value": value} for key, value in sorted(rows.items())]
+    root = merkle_root_from_items(exported_state_items(block))
+    genesis["app_hash"] = block["hash"] = root.hex()
 
 
 def genesis_exports(genesis: dict) -> list:
