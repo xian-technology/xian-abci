@@ -68,6 +68,12 @@ def test_only_an_open_strict_genesis_lists_old_addresses(policy):
         validate_account_genesis(state(policy))
 
 
+@pytest.mark.parametrize("policy", [V1, PLAIN])
+def test_a_running_chain_without_enrollment_has_no_list(policy):
+    with pytest.raises(ValueError, match="listed accounts require a strict policy"):
+        validate_account_genesis(state(policy, number="1"))
+
+
 @pytest.mark.parametrize("key", [IDENTITY, NONCANONICAL, OFF_CURVE])
 def test_an_address_nobody_can_upgrade_is_refused_by_name(key):
     with pytest.raises(ValueError, match=f"listed account {key} is not a usable Ed25519 key"):
@@ -187,5 +193,5 @@ def test_a_bundle_lists_old_addresses(strict_bundle):  # noqa: F811
 
 @pytest.mark.parametrize("legacy", [None, {OLD: True}, [OLD, OLD], [1], OLD])
 def test_a_bundle_list_has_unique_addresses(strict_bundle, legacy):  # noqa: F811
-    with pytest.raises(ValueError, match="legacy"):
+    with pytest.raises(ValueError, match="legacy must be a list of unique addresses"):
         build(listed_bundle(strict_bundle, legacy))
