@@ -599,3 +599,42 @@ fn a_test_build_runs_test_protocol_two_from_its_height() {
         P1.rules.transaction_base_chi + 1
     );
 }
+
+#[test]
+fn an_enrollment_reads_the_listing_of_its_sender() {
+    let f = Fixture::new();
+    f.put(
+        POLICY_KEY,
+        json!({"version":2, "transition_chi":500, "enrollment_open":true}),
+    );
+    let (listed, other) = ("aa".repeat(32), "bb".repeat(32));
+    f.put(&format!("_accounts.legacy:{listed}"), json!(true));
+    let enroll = |sender: &str| {
+        let document = json!({
+            "payload": {"contract":"_accounts", "function":"enroll", "chi_supplied":500},
+            "metadata": {"auth":{}}
+        });
+        let batch = Batch::for_chain(&f.view, "local").unwrap();
+        let refusal = batch.account(&document, sender, false).err().unwrap();
+        refusal.block_message().unwrap()
+    };
+    assert!(enroll(&other).contains("account is not listed for enrollment"));
+    // The listed one goes on to its proofs, which this document does not have.
+    assert!(!enroll(&listed).contains("not listed"));
+}
+
+#[test]
+fn a_pool_refuses_a_policy_that_names_enrollment() {
+    let f = Fixture::new();
+    f.put(crate::matrict::FLAG, json!(true));
+    f.put(POLICY_KEY, json!({"version":2, "transition_chi":500}));
+    Limits::read(&f.view).unwrap();
+    for open in [true, false] {
+        f.put(
+            POLICY_KEY,
+            json!({"version":2, "transition_chi":500, "enrollment_open":open}),
+        );
+        let error = Limits::read(&f.view).err().unwrap();
+        assert!(format!("{error:#}").contains("strict accounts without enrollment"));
+    }
+}
