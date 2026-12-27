@@ -151,3 +151,35 @@ fn incomplete_or_inconsistent_approval_prevents_all_writes() {
         );
     }
 }
+
+#[test]
+fn a_patch_that_would_close_an_import_cycle_is_rejected_and_the_block_continues() {
+    let source = |import: &str| format!("import {import}\n@export\ndef f():\n    return 1\n");
+    let change = |name: &str, import: &str| json!([{"key": format!("{name}.__source__"), "value": source(import)}]);
+    let inv = inventory(vec![
+        bundle("alpha", change("con_a", "con_b")),
+        bundle("beta", change("con_b", "con_a")),
+        bundle("gamma", change("con_c", "con_a")),
+    ]);
+    let v = fixture();
+    for id in ["alpha", "beta", "gamma"] {
+        approve(&v, &inv, id);
+        assert_eq!(applied(&v, id).unwrap(), None);
+    }
+
+    assert_eq!(inv.apply(&v, 8, &meta()).unwrap(), 0);
+
+    let status = |id| get(&v, &format!("governance.patches:{id}:status")).unwrap();
+    assert_eq!(status("beta"), V::String("rejected".into()));
+    assert_eq!(applied(&v, "beta").unwrap(), None);
+    assert!(!v.contains("con_b.__source__").unwrap());
+    assert!(
+        !v.contains("governance.patches:beta:execution_hash")
+            .unwrap()
+    );
+    for (id, name) in [("alpha", "con_a"), ("gamma", "con_c")] {
+        let hash = &inv.get(id).unwrap().bundle_hash;
+        assert_eq!(applied(&v, id).unwrap().as_ref(), Some(hash));
+        assert!(v.contains(&format!("{name}.__source__")).unwrap());
+    }
+}
