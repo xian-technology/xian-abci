@@ -1085,3 +1085,31 @@ def test_local_founder_override_rejects_ambiguous_allocations(preset, message):
     }
     with pytest.raises(ValueError, match=message):
         _local_currency_args({"contracts": [entry]}, "founder")
+
+
+def test_genesis_constructors_run_in_block_zero(tmp_path):
+    """The seats of a DAO count from the block that hands them out."""
+    entries = [
+        {"name": "clock", "owner": None, "constructor_args": None},
+        {"name": "validators", "owner": None, "constructor_args": {"genesis_nodes": ["node"]}},
+    ]
+    (tmp_path / "contracts_local.json").write_text(
+        json.dumps({"extension": ".s.py", "contracts": entries})
+    )
+    (tmp_path / "clock.s.py").write_text(
+        "height = Variable()\n\n@construct\ndef seed():\n"
+        "    height.set(block_num)\n\n@export\ndef get():\n    return height.get()\n"
+    )
+    (tmp_path / "validators.s.py").write_text(
+        "active_validators = Variable()\n\n@construct\ndef seed(genesis_nodes: list):\n"
+        "    active_validators.set(genesis_nodes)\n\n"
+        "@export\ndef get():\n    return active_validators.get()\n"
+    )
+    seed_chi_rate(tmp_path)
+
+    genesis = build_genesis_block(
+        founder_private_key="01" * 32, network="local", contracts_dir=tmp_path
+    )
+
+    state = {entry["key"]: entry["value"] for entry in genesis["genesis"]}
+    assert state["clock.height"] == 0

@@ -181,7 +181,8 @@ def _deploy_native_genesis_contract(
             "owner": owner,
             "constructor_args": decode_wire_numbers(constructor_args or {}),
         },
-        "environment": {"now": submission_time},
+        # Genesis counts as block 0, before the first block of the chain.
+        "environment": {"now": submission_time, "block_num": 0},
     }
     # A system call in Rust, unmetered and without fees, staged into the
     # driver's pending state as a block stages it, under the protocol of the
