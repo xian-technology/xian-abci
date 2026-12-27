@@ -505,7 +505,10 @@ class History:
     def deploy(self):
         rng, name = self.rng, f"con_fuzz{self.rng.randint(0, 3)}"
         name = rng.choice([name, name, name, "con_Fuzz", "nope", "con_" + "z" * 300])
-        kwargs = {"name": name, "code": rng.choice([LOGIC, LOGIC, LOGIC, *BROKEN, *UNLOADABLE[:3], *UNLOADABLE])}
+        kwargs = {
+            "name": name,
+            "code": rng.choice([LOGIC, LOGIC, LOGIC, *BROKEN, *UNLOADABLE[:3], *UNLOADABLE]),
+        }
         if rng.random() < 0.3:
             kwargs["constructor_args"] = {"start": rng.choice([3, "x", 10**30])}
         if rng.random() < 0.3:
