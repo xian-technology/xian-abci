@@ -20,7 +20,7 @@ fixtures README).
 regenerated; ``--write-into DIR`` writes what the production path produces
 into ``DIR`` to compare with them:
 
-    python -m tests.integration.engine_parity_corpus --write-into /tmp/parity
+    PYTHONPATH=tests:. python -m tests.integration.engine_parity_corpus --write-into /tmp/parity
 """
 
 from __future__ import annotations
