@@ -176,6 +176,13 @@ impl Limits {
             self.paid && self.registry_version() == Some(2),
             "native pool requires paid metering and strict accounts"
         );
+        // An old Ed25519 key must not be able to reach the pool, not even once.
+        ensure!(
+            self.registry
+                .as_ref()
+                .is_none_or(|p| p.enrollment_open.is_none()),
+            "native pool requires strict accounts without enrollment"
+        );
         Ok(())
     }
 }

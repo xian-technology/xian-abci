@@ -13,6 +13,7 @@ from test_native_accounts import history
 from test_native_genesis import native_rows, set_rewards
 from test_native_replay import BINARY, NATIVE_ENV, init_home, replica
 
+from xian.account_registry import POLICY_KEY
 from xian.constants import Constants
 from xian.execution_policy import validate_genesis_execution_policy
 from xian.genesis_builder import write_genesis_block
@@ -39,6 +40,14 @@ def change(initial, key, value):
         (POOL + ".serial_count", 1, "serial_count"),
         (POOL + ".notes:0", "ledger", "start empty"),
         ("currency.approvals:" + POOL + ":alice", 0, "approvals"),
+        *(
+            (
+                POLICY_KEY,
+                {"version": 2, "transition_chi": 4096, "enrollment_open": is_open},
+                "without enrollment",
+            )
+            for is_open in (True, False)
+        ),
     ],
 )
 def test_invalid_pool_rejected_even_with_matching_root(tmp_path, key, value, reason):

@@ -20,7 +20,7 @@ Active network assets live in `xian-configs`:
 
 ## Bundled account authority
 
-A contract bundle can commit a top-level `account_registry` with 
+A contract bundle can commit a top-level `account_registry` with
 `policy` and `records`. Use strict policy version 2 and a map from account
 handles to public hybrid account records. An optional `legacy` list names the
 old Ed25519 addresses that may enroll once. It needs `"enrollment_open": true` in

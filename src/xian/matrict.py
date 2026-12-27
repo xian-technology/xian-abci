@@ -49,6 +49,9 @@ def _validate_program(get, accounts, historical_zk):
         or get("validators.consensus_key_type") != "ml_dsa_65"
     ):
         raise ValueError("native XIAN pool requires strict accounts and ML-DSA validators")
+    # An old Ed25519 key must not be able to reach the pool, not even once.
+    if accounts.enrollment_open is not None:
+        raise ValueError("native XIAN pool requires strict accounts without enrollment")
     fee_policy = get("__fee_policy")
     if (
         historical_zk is not False
