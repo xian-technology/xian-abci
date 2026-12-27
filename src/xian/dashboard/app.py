@@ -15,7 +15,7 @@ import xian_vm_core
 from aiohttp import web
 from loguru import logger
 
-from xian.account_registry import COMPACT_PREFIX
+from xian.account_registry import COMPACT_PREFIXES
 from xian.config_values import finite_float
 from xian.dashboard.pages import bounded_page, namespace_cursor, numeric_cursor
 from xian.utils.config import format_url_netloc, normalize_rpc_url
@@ -299,7 +299,7 @@ def _raw_tx_bytes(value: str) -> bytes | None:
 
 def _decode_tx_bytes(raw: bytes, chain_id: str | None) -> dict | None:
     try:
-        if raw.startswith(COMPACT_PREFIX):
+        if raw.startswith(COMPACT_PREFIXES):
             if not isinstance(chain_id, str):
                 return None
             return xian_vm_core.decode_account_candidate(raw, chain_id)
@@ -1363,7 +1363,7 @@ async def _decode_rpc_tx(session: aiohttp.ClientSession, rpc: str, encoded: str)
     raw = _raw_tx_bytes(encoded)
     if raw is None:
         return None
-    chain_id = await _rpc_chain_id(session, rpc) if raw.startswith(COMPACT_PREFIX) else None
+    chain_id = await _rpc_chain_id(session, rpc) if raw.startswith(COMPACT_PREFIXES) else None
     return _decode_tx_bytes(raw, chain_id)
 
 

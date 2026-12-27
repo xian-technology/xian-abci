@@ -17,6 +17,7 @@ from test_native_accounts import (
     envelope,
     genesis,
     history,
+    opening,
     payload,
     proof,
     spend,
@@ -134,7 +135,8 @@ def test_only_the_holder_of_a_listed_key_upgrades_its_address_once(tmp_path):
                         NOT_LISTED,
                     ),
                     # A listed address can't take another way to a record.
-                    (transition(rich, 0, "create", keys), "invalid self-certifying"),
+                    (transition(rich, 0, "create", keys), "needs no registration"),
+                    (opening(keys, 0, sender=rich), "not the address of the carried"),
                     (transition(rich, 0, "rotate", record(1), keys), HAS_RECORD),
                     # Bound to this chain, the price, epoch zero and fresh keys.
                     (enroll(RICH, 0, keys, chain_id="xian-old-1"), "chain"),

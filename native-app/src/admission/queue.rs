@@ -4,6 +4,7 @@ use super::{Batch, Failure, Progress, Wire, account_wire, committed_nonce, decod
 use crate::wire::ResponseCheckTx;
 use anyhow::{Context, Result};
 use serde_json::Value;
+use xian_fastpath_core::compact_account::charged_bytes;
 use xian_vm_core::VmValue;
 use xian_vm_core::validator::{
     CHI_RATE_KEY, Gap, ProposalOrder, check_chi, check_reservation, validate_nonce,
@@ -44,9 +45,22 @@ impl Batch<'_> {
             )));
         }
         let (document, wire) = decode(raw, self.chain_id)?;
-        self.authorize(&document, wire)?;
-        let sender = sender(&document)?;
-        let (nonce, supplied) = self.eligibility(&document["payload"], sender, raw.len())?;
+        let current = self.rules(&document, &wire)?;
+        // Anybody can make addresses for free. One without money is not worth
+        // a proof. The order for a known account stays proof first.
+        if matches!(wire, Wire::Opening(_)) {
+            let live = self.eligible(&document, raw)?;
+            self.prove(&document, &wire, current)?;
+            return Ok(live);
+        }
+        self.prove(&document, &wire, current)?;
+        self.eligible(&document, raw)
+    }
+
+    fn eligible(&self, document: &Value, raw: &[u8]) -> Result<(String, u64), Failure> {
+        let sender = sender(document)?;
+        let (nonce, supplied) =
+            self.eligibility(&document["payload"], sender, charged_bytes(raw))?;
         if self.limits.paid {
             self.reserve(sender, supplied)?;
         }
@@ -120,10 +134,10 @@ impl Batch<'_> {
         order: &mut ProposalOrder<Vec<u8>>,
     ) -> Result<bool, Failure> {
         let (document, wire) = decode(&raw, self.chain_id)?;
-        let compact = matches!(wire, Wire::Account { compact: true });
+        let compact = wire.compact();
         let payload = &document["payload"];
-        let total = self.budget(payload, self.limits.minimums.required(raw.len()))?;
-        let transition = self.authorize(&document, wire)?.is_some();
+        let total = self.budget(payload, self.limits.minimums.required(charged_bytes(&raw)))?;
+        let transition = self.authorize(&document, &wire)?.is_some();
         let sender = sender(&document)?;
         let nonce = payload["nonce"].as_u64().context("missing nonce")?;
         if !order.try_include(sender, nonce, compact, gap, raw, |s| {

@@ -611,11 +611,13 @@ fn an_enrollment_reads_the_listing_of_its_sender() {
     f.put(&format!("_accounts.legacy:{listed}"), json!(true));
     let enroll = |sender: &str| {
         let document = json!({
-            "payload": {"contract":"_accounts", "function":"enroll", "chi_supplied":500},
+            "payload": {
+                "contract":"_accounts", "function":"enroll", "chi_supplied":500, "sender":sender
+            },
             "metadata": {"auth":{}}
         });
         let batch = Batch::for_chain(&f.view, "local").unwrap();
-        let refusal = batch.account(&document, sender, false).err().unwrap();
+        let refusal = batch.authorize(&document, &Wire::Envelope).err().unwrap();
         refusal.block_message().unwrap()
     };
     assert!(enroll(&other).contains("account is not listed for enrollment"));
@@ -637,4 +639,123 @@ fn a_pool_refuses_a_policy_that_names_enrollment() {
         let error = Limits::read(&f.view).err().unwrap();
         assert!(format!("{error:#}").contains("strict accounts without enrollment"));
     }
+}
+
+fn strict() -> Fixture {
+    let f = Fixture::new();
+    f.put("chi_cost.S:value", json!(1000));
+    f.put(POLICY_KEY, json!({"version":2, "transition_chi":500}));
+    f
+}
+
+fn keys(seed: u8) -> Vec<u8> {
+    let record = authority::tests::record(0, seed);
+    ["active", "recovery"]
+        .iter()
+        .flat_map(|role| [&record[role]["ed25519"], &record[role]["ml_dsa_65"]])
+        .flat_map(|key| hex::decode(key.as_str().unwrap()).unwrap())
+        .collect()
+}
+
+fn address(keys: &[u8]) -> String {
+    compact_account::account_address(keys.try_into().unwrap())
+}
+
+/// A transfer of the account with the key pairs `seed` and `seed + 1`. The
+/// role "opening" gives its first transaction, "transaction" a later one.
+fn compact(seed: u8, nonce: u64, budget: u64, role: &str) -> Vec<u8> {
+    compact_with(&keys(seed), seed, nonce, budget, role)
+}
+
+fn compact_with(keys: &[u8], seed: u8, nonce: u64, budget: u64, role: &str) -> Vec<u8> {
+    let payload = json!({
+        "sender": address(keys),
+        "chain_id":"local", "contract":"currency", "function":"transfer",
+        "kwargs":{"amount":1, "to":"bob"}, "chi_supplied":budget, "nonce":nonce
+    });
+    let frame = hex::decode(authority::tests::proof(seed, 0, &payload, role)).unwrap();
+    let body = canonical_json(&payload).unwrap().into_bytes();
+    if role == "opening" {
+        [compact_account::OPENING_TAG, &frame, keys, &body].concat()
+    } else {
+        [compact_account::TAG, &frame, &body].concat()
+    }
+}
+
+#[test]
+fn an_opening_needs_no_record_or_exactly_its_own() {
+    let f = strict();
+    let record = record_key(&address(&keys(1)));
+    let (first, second) = (compact(1, 0, 300, "opening"), compact(1, 1, 300, "opening"));
+    let both = [first.clone(), second];
+    process(&f.view, &f.meta, &both).unwrap();
+    // The parent has no record yet, so an ordinary spend must wait a block.
+    let early = [first.clone(), compact(1, 1, 300, "transaction")];
+    f.refuses(&early, "hybrid account required");
+    f.put(&record, authority::tests::record(0, 1));
+    process(&f.view, &f.meta, &both).unwrap();
+    process(&f.view, &f.meta, &early).unwrap();
+    for other in [
+        authority::tests::record(1, 1),
+        authority::tests::record(1, 5),
+        authority::tests::record(0, 5),
+    ] {
+        f.put(&record, other);
+        f.refuses(
+            std::slice::from_ref(&first),
+            "the account already has other keys",
+        );
+    }
+    f.put(
+        POLICY_KEY,
+        json!({"version":1, "transition_chi":500, "enrollment_open":true}),
+    );
+    f.refuses(&[first], "incorrect wire encoding");
+}
+
+#[test]
+fn an_opening_must_show_money_before_the_node_checks_its_proof() {
+    let f = strict();
+    let raw = compact(1, 3, 300, "opening");
+    let mut forged = raw.clone();
+    forged[100] ^= 1;
+    let mut bad_keys = keys(1);
+    bad_keys[..32].fill(0);
+    let no_point = compact_with(&bad_keys, 1, 3, 300, "opening");
+    let check = |raw: &[u8]| {
+        let batch = Batch::for_chain(&f.view, "local").unwrap();
+        batch.check_tx(raw, true).unwrap().log
+    };
+    for wire in [&raw, &forged, &no_point] {
+        let refusal = check(wire);
+        assert!(refusal.contains("balance cannot cover"), "{refusal}");
+    }
+    for keys in [keys(1), bad_keys] {
+        f.put(&format!("currency.balances:{}", address(&keys)), json!(1));
+    }
+    assert_eq!(check(&raw), "");
+    assert!(check(&forged).contains("invalid hybrid transaction signature"));
+    assert!(check(&no_point).contains("must be canonical and prime order"));
+    let ordinary = compact(1, 3, 300, "transaction");
+    assert!(check(&ordinary).contains("hybrid account required"));
+}
+
+#[test]
+fn the_keys_of_an_opening_cost_nothing_but_fill_the_block() {
+    let f = strict();
+    f.put(
+        &record_key(&address(&keys(1))),
+        authority::tests::record(0, 1),
+    );
+    let batch = || Batch::for_chain(&f.view, "local").unwrap();
+    let [first, later] = ["opening", "transaction"].map(|role| {
+        let raw = compact(1, 0, 300, role);
+        let size = raw.len();
+        let pack = |limit: usize| batch().select(vec![raw.clone()], limit as i64, &[]);
+        assert_eq!(pack(size).unwrap(), std::slice::from_ref(&raw));
+        assert!(pack(size - 1).unwrap().is_empty());
+        (size, batch().check(&raw).ok().unwrap().minimum)
+    });
+    assert_eq!(first.1, later.1);
+    assert_eq!(first.0, later.0 + compact_account::OPENING_KEY_BYTES);
 }

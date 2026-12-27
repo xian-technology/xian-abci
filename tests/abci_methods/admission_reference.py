@@ -2,6 +2,7 @@
 
 from collections import Counter
 
+from xian.account_registry import COMPACT_PREFIXES
 from xian.exceptions import TransactionException
 from xian.nonce import validate_nonce
 
@@ -100,7 +101,7 @@ class _ProposalOrder:
         self._spends[nonce] = raw
 
 
-def _admit(batch, order, raw, chi_left, compact_prefix):
+def _admit(batch, order, raw, chi_left):
     try:
         tx = batch.decode(raw, chi_left)
         if tx is None:
@@ -111,14 +112,14 @@ def _admit(batch, order, raw, chi_left, compact_prefix):
     if chi_left is not None and cost > chi_left:
         return "skipped_over_block_chi", 0
     try:
-        order.include(tx, raw, raw.startswith(compact_prefix))
+        order.include(tx, raw, raw.startswith(COMPACT_PREFIXES))
     except TransactionException:
         return "skipped_nonce", 0
     batch.accept(tx)
     return "included_txs", cost
 
 
-def select_proposal(raws, batch, byte_limit, compact_prefix):
+def select_proposal(raws, batch, byte_limit):
     order = _ProposalOrder(batch.get_nonce)
     counts = Counter()
     chi_left = batch.chi_limit
@@ -129,7 +130,7 @@ def select_proposal(raws, batch, byte_limit, compact_prefix):
         if len(raw) > bytes_left:
             counts["skipped_over_block_bytes"] += 1
             continue
-        outcome, cost = _admit(batch, order, raw, chi_left, compact_prefix)
+        outcome, cost = _admit(batch, order, raw, chi_left)
         counts[outcome] += 1
         if outcome == "included_txs":
             bytes_left -= len(raw)

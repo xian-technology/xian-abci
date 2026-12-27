@@ -9,7 +9,7 @@ import pytest
 import xian_vm_core
 
 from abci.malachite.v1.types_pb2 import RequestPrepareProposal, RequestProcessProposal
-from xian.account_registry import COMPACT_PREFIX
+from xian.account_registry import COMPACT_PREFIXES
 from xian.exceptions import TransactionException
 from xian.fee_policy import TxFeePolicy
 from xian.methods.batch_admission import admit_decided
@@ -91,7 +91,7 @@ def _methods():
 
 def _observe(method, batch, raws, budget, stop):
     if budget is not None:
-        selected, counts = method(raws, batch, budget, COMPACT_PREFIX)
+        selected, counts = method(raws, batch, budget)
         result = (selected, list(counts.items()))
     else:
         result = method(raws, batch, batch.error, None if stop else batch.success)
@@ -105,7 +105,7 @@ def test_ordered_admission_matches_legacy_including_skips_and_parent_reads(meter
     for _ in range(100):
         txs = {}
         for i in range(32):
-            raw = (COMPACT_PREFIX if rng.randrange(3) else b"text") + bytes([i])
+            raw = rng.choice((*COMPACT_PREFIXES, b"text")) + bytes([i])
             txs[raw] = dict(
                 sender=rng.choice(("a", "a", "a", "b", "c")),
                 nonce=rng.choice((0, 1, 2, 3, 5, 6, 1024, 1026, 1027, 2050, 2**64 - 1)),
@@ -136,7 +136,7 @@ def test_read_fault_never_becomes_a_receipt():
             assert not any(e[0] == "error" for e in batch.trace)
     for fn in select:
         with pytest.raises(RuntimeError, match="unavailable nonce"):
-            fn([b"tx"], Batch(txs), 10, COMPACT_PREFIX)
+            fn([b"tx"], Batch(txs), 10)
 
 
 def test_selection_rechecks_actual_cost_and_survives_refused_nonce_read():
@@ -162,7 +162,7 @@ def test_selection_rechecks_actual_cost_and_survives_refused_nonce_read():
     methods, _ = _methods()
     for select in methods:
         batch = Unfiltered(txs)
-        selected, counts = select(list(txs), batch, 4, COMPACT_PREFIX)
+        selected, counts = select(list(txs), batch, 4)
         assert selected == [b"a", b"b", b"e"]
         assert counts == {"included_txs": 3, "skipped_over_block_chi": 1, "skipped_nonce": 1}
         assert ("decode", b"f", None) not in batch.trace

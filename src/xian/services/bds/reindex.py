@@ -15,7 +15,7 @@ from google.protobuf.timestamp_pb2 import Timestamp
 from loguru import logger
 from xian_runtime_types.encoding import decode_wire_numbers, loads_wire_json
 
-from xian.account_registry import COMPACT_PREFIX
+from xian.account_registry import COMPACT_PREFIXES
 from xian.constants import Constants
 from xian.execution_policy import (
     VM_EXECUTION_MODE,
@@ -511,7 +511,7 @@ class BdsReindexer:
             raise ValueError(f"missing execution receipt at transaction {tx_index}")
 
         raw_tx = base64.b64decode(tx_b64, validate=True)
-        if raw_tx.startswith(COMPACT_PREFIX):
+        if raw_tx.startswith(COMPACT_PREFIXES):
             envelope = xian_vm_core.decode_account_candidate(raw_tx, chain_id)
         else:
             envelope, _ = decode_transaction_bytes(raw_tx)

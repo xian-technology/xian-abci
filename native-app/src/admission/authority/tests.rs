@@ -31,7 +31,7 @@ fn pair(seed: u8) -> Value {
     json!({"ed25519":hex::encode(ed.verifying_key().to_bytes()),"ml_dsa_65":hex::encode(pq.verification_key.as_slice())})
 }
 
-fn record(epoch: u64, seed: u8) -> Value {
+pub(crate) fn record(epoch: u64, seed: u8) -> Value {
     let epoch = if epoch >= 1 << 53 {
         json!({"__big_int__":epoch.to_string()})
     } else {
@@ -45,7 +45,7 @@ fn stored(record: &Value) -> VmValue {
 }
 
 // Build a fresh proof from the published transcript, independent of the verifier.
-fn proof(seed: u8, epoch: u64, payload: &Value, role: &str) -> String {
+pub(crate) fn proof(seed: u8, epoch: u64, payload: &Value, role: &str) -> String {
     let keys = generate_key_pair([seed; 32]);
     let ed = SigningKey::from_bytes(&[seed; 32]);
     let data = canonical_json(payload).unwrap();
@@ -214,14 +214,26 @@ fn transition_signed_by(operation: &str, epoch: u64, legacy_seed: u8) -> Value {
 }
 
 #[test]
+fn a_strict_account_needs_no_registration() {
+    for policy in [&STRICT, &STRICT_OPEN] {
+        rejected(
+            &transition("create", 0),
+            None,
+            policy,
+            "a new account needs no registration, its first transaction carries its keys",
+        );
+    }
+}
+
+#[test]
 fn new_accounts_use_self_certification_or_open_enrollment() {
     let create = transition("create", 0);
     let enroll = transition("enroll", 0);
-    verify(&create, None, &STRICT).unwrap();
+    verify(&create, None, &OPEN).unwrap();
     verify(&enroll, None, &OPEN).unwrap();
     assert!(verify(&enroll, None, &STRICT).is_err());
     let existing = stored(&record(0, 1));
-    assert!(verify(&create, Some(&existing), &STRICT).is_err());
+    assert!(verify(&create, Some(&existing), &OPEN).is_err());
     assert!(verify(&enroll, Some(&existing), &OPEN).is_err());
 }
 
@@ -340,23 +352,24 @@ fn record_grammar_requires_canonical_keys_and_unsigned_integer_fields() {
 #[test]
 fn transitions_bind_policy_budget_account_and_authentication_fields() {
     let tx = transition("create", 0);
+    verify(&tx, None, &OPEN).unwrap();
     let unaffordable = RegistryPolicy {
         transition_chi: 501,
-        ..STRICT
+        ..OPEN
     };
     assert!(verify(&tx, None, &unaffordable).is_err());
     let mut changed = tx.clone();
     changed["metadata"]["auth"]["active_proof"] = tx["metadata"]["auth"]["signature"].clone();
-    assert!(verify(&changed, None, &STRICT).is_err());
+    assert!(verify(&changed, None, &OPEN).is_err());
     let mut changed = tx.clone();
     changed["metadata"]["auth"]["scheme"] = json!("ed25519_ml_dsa_65_v1");
-    assert!(verify(&changed, None, &STRICT).is_err());
+    assert!(verify(&changed, None, &OPEN).is_err());
     let mut changed = tx.clone();
     changed["payload"]["sender"] = json!("aa".repeat(32));
-    assert!(verify(&changed, None, &STRICT).is_err());
+    assert!(verify(&changed, None, &OPEN).is_err());
     let mut changed = tx;
     changed["payload"]["kwargs"]["extra"] = json!(1);
-    assert!(verify(&changed, None, &STRICT).is_err());
+    assert!(verify(&changed, None, &OPEN).is_err());
 }
 
 #[test]
@@ -399,7 +412,6 @@ fn a_strict_network_enrolls_only_listed_accounts_while_it_is_open() {
         "invalid account transition for current authority"
     );
     // Being listed gives no other operation and no weaker check.
-    super::verify(&transition("create", 0), None, &STRICT_OPEN, true).unwrap();
     assert!(super::verify(&transition("rotate", 1), None, &STRICT_OPEN, true).is_err());
     let reused = transition_signed_by("enroll", 0, 3);
     let error = super::verify(&reused, None, &STRICT_OPEN, true).unwrap_err();

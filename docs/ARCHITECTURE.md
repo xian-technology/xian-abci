@@ -186,7 +186,7 @@ The committed key `_accounts.policy` selects the account rules.
 | --- | --- |
 | Absent | Ordinary legacy transactions from unregistered senders. Any existing registry entry blocks legacy authorization. |
 | `{"version":1,"enrollment_open":true,"transition_chi":1000}` | A legacy owner can enroll independently generated active and recovery keys. Closing enrollment prevents new Ed25519-authorized migrations. Registered users keep hybrid spending and recovery. |
-| `{"version":2,"transition_chi":1000}` | Every sender requires hybrid authorization. Anyone can create an account by proving possession of both initial key pairs. ML-DSA-65 validators and disabled BN254 proofs are required for hardened genesis. |
+| `{"version":2,"transition_chi":1000}` | Every sender requires hybrid authorization. The first transaction of a new account carries its public keys, so nobody registers. ML-DSA-65 validators and disabled BN254 proofs are required for hardened genesis. |
 | `{"version":2,"enrollment_open":true,"transition_chi":1000}` | The same, and each address that genesis listed can enroll once with its old Ed25519 key. |
 
 The transition costs shown are examples in chi. A paid transition reserves its
@@ -217,7 +217,29 @@ spend consists of the five bytes `58 49 41 4e 01`, the 3,401-byte hybrid
 signature frame and the canonical V2 payload in UTF-8. The node computes the
 transaction ID over those original bytes. Version 1 spends and all
 registry transitions retain the signed JSON envelope in lowercase ASCII hex.
-Each policy accepts exactly one wire representation for an ordinary spend.
+Each policy accepts exactly one wire representation for one signature.
+
+### Openings
+
+In the strict profile the first transaction of an account is an opening. It
+starts with `58 49 41 4e 02`, and the 3,968 raw key bytes stand between the
+frame and the payload, in the order of the address. The active pair signs with
+the role `opening`, so neither form can be turned into the other. The rules:
+
+- The decoder refuses keys that are not the ones of the sender's address.
+- Authorization needs no committed record, or one that equals the carried keys
+  at epoch 0. A second opening that lands after the first is therefore valid.
+- The keys cost nothing. The minimum budget, the metered size and the charge for
+  unused chi use the transaction without them. Block, pool and transaction size
+  limits count every byte.
+- The execution stores the record once it has reserved the fee, also when the
+  call fails. A sender that cannot pay gets no record.
+- Authorization reads only the parent, so an ordinary spend or a rotation has to
+  wait for the block after the first opening.
+- CheckTx looks at the nonce, the budget and the balance before it checks the
+  signatures. An address without money costs a node no signature check.
+
+`create` stays available in version 1 and is refused in version 2.
 
 New deployments provide public records to the genesis builder. Existing-chain
 operators must perform any migration while Ed25519 still authenticates their

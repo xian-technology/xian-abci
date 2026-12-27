@@ -186,7 +186,9 @@ This file records the runtime properties that must hold before an
   rules. Revision `xian-account-authorization-3` bounds nonce jumps for all
   senders, including account transitions. It requires the current recovery
   credential to authorize either `rotate` or `recover`. Both replacement
-  credentials must prove possession. Historical genesis, stores and snapshots
+  credentials must prove possession. A strict chain keeps the keys that an
+  opening carries only after it reserved the whole fee, and never replaces a
+  stored record with them. Historical genesis, stores and snapshots
   missing this revision require their pinned older release. Activate the new
   rules on a fresh genesis or through a separately coordinated upgrade.
 - Result, event, state, or app-hash disagreement between validators is

@@ -1,5 +1,6 @@
 """Account authority in committed chain state. Only authenticated native transitions write records."""
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import cached_property, lru_cache
 from hashlib import sha256
@@ -27,6 +28,8 @@ SYSTEM_CONTRACT = "_accounts"
 # Canonical sorted JSON puts auth first. Both decoders independently validate
 # the complete envelope; this prefix only selects a decoder.
 COMPACT_PREFIX = hybrid.COMPACT_TAG
+OPENING_PREFIX = hybrid.OPENING_TAG
+COMPACT_PREFIXES = (COMPACT_PREFIX, OPENING_PREFIX)
 ACCOUNT_WIRE_PREFIX = b'{"metadata":{"auth":'.hex().encode("ascii")
 
 
@@ -214,7 +217,7 @@ def validate_policy_change(current, candidate, zk_enabled):
         raise ValueError("strict account registry requires disabled zk proofs")
 
 
-ACCOUNT_PREFIXES = (COMPACT_PREFIX, ACCOUNT_WIRE_PREFIX)
+ACCOUNT_PREFIXES = (*COMPACT_PREFIXES, ACCOUNT_WIRE_PREFIX)
 
 
 def is_registry_transaction(tx):
@@ -222,6 +225,14 @@ def is_registry_transaction(tx):
         tx.get("metadata", {}).get("tx_format") == hybrid.TX_FORMAT
         and tx["payload"]["contract"] == SYSTEM_CONTRACT
     )
+
+
+@contextmanager
+def _account_refusals():
+    try:
+        yield
+    except (ValueError, BadSignatureError) as exc:
+        raise TransactionException(f"Account authorization failed: {exc}") from exc
 
 
 @lru_cache(maxsize=256)
@@ -272,12 +283,22 @@ class AccountRegistry:
             self._transitioned.add(tx["payload"]["sender"])
 
     def authorize(self, tx, raw=None):
-        try:
-            self._authorize(tx, raw)
-        except (ValueError, BadSignatureError) as exc:
-            raise TransactionException(f"Account authorization failed: {exc}") from exc
+        self.check_rules(tx, raw)
+        self.verify(tx, raw)
 
-    def _authorize(self, tx, raw):
+    def check_rules(self, tx, raw=None):
+        """Refuse what the policy and the committed record exclude, whoever signed it."""
+        with _account_refusals():
+            self._check_rules(tx, raw)
+
+    def verify(self, tx, raw=None):
+        """Check the signatures of a transaction that passed ``check_rules``."""
+        if "tx_format" not in tx["metadata"]:
+            return  # The native legacy decoder verified the signature.
+        with _account_refusals():
+            self._verify_current(tx, self._record(tx["payload"]["sender"]), raw)
+
+    def _check_rules(self, tx, raw):
         payload = tx["payload"]
         sender = payload["sender"]
         if sender in self._transitioned:
@@ -291,7 +312,7 @@ class AccountRegistry:
                 or (policy is not None and policy.version == 2)
             ):
                 raise ValueError("hybrid authorization required")
-            return  # The native legacy decoder verified the signature.
+            return
         if (
             policy is None
             or (self.strict_genesis and policy.version != 2)
@@ -299,12 +320,16 @@ class AccountRegistry:
         ):
             raise ValueError("inactive account registry or incorrect chain")
         transition = is_registry_transaction(tx)
-        compact = raw is not None and raw.startswith(COMPACT_PREFIX)
+        compact = raw is not None and raw.startswith(COMPACT_PREFIXES)
         if compact != (policy.version == 2 and not transition):
             raise ValueError("incorrect wire encoding for committed account policy")
-        self._verify_current(tx, current, raw, transition, compact)
+        if current is not None and compact and raw.startswith(OPENING_PREFIX):
+            # A second opening may land after the first. It cannot bring other keys.
+            record = _committed_record(current)
+            if record.epoch != 0 or record.opening_keys() != _opening_keys(raw):
+                raise ValueError("the account already has other keys")
 
-    def _verify_current(self, tx, current, raw, transition, compact):
+    def _verify_current(self, tx, current, raw):
         # Cache only a positive proof for the exact wire bytes, record and policy.
         # The block barrier, current authority, fee and nonce checks always run.
         key = None
@@ -314,10 +339,13 @@ class AccountRegistry:
                 self._proofs.move_to_end(key)
                 return
         record = None if current is None else _committed_record(current)
-        if transition:
+        if raw is not None and raw.startswith(OPENING_PREFIX):
+            _verify_opening(raw)
+        elif is_registry_transaction(tx):
             listed = self._listed(tx["payload"]["sender"])
             _verify_transition(tx["payload"], tx["metadata"]["auth"], record, self.policy, listed)
         else:
+            compact = raw is not None and raw.startswith(COMPACT_PREFIX)
             _verify_spend(tx["payload"], tx["metadata"]["auth"], record, raw if compact else None)
         if key is not None:
             self._proofs[key] = None
@@ -337,6 +365,29 @@ def _verified(keys, epoch, message, signature, role):
     return verify_account_proof(keys.ed25519, keys.ml_dsa_65, epoch, role, message, signature)
 
 
+_FRAME_END = len(COMPACT_PREFIX) + hybrid.AUTH_BYTES
+_KEYS_END = _FRAME_END + hybrid.OPENING_KEY_BYTES
+
+
+def _opening_keys(raw):
+    return raw[_FRAME_END:_KEYS_END]
+
+
+def _compact_message(raw, start):
+    """The signed JSON of a compact wire whose body starts at ``start``. The
+    native decoder already verified the frame and the canonical payload."""
+    body = raw[start:]
+    return hybrid.signed_payload(body) if body.startswith(hybrid.PAY_MAGIC) else body
+
+
+def _verify_opening(raw):
+    """The carried active pair signed. The native decoder matched the keys to the sender."""
+    keys = hybrid.AccountRecord.from_opening_keys(_opening_keys(raw)).active
+    signature = raw[len(OPENING_PREFIX) : _FRAME_END]
+    if not _verified(keys, 0, _compact_message(raw, _KEYS_END), signature, "opening"):
+        raise ValueError("invalid hybrid transaction signature")
+
+
 def _verify_spend(payload, auth, current, compact_wire):
     hybrid.exact_dict(auth, {"scheme", "signature"})
     if current is None or auth["scheme"] != hybrid.SCHEME:
@@ -345,15 +396,8 @@ def _verify_spend(payload, auth, current, compact_wire):
         signature = hybrid.hex_bytes(auth["signature"], hybrid.AUTH_BYTES)
         message = _payload_bytes(payload)
     else:
-        # The native decoder already verified the frame and canonical payload.
-        start = len(COMPACT_PREFIX)
-        end = start + hybrid.AUTH_BYTES
-        signature = compact_wire[start:end]
-        message = (
-            hybrid.signed_payload(compact_wire[end:])
-            if compact_wire.startswith(hybrid.PAY_MAGIC, end)
-            else compact_wire[end:]
-        )
+        signature = compact_wire[len(COMPACT_PREFIX) : _FRAME_END]
+        message = _compact_message(compact_wire, _FRAME_END)
     if not _verified(current.active, current.epoch, message, signature, "transaction"):
         raise ValueError("invalid hybrid transaction signature")
 
@@ -363,6 +407,10 @@ def _require_transition(payload, current, policy, listed):
     operation = payload["function"]
     if operation not in {"create", "enroll", "rotate", "recover"}:
         raise ValueError("unsupported registry operation")
+    if operation == "create" and policy.version == 2:
+        raise ValueError(
+            "a new account needs no registration, its first transaction carries its keys"
+        )
     if payload["chi_supplied"] < policy.transition_chi:
         raise ValueError("insufficient registry chi budget")
     if operation == "enroll" and not policy.enrollment_open:

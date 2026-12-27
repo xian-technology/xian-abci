@@ -248,7 +248,8 @@ authorization uses the committed policy and record for each sender.
 - Without a registry, only classical calls are available.
 - Version 1 accepts classical calls for unregistered senders, enrollment
   when open and JSON account calls for registered senders.
-- Version 2 requires compact hybrid calls. A strict genesis requires a strict
+- Version 2 requires compact hybrid calls. An account without a record sends
+  its public keys in the call. A strict genesis requires a strict
   policy on every restart. Without `enrollment_open` it forbids legacy enrollment.
   With it, addresses that genesis listed under `_accounts.legacy:` can enroll once
   while it is true. A governed patch can close it, but never open, add or remove it.

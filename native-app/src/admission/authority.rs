@@ -5,14 +5,14 @@
 //! order in xian.account_registry, including proof decoding before authority.
 mod record;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use super::RegistryPolicy;
 use anyhow::{Context, Result, bail, ensure};
 use ed25519_dalek::{Signature, VerifyingKey};
 use record::{Keys, Record};
 use serde_json::Value;
-use xian_fastpath_core::canonical_json;
+use xian_fastpath_core::{canonical_json, compact_account::OPENING_KEY_BYTES};
 use xian_vm_core::{
     VmValue,
     validator::{AccountRole, verify_account_proof},
@@ -66,6 +66,34 @@ pub(super) fn verify(
     }
 }
 
+/// A second opening may land after the first. It cannot bring other keys.
+pub(super) fn check_opened(current: &VmValue, keys: &[u8; OPENING_KEY_BYTES]) -> Result<()> {
+    let record = Record::parse(current)?;
+    ensure!(
+        record.epoch == 0 && &record.opening_keys() == keys,
+        "the account already has other keys"
+    );
+    Ok(())
+}
+
+/// The carried active pair signed. The decoder matched the keys to the sender.
+pub(super) fn verify_opening(document: &Value, keys: &[u8; OPENING_KEY_BYTES]) -> Result<()> {
+    let record = Record::opening(keys)?;
+    let message = canonical_json(&document["payload"])?;
+    let signature = signature(&document["metadata"]["auth"]["signature"])?;
+    ensure!(
+        proof(
+            &record.active,
+            0,
+            AccountRole::Opening,
+            message.as_bytes(),
+            &signature
+        ),
+        "invalid hybrid transaction signature"
+    );
+    Ok(())
+}
+
 enum Authority<'a> {
     Create,
     Enroll,
@@ -82,6 +110,10 @@ fn authority<'a>(
     ensure!(
         matches!(operation, "create" | "enroll" | "rotate" | "recover"),
         "unsupported registry operation"
+    );
+    ensure!(
+        operation != "create" || policy.version != 2,
+        "a new account needs no registration, its first transaction carries its keys"
     );
     let budget = payload["chi_supplied"]
         .as_u64()

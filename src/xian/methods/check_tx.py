@@ -1,7 +1,13 @@
 from loguru import logger
+from xian_vm_core import charged_bytes, decode_account_candidate
 
 from abci.malachite.v1.types_pb2 import ResponseCheckTx
-from xian.account_registry import ACCOUNT_PREFIXES, COMPACT_PREFIX, registry_for_app
+from xian.account_registry import (
+    ACCOUNT_PREFIXES,
+    COMPACT_PREFIXES,
+    OPENING_PREFIX,
+    registry_for_app,
+)
 from xian.app_logging import build_log_fields
 from xian.constants import Constants as c
 from xian.exceptions import TransactionException
@@ -34,7 +40,7 @@ def _admitted(self, raw_tx, tx=None) -> ResponseCheckTx:
     if tx is None:
         # Native admission retained the document it just checked.
         cache = self.transaction_admission_cache
-        compact = raw_tx.startswith(COMPACT_PREFIX)
+        compact = raw_tx.startswith(COMPACT_PREFIXES)
         tx = cache.account_document(raw_tx) if compact else cache.decode(raw_tx)
     payload = tx["payload"]
     return ResponseCheckTx(code=c.OkCode, sender=payload["sender"], nonce=payload["nonce"])
@@ -65,7 +71,7 @@ def _validate_live(self, tx, raw_tx):
             self.nonce_storage,
             tx,
             fee_policy=self.tx_fee_policy,
-            wire_bytes=len(raw_tx),
+            wire_bytes=charged_bytes(raw_tx),
         )
 
 
@@ -78,7 +84,7 @@ def _check_compact(self, raw_tx, cache, storage, *, committed_only=False):
                 raw_tx,
                 *storage,
                 max_chi=self.tx_fee_policy.max_tx_chi,
-                min_chi=self.tx_fee_policy.minimum_chi(len(raw_tx)),
+                min_chi=self.tx_fee_policy.minimum_chi(charged_bytes(raw_tx)),
                 require_balance=self.tx_fee_policy.require_chi_balance,
                 **kwargs,
             )
@@ -87,13 +93,17 @@ def _check_compact(self, raw_tx, cache, storage, *, committed_only=False):
         return True
     registry = registry_for_app(self)
     with self.profiler.scope("check_tx_static_admission"):
-        tx = decode_and_validate_transaction_static_bytes(
-            raw_tx,
-            chain_id=self.chain_id,
-            account_registry=registry,
-        )
+        tx = decode_account_candidate(raw_tx, self.chain_id)
+        registry.check_rules(tx, raw_tx)
     # The native snapshot must match exactly the authority used by the verifier.
     authority = registry.committed_authority(tx["payload"]["sender"])
+    # Anybody can make addresses for free. One without money is not worth a proof.
+    if raw_tx.startswith(OPENING_PREFIX) and not live(authority=authority, proven=False):
+        if committed_only:
+            return False
+        _validate_live(self, tx, raw_tx)
+    with self.profiler.scope("check_tx_static_admission"):
+        registry.verify(tx, raw_tx)
     if not live(authority=authority):
         if committed_only:
             return False
@@ -105,7 +115,7 @@ def _check_compact(self, raw_tx, cache, storage, *, committed_only=False):
 def check_executing_parent(self, raw_tx, storage):
     """Check compact spends against committed LMDB only. Defer irregular state."""
     cache = admission_cache_for_chain(self.transaction_admission_cache, self.chain_id)
-    if cache is None or not raw_tx.startswith(COMPACT_PREFIX):
+    if cache is None or not raw_tx.startswith(COMPACT_PREFIXES):
         return None
     try:
         if _check_compact(self, raw_tx, cache, storage, committed_only=True):
@@ -124,7 +134,7 @@ def _admit_or_decode(self, raw_tx):
     storage = self.client.raw_driver.committed_storage()
     if cache is not None and storage is not None:
         try:
-            if raw_tx.startswith(COMPACT_PREFIX):
+            if raw_tx.startswith(COMPACT_PREFIXES):
                 _check_compact(self, raw_tx, cache, storage)
                 return None
             if not raw_tx.startswith(ACCOUNT_PREFIXES):
@@ -134,7 +144,7 @@ def _admit_or_decode(self, raw_tx):
                         raw_tx,
                         *storage,
                         max_chi=self.tx_fee_policy.max_tx_chi,
-                        min_chi=self.tx_fee_policy.minimum_chi(len(raw_tx)),
+                        min_chi=self.tx_fee_policy.minimum_chi(charged_bytes(raw_tx)),
                         require_balance=self.tx_fee_policy.require_chi_balance,
                     )
                 if tx is not None:

@@ -280,6 +280,8 @@ STRICT_POLICY = {"version": 2, "transition_chi": 4096}
 
 
 class Actor:
+    compact = 0.5  # the share of compact spends once it has keys
+
     def __init__(self, seed: bytes):
         self.account = Ed25519Account(seed.hex())
         self.id = self.account.public_key
@@ -293,9 +295,26 @@ class Actor:
             return encode_transaction_bytes(canonical_json_text(tx))
         current, active, _ = self.keys
         signature = proof(current.active, current.epoch, message.encode(), active)
-        if rng.random() < 0.5:
+        if rng.random() < self.compact:
             return hybrid.compact_transaction(message.encode(), bytes.fromhex(signature))
         return envelope(payload, scheme=hybrid.SCHEME, signature=signature)
+
+
+class Newcomer(Actor):
+    """An account without a record. Most of its transactions carry its keys."""
+
+    def __init__(self, seed: bytes):
+        super().__init__(seed)
+        self.keys = record()
+        self.id = hybrid.account_address(self.keys[0])
+
+    def sign(self, payload: dict, rng) -> bytes:
+        if rng.random() < 0.4:
+            return super().sign(payload, rng)
+        message = canonical_json_text(payload).encode()
+        current, active, _ = self.keys
+        frame = proof(current.active, 0, message, active, "opening")
+        return hybrid.OPENING_TAG + bytes.fromhex(frame) + current.opening_keys() + message
 
 
 class History:
@@ -370,6 +389,9 @@ class History:
         """Members and founder have keys, three users are listed and one can never enroll."""
         for actor in (self.founder, *self.validators):
             actor.keys = record()
+        self.actors += [Newcomer(bytes([80 + i]) * 32) for i in range(4)]
+        for actor in self.actors:
+            actor.compact = 0.95  # The other form is refused here.
         for actor, entry in zip(self.validators, options["validators"], strict=True):
             actor.consensus_key = ml_dsa_65.generate_keypair()[0].hex()
             entry["validator_public_key_hex"] = actor.consensus_key
@@ -792,7 +814,9 @@ class History:
         return txs
 
     def funding(self) -> list:
-        """The founder pays everyone and submits what later blocks call."""
+        """The founder pays everyone and submits what later blocks call. On a
+        strict chain the last new account starts without money."""
+        paid = self.actors[1:-1] if self.strict else self.actors[1:]
         self.tokens.append("con_token0")
         token = {
             "token_contract": "con_token0",
@@ -802,7 +826,7 @@ class History:
             "enable_permits": True,
         }
         calls = [
-            *[("currency", "transfer", {"amount": 10**6, "to": a.id}) for a in self.actors[1:]],
+            *[("currency", "transfer", {"amount": 10**6, "to": a.id}) for a in paid],
             ("token_factory", "create_token", token),
             ("submission", "submit_contract", {"name": "con_fuzz0", "code": LOGIC}),
         ]
@@ -1091,11 +1115,8 @@ class History:
         """The same call simulated by both applications (chi, writes, result)."""
         for raw in self.rng.sample(txs, min(2, len(txs))):
             try:
-                document = json.loads(bytes.fromhex(raw.decode()))
-                payload = {
-                    key: document["payload"][key]
-                    for key in ("sender", "contract", "function", "kwargs")
-                }
+                signed = signed_call(raw)
+                payload = {key: signed[key] for key in ("sender", "contract", "function", "kwargs")}
             except (ValueError, KeyError, TypeError):
                 continue
             data = json.dumps(payload).encode()
@@ -1106,7 +1127,7 @@ class History:
     async def exact_supply(self, txs):
         """Supply the first call with exactly the chi its simulation used."""
         try:
-            payload = json.loads(bytes.fromhex(txs[0].decode()))["payload"]
+            payload = signed_call(txs[0])
             actor = next(actor for actor in self.actors if actor.id == payload["sender"])
         except (IndexError, KeyError, StopIteration, TypeError, ValueError):
             return None
@@ -1369,13 +1390,23 @@ def describe(replies) -> str:
     return "\n".join(lines)
 
 
+def signed_call(raw: bytes) -> dict:
+    """The payload of any wire form. Anything else raises like the parsers."""
+    for tag, keys in ((hybrid.COMPACT_TAG, 0), (hybrid.OPENING_TAG, hybrid.OPENING_KEY_BYTES)):
+        if raw.startswith(tag):
+            return json.loads(raw[len(tag) + hybrid.AUTH_BYTES + keys :])
+    return json.loads(bytes.fromhex(raw.decode()))["payload"]
+
+
 def outcome(raw: bytes, result) -> tuple[str, str]:
     """The called function and the first words of its result."""
     try:
         if raw.startswith(hybrid.COMPACT_TAG):
             call = "compact"
+        elif raw.startswith(hybrid.OPENING_TAG):
+            call = "opening"
         else:
-            payload = json.loads(bytes.fromhex(raw.decode()))["payload"]
+            payload = signed_call(raw)
             call = f"{payload['contract']}.{payload['function']}"
     except (ValueError, KeyError, TypeError):
         return "malformed", "refused"

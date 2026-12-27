@@ -926,12 +926,16 @@ class DashboardRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(messages[1]["data"], {"dGVz": "YWJj"})
 
     async def test_explorer_displays_compact_account_transactions(self) -> None:
-        chain_id = "dashboard-local"
-        signer = SigningKey.generate()
-        pq_public, pq_secret = hybrid.backend().generate_keypair()
+        def pair():
+            signer = SigningKey.generate()
+            public, secret = hybrid.backend().generate_keypair()
+            return hybrid.PublicKeys(bytes(signer.verify_key), public), (bytes(signer), secret)
+
+        (active, secrets), (recovery, _) = pair(), pair()
+        record = hybrid.AccountRecord(0, active, recovery)
         payload = {
-            "sender": bytes(signer.verify_key).hex(),
-            "chain_id": chain_id,
+            "sender": hybrid.account_address(record),
+            "chain_id": "dashboard-local",
             "contract": "currency",
             "function": "transfer",
             "kwargs": {"amount": 2, "to": "bob"},
@@ -939,15 +943,21 @@ class DashboardRouteTests(unittest.IsolatedAsyncioTestCase):
             "chi_supplied": 1000,
         }
         message = canonical_json_text(payload).encode()
-        signature = hybrid.sign(
-            hybrid.PublicKeys(bytes(signer.verify_key), pq_public),
-            0,
-            message,
-            ed_seed=bytes(signer),
-            pq_secret=pq_secret,
-            role="transaction",
-        )
-        raw = hybrid.compact_transaction(message, signature)
+
+        def signature(role):
+            return hybrid.sign(
+                active, 0, message, ed_seed=secrets[0], pq_secret=secrets[1], role=role
+            )
+
+        for raw in (
+            hybrid.compact_transaction(message, signature("transaction")),
+            hybrid.opening_transaction(record, message, signature("opening")),
+        ):
+            with self.subTest(tag=raw[:5]):
+                await self._explorer_displays(raw, payload)
+
+    async def _explorer_displays(self, raw, payload) -> None:
+        chain_id = payload["chain_id"]
         encoded = base64.b64encode(raw).decode()
         tx_hash = hashlib.sha256(raw).hexdigest().upper()
         block = {

@@ -119,20 +119,33 @@ impl Accepted {
 // authority. The decoder validates the whole envelope.
 static ACCOUNT_PREFIX: LazyLock<String> = LazyLock::new(|| hex::encode(br#"{"metadata":{"auth":"#));
 
-enum Wire {
+enum Wire<'a> {
     Classical,
-    Account { compact: bool },
+    Envelope,
+    Spend,
+    /// The first spend of an account, with its public keys.
+    Opening(&'a [u8; compact_account::OPENING_KEY_BYTES]),
+}
+
+impl Wire<'_> {
+    fn compact(&self) -> bool {
+        matches!(self, Self::Spend | Self::Opening(_))
+    }
 }
 
 fn account_wire(raw: &[u8]) -> bool {
-    raw.starts_with(compact_account::TAG) || raw.starts_with(ACCOUNT_PREFIX.as_bytes())
+    compact_account::is_compact(raw) || raw.starts_with(ACCOUNT_PREFIX.as_bytes())
 }
 
-fn decode(raw: &[u8], chain_id: &str) -> Result<(Value, Wire), Failure> {
+fn decode<'a>(raw: &'a [u8], chain_id: &str) -> Result<(Value, Wire<'a>), Failure> {
     if account_wire(raw) {
-        let compact = raw.starts_with(compact_account::TAG);
         let doc = account_candidate(raw, chain_id).map_err(Failure::decode)?;
-        Ok((doc, Wire::Account { compact }))
+        let wire = match compact_account::opening_keys(raw) {
+            Some(keys) => Wire::Opening(keys),
+            None if compact_account::is_compact(raw) => Wire::Spend,
+            None => Wire::Envelope,
+        };
+        Ok((doc, wire))
     } else {
         let doc = admit_transaction(raw, chain_id).map_err(Failure::decode)?;
         Ok((doc, Wire::Classical))
@@ -170,28 +183,73 @@ impl<'a> Batch<'a> {
         })
     }
 
-    fn authorize(&self, document: &Value, wire: Wire) -> Result<Option<u64>, Failure> {
+    fn authorize(&self, document: &Value, wire: &Wire) -> Result<Option<u64>, Failure> {
+        let current = self.rules(document, wire)?;
+        self.prove(document, wire, current)
+    }
+
+    /// Refuse what the policy and the committed record exclude, whoever signed
+    /// it. Returns the record.
+    fn rules(&self, document: &Value, wire: &Wire) -> Result<Option<VmValue>, Failure> {
         let sender = sender(document)?;
         if matches!(self.latest.get(sender), Some(Progress::Transitioned)) {
             return Err(Failure::account(
                 "account key change requires the next committed block",
             ));
         }
+        if matches!(wire, Wire::Classical) {
+            self.classical(sender)?;
+            return Ok(None);
+        }
+        let policy = self.registry()?;
+        let transition = document["payload"]["contract"] == "_accounts";
+        if wire.compact() != (policy.version == 2 && !transition) {
+            return Err(Failure::account(
+                "incorrect wire encoding for committed account policy",
+            ));
+        }
+        let current = read(self.view, &record_key(sender))?;
+        if let (Wire::Opening(keys), Some(record)) = (wire, &current) {
+            authority::check_opened(record, keys).map_err(Failure::account)?;
+        }
+        Ok(current)
+    }
+
+    /// Check the signatures of a transaction that passed `rules`. A transition
+    /// returns its price.
+    fn prove(
+        &self,
+        document: &Value,
+        wire: &Wire,
+        current: Option<VmValue>,
+    ) -> Result<Option<u64>, Failure> {
         match wire {
-            Wire::Account { compact } => self.account(document, sender, compact),
-            Wire::Classical => {
-                self.classical(sender)?;
+            // The native decoder verified the one signature.
+            Wire::Classical => Ok(None),
+            Wire::Opening(keys) => {
+                authority::verify_opening(document, keys).map_err(Failure::account)?;
                 Ok(None)
             }
+            Wire::Envelope | Wire::Spend => self.account(document, current),
         }
+    }
+
+    fn registry(&self) -> Result<&RegistryPolicy, Failure> {
+        self.limits
+            .registry
+            .as_ref()
+            .ok_or_else(|| Failure::account("inactive account registry or incorrect chain"))
     }
 
     fn check(&mut self, raw: &[u8]) -> Result<Accepted, Failure> {
         let (document, wire) = decode(raw, self.chain_id)?;
-        let transition_chi = self.authorize(&document, wire)?;
+        let transition_chi = self.authorize(&document, &wire)?;
         let payload = &document["payload"];
         let sender = sender(&document)?;
-        let minimum = self.limits.minimums.required(raw.len());
+        let minimum = self
+            .limits
+            .minimums
+            .required(compact_account::charged_bytes(raw));
         let nonce = self.include(payload, sender, minimum, transition_chi.is_some())?;
         Ok(Accepted {
             document,
@@ -255,25 +313,10 @@ impl<'a> Batch<'a> {
         Ok(())
     }
 
-    fn account(
-        &self,
-        document: &Value,
-        sender: &str,
-        compact: bool,
-    ) -> Result<Option<u64>, Failure> {
-        let policy = self
-            .limits
-            .registry
-            .as_ref()
-            .ok_or_else(|| Failure::account("inactive account registry or incorrect chain"))?;
+    fn account(&self, document: &Value, current: Option<VmValue>) -> Result<Option<u64>, Failure> {
+        let policy = self.registry()?;
         let transition = document["payload"]["contract"] == "_accounts";
-        if compact != (policy.version == 2 && !transition) {
-            return Err(Failure::account(
-                "incorrect wire encoding for committed account policy",
-            ));
-        }
-        let current = read(self.view, &record_key(sender))?;
-        let listed = read(self.view, &format!("{LEGACY_PREFIX}{sender}"))?;
+        let listed = read(self.view, &format!("{LEGACY_PREFIX}{}", sender(document)?))?;
         authority::verify(
             document,
             current.as_ref(),

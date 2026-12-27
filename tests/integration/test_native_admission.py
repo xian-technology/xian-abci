@@ -14,6 +14,7 @@ from test_native_accounts import (
     genesis,
     history,
     legacy,
+    opening,
     spend,
     transition,
 )
@@ -165,7 +166,7 @@ def test_legacy_recheck_after_enrollment(tmp_path):
     asyncio.run(run())
 
 
-def test_strict_check_and_recheck_after_rotation_and_creation(tmp_path):
+def test_strict_check_and_recheck_after_rotation_and_opening(tmp_path):
     async def run():
         current, replacement, validator = record(), record(1), record()
         initial = genesis({FOUNDER_ID: current[0].to_dict(), VALIDATOR_ID: validator[0].to_dict()})
@@ -174,8 +175,8 @@ def test_strict_check_and_recheck_after_rotation_and_creation(tmp_path):
         new = spend(FOUNDER_ID, replacement, 1)
         alice = record()
         sender = hybrid.account_address(alice[0])
-        create = transition(sender, 0, "create", alice)
-        first = spend(sender, alice, 1)
+        first, second = opening(alice, 0), opening(alice, 1)
+        ordinary = spend(sender, alice, 1)
         async with history(tmp_path, initial) as chain:
             await checks(
                 chain,
@@ -185,8 +186,9 @@ def test_strict_check_and_recheck_after_rotation_and_creation(tmp_path):
                     (rotation, 0),
                     (old, 0),
                     (new, 1),
-                    (create, 1),
+                    (transition(sender, 0, "create", alice), 1),
                     (first, 1),
+                    (ordinary, 1),
                     (spend(VALIDATOR_ID, validator, 0, to=FOUNDER_ID), 1),
                     (spend(FOUNDER_ID, current, 0, compact=False), 1),
                     (transition(FOUNDER_ID, 0, "rotate", replacement, current, signer="active"), 1),
@@ -195,8 +197,10 @@ def test_strict_check_and_recheck_after_rotation_and_creation(tmp_path):
             await chain.block([rotation])
             await checks(chain, [(rotation, 1), (old, 1), (new, 0)])
             await chain.block([spend(FOUNDER_ID, replacement, 1, to=sender, amount=1000)])
-            await checks(chain, [(create, 0), (first, 1)])
-            await chain.block([create])
-            await checks(chain, [(create, 1), (first, 0)])
+            await checks(chain, [(first, 0), (second, 0), (ordinary, 1)])
+            await chain.block([first])
+            await checks(chain, [(first, 1), (second, 0), (ordinary, 0)])
+            await chain.block([transition(sender, 2, "rotate", record(1), alice)])
+            await checks(chain, [(opening(alice, 3), 1), (spend(sender, alice, 3), 1)])
 
     asyncio.run(run())

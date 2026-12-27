@@ -1568,6 +1568,7 @@ dependencies = [
  "ed25519-dalek",
  "hex",
  "serde_json",
+ "sha3",
  "xian-contract-abi",
 ]
 

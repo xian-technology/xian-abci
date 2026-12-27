@@ -813,23 +813,30 @@ def transfer(to: str, amount: int):
         self.driver.commit()
         self.assertNotEqual((await self.app.check_tx(raw, recheck=True)).code, 0)
 
-    async def test_strict_chain_uses_key_commitment_for_new_accounts(self):
-        from xian.fee_policy import CHI_MINIMUMS_KEY
-
-        self.app.tx_fee_policy = TxFeePolicy.from_chain_state(
-            TxFeePolicy.free_metered().to_state(), ChiMinimums().to_state()
+    async def finalize_raw(self, raw):
+        response = await self.app._finalize_block(
+            RequestFinalizeBlock(height=self.height, txs=[raw], hash=bytes([self.height]) * 32)
         )
-        self.driver.set(CHI_MINIMUMS_KEY, ChiMinimums().to_state())
-        self.driver.set(POLICY_KEY, {"version": 2, "transition_chi": 4096})
-        self.driver.commit()
-        self.app.state_root_cache.rebuild_from_driver(self.driver)
+        await self.app.commit()
+        self.height += 1
+        return response
+
+    def index(self, raw, response):
+        """What the index service stores for ``raw``, read back from the block."""
+        reindexer = BdsReindexer(bds=None, block_source=None, state_patch_manager=None)
+        return reindexer._build_transaction_payload(
+            tx_index=0,
+            chain_id=self.app.chain_id,
+            tx_b64=base64.b64encode(raw),
+            tx_result_rpc={"code": 0, "data": base64.b64encode(response.tx_results[0].data)},
+        )
+
+    async def test_version_1_registration_needs_both_possession_proofs(self):
         old_sender = self.sender
-        self.assertEqual((await self.app.check_tx(wire(self.legacy()))).code, 1)
-        self.assertEqual((await self.app.check_tx(wire(self.transition()))).code, 1)
         self.sender = hybrid.account_address(self.current)
         payload = self.payload()
         payload.update(
-            chi_supplied=4096,
+            chi_supplied=1000,
             contract="_accounts",
             function="create",
             kwargs={"record": self.current.to_dict()},
@@ -864,6 +871,31 @@ def transfer(to: str, amount: int):
         self.assertEqual(
             self.driver.value_from_disk(RECORD_PREFIX + self.sender), self.current.to_dict()
         )
+        self.assertEqual((await self.app.check_tx(wire(create))).code, 1)
+
+    async def test_strict_chain_uses_key_commitment_for_new_accounts(self):
+        from xian.fee_policy import CHI_MINIMUMS_KEY
+
+        self.app.tx_fee_policy = TxFeePolicy.from_chain_state(
+            TxFeePolicy.free_metered().to_state(), ChiMinimums().to_state()
+        )
+        self.driver.set(CHI_MINIMUMS_KEY, ChiMinimums().to_state())
+        self.driver.set(POLICY_KEY, {"version": 2, "transition_chi": 4096})
+        self.driver.commit()
+        self.app.state_root_cache.rebuild_from_driver(self.driver)
+        old_sender = self.sender
+        self.assertEqual((await self.app.check_tx(wire(self.legacy()))).code, 1)
+        self.assertEqual((await self.app.check_tx(wire(self.transition()))).code, 1)
+        self.sender = hybrid.account_address(self.current)
+        first = self.payload(0)
+        message = canonical_json_text(first).encode()
+        frame = bytes.fromhex(proof(self.current.active, 0, message, self.active, "opening"))
+        opening = hybrid.opening_transaction(self.current, message, frame)
+        self.assertEqual((await self.app.check_tx(opening)).code, 0)
+        self.assertEqual(self.index(opening, await self.finalize_raw(opening)).payload, first)
+        self.assertEqual(
+            self.driver.value_from_disk(RECORD_PREFIX + self.sender), self.current.to_dict()
+        )
         self.driver.set_contract_from_source(
             name="con_strict",
             source="owner = Variable()\n@export\ndef remember():\n    owner.set(ctx.signer)\n",
@@ -887,7 +919,6 @@ def transfer(to: str, amount: int):
         self.assertEqual(
             (await self.app._process_proposal(RequestProcessProposal(txs=[wire(spend)]))).status, 2
         )
-        self.assertEqual((await self.app.check_tx(wire(create))).code, 1)
         for offset in (
             len(hybrid.COMPACT_TAG) + hybrid.HEADER_BYTES,
             len(hybrid.COMPACT_TAG) + hybrid.AUTH_BYTES - 1,
@@ -900,13 +931,7 @@ def transfer(to: str, amount: int):
         )
         self.assertEqual(len(response.tx_results), 1)
         self.assertEqual(response.tx_results[0].code, 0, response.tx_results[0].data)
-        reindexer = BdsReindexer(bds=None, block_source=None, state_patch_manager=None)
-        indexed = reindexer._build_transaction_payload(
-            tx_index=0,
-            chain_id=self.app.chain_id,
-            tx_b64=base64.b64encode(compact),
-            tx_result_rpc={"code": 0, "data": base64.b64encode(response.tx_results[0].data)},
-        )
+        indexed = self.index(compact, response)
         self.assertEqual(indexed.envelope, spend)
         self.assertEqual(indexed.tx_result["hash"], hashlib.sha256(compact).hexdigest().upper())
         await self.app.commit()

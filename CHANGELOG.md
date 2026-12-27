@@ -16,6 +16,9 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 ### Changed
 
+- On a network with the strict account policy, an account needs no registration.
+  Its first transaction carries its public keys, and the chain keeps them. It
+  costs the same chi as every later one. `create` is refused there.
 - Nodes run execution revision 23 and admission revision 11. All validators of
   a network have to switch together.
 - A block now reports what the chain itself changes: penalties, rebalances,
