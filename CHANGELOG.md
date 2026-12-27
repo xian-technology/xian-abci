@@ -6,12 +6,6 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 ## Unreleased
 
-### Changed
-
-- Constructors of genesis contracts see block number 0 instead of none, so
-  genesis can create a DAO with members. The bundled contracts without a DAO
-  get the same genesis as before.
-
 ## 0.14.0 - 2026-12-25
 
 ### Added
@@ -56,6 +50,9 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
   and names the setting. Until now `bds_enabled = "false"` switched the index on
   and an unreadable `bds.port` became 5432.
 - The node logs its own warnings also without `RUST_LOG`.
+- Constructors of genesis contracts see block number 0 instead of none, so
+  genesis can create a DAO with members. The bundled contracts without a DAO
+  get the same genesis as before.
 
 ### Fixed
 
