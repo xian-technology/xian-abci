@@ -643,6 +643,19 @@ pub(crate) mod tests {
 
     pub(crate) mod faults;
 
+    #[test]
+    fn a_store_that_cannot_be_opened_is_named_with_its_path() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let path = file.path().join("chain.redb").display().to_string();
+        for result in [Store::open(file.path()), Store::open_existing(file.path())] {
+            let text = result
+                .err()
+                .expect("a file is no data directory")
+                .to_string();
+            assert!(text.contains(&path), "{text}");
+        }
+    }
+
     fn validators() -> ValidatorSet {
         let private = PrivateKey::from([5; 32]);
         ValidatorSet::new(vec![Validator::new(private.public_key(), 1)]).unwrap()
