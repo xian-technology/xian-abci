@@ -6,6 +6,7 @@ from decimal import Decimal
 import pytest
 from contracting.local import ContractingClient
 from xian_runtime_types.decimal import ContractingDecimal
+from xian_runtime_types.time import Datetime
 
 from xian.config_paths import resolve_contracts_dir
 from xian.processor import TxProcessor
@@ -95,6 +96,7 @@ class MyTestCase(unittest.TestCase):
         with open(dao_contract_path) as f:
             contract = f.read()
         self.c.submit(contract, name="dao")
+        self.c.submit((CONTRACTS_DIR / "time_checkpoints.s.py").read_text(), name="time_checkpoints")
 
         with open(rewards_contract_path) as f:
             contract = f.read()
@@ -147,6 +149,14 @@ class MyTestCase(unittest.TestCase):
         self.rewards = self.c.get_contract_proxy("rewards")
         self.chi_cost = self.c.get_contract_proxy("chi_cost")
         self.validators = self.c.get_contract_proxy("validators")
+        self.keep_time(1)
+
+    def keep_time(self, height):
+        """What a node does at the start of each block."""
+        self.c.get_contract_proxy("time_checkpoints").process_time_anchors(
+            signer="__time_checkpoints__",
+            environment={"block_num": height, "now": Datetime(*datetime.now().timetuple()[:6])},
+        )
 
     def tearDown(self):
         self.d.flush_full()
@@ -1240,8 +1250,9 @@ class MyTestCase(unittest.TestCase):
         self.assertEqual(self.validators.votes[1]["yes"], 4)
         self.assertEqual(self.validators.votes[1]["no"], 0)
         self.assertEqual(self.validators.votes[1]["finalized"], True)
-        # Approved, but it runs only seven days later.
+        # Approved, but it runs only seven days after the next block.
         self.assertEqual(self.currency.balances[NEW_NODE], 1000000)
+        self.keep_time(create_block_meta()["height"] + 1)
         for days, paid in ((6, 0), (8, 100000)):
             process_tx(
                 self.tx_processor,

@@ -96,6 +96,10 @@ lock a genesis bonus. The fixture genesis has neither, so in the nine system
 blocks only the application hashes and their copies in the serialized
 responses change. All receipts and other bytes match.
 
+The treasury counts the seven days of a payout from the block after its
+approval. The fixture genesis holds its new source, so again only the nine
+application hashes and their copies in the serialized responses change.
+
 `xian-account-authorization-4` accepts the first transaction of a new account
 with its public keys, under the role `opening`, and stores them. It also ends
 the registration `create`. The corpus has no such transaction. The genesis policy
