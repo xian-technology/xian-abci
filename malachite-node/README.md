@@ -372,8 +372,34 @@ The archive flag records an operator assertion. The node does not probe
 the archive. Recheck its coverage regularly. Changing back to `archive`
 stops further automatic removal after restart. It cannot recover old rows.
 
+For a storage budget, replace `keep_blocks` with `max_history_gb`, or set
+both to protect a larger minimum. For example, this validator targets
+100 decimal GB of block and receipt history and keeps at least 50,000 blocks.
+
+```json
+{
+  "retention": {
+    "profile": "validator",
+    "max_history_gb": 100,
+    "keep_blocks": 50000,
+    "archive_confirmed": true
+  }
+}
+```
+
+Use a positive whole number of GB (1 GB = 1,000,000,000 bytes). With the
+budget alone, the minimum is two blocks. Below or at budget, the node
+keeps everything. Above budget, it removes the oldest eligible blocks
+until the remaining history fits or a retention requirement stops it.
+With only `keep_blocks`, the node prunes eligible blocks beyond that count.
+
+The budget measures encoded, committed block rows including receipts and
+checksums. Leave additional space for the transaction index, database
+overhead, evidence metadata and other stores. An existing database can
+exceed the budget during the background scan after startup.
+
 A background task checks eligibility every two seconds once the committed
-height exceeds `keep_blocks`. It waits at least 100 ms between productive
+height exceeds the minimum. It waits at least 100 ms between active
 passes. Each pass removes at most 64 blocks and 8,192 transaction entries.
 It targets 16 MiB of encoded decisions per pass and allows one larger
 block to make progress. Checkpoint drift, pending decisions and unavailable

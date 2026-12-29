@@ -26,14 +26,37 @@ pub(super) const EVIDENCE_ROSTERS: TableDefinition<&[u8; 32], &[u8]> =
 #[serde(tag = "profile", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Retention {
     Archive {},
-    Validator {
-        keep_blocks: u64,
-        archive_confirmed: bool,
-    },
-    Replica {
-        keep_blocks: u64,
-        archive_confirmed: bool,
-    },
+    Validator(Pruning),
+    Replica(Pruning),
+}
+
+#[derive(Clone, Copy, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pruning {
+    #[serde(
+        default,
+        deserialize_with = "limit",
+        skip_serializing_if = "Option::is_none"
+    )]
+    keep_blocks: Option<u64>,
+    #[serde(
+        default,
+        deserialize_with = "limit",
+        skip_serializing_if = "Option::is_none"
+    )]
+    max_history_gb: Option<u64>,
+    archive_confirmed: bool,
+}
+
+// A null budget must never silently turn size-based pruning into count-only pruning.
+fn limit<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    u64::deserialize(d).map(Some)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    pub keep_blocks: u64,
+    pub max_history_bytes: Option<u64>,
 }
 
 impl Default for Retention {
@@ -43,28 +66,38 @@ impl Default for Retention {
 }
 
 impl Retention {
-    pub fn keep_blocks(self, has_signer: bool) -> Result<Option<u64>> {
-        let (validator, keep, confirmed) = match self {
+    pub fn limits(self, has_signer: bool) -> Result<Option<Limits>> {
+        let (validator, pruning) = match self {
             Self::Archive {} => return Ok(None),
-            Self::Validator {
-                keep_blocks,
-                archive_confirmed,
-            } => (true, keep_blocks, archive_confirmed),
-            Self::Replica {
-                keep_blocks,
-                archive_confirmed,
-            } => (false, keep_blocks, archive_confirmed),
+            Self::Validator(p) => (true, p),
+            Self::Replica(p) => (false, p),
         };
         ensure!(
             validator == has_signer,
             "retention profile does not match the signing role"
         );
         ensure!(
-            confirmed,
+            pruning.archive_confirmed,
             "automatic pruning requires a confirmed separate archive"
         );
-        ensure!(keep >= 2, "retain at least two blocks");
-        Ok(Some(keep))
+        ensure!(
+            pruning.keep_blocks.is_some() || pruning.max_history_gb.is_some(),
+            "specify keep_blocks or max_history_gb"
+        );
+        let keep_blocks = pruning.keep_blocks.unwrap_or(2);
+        ensure!(keep_blocks >= 2, "retain at least two blocks");
+        let max_history_bytes = pruning
+            .max_history_gb
+            .map(|gb| {
+                ensure!(gb > 0, "max_history_gb must be positive");
+                gb.checked_mul(1_000_000_000)
+                    .context("max_history_gb overflows bytes")
+            })
+            .transpose()?;
+        Ok(Some(Limits {
+            keep_blocks,
+            max_history_bytes,
+        }))
     }
 }
 
@@ -498,18 +531,69 @@ mod tests {
     use super::*;
 
     #[test]
+    fn history_budget_is_decimal_and_requires_a_valid_opt_in() {
+        let config = |value| serde_json::from_value::<Retention>(value);
+        let mut value = json!({"profile":"validator","max_history_gb":80,"archive_confirmed":true});
+        let validator = config(value.clone()).unwrap();
+        let limits = validator.limits(true).unwrap().unwrap();
+        assert_eq!(limits.keep_blocks, 2);
+        assert_eq!(limits.max_history_bytes, Some(80_000_000_000));
+        assert!(validator.limits(false).is_err());
+        value["keep_blocks"] = json!(50);
+        assert_eq!(
+            config(value.clone())
+                .unwrap()
+                .limits(true)
+                .unwrap()
+                .unwrap()
+                .keep_blocks,
+            50
+        );
+        for bad in [
+            json!(0),
+            json!(null),
+            json!(-1),
+            json!(1.5),
+            json!(18_446_744_074_u64),
+        ] {
+            value["max_history_gb"] = bad;
+            assert!(!config(value.clone()).is_ok_and(|p| p.limits(true).is_ok()));
+        }
+        for bad in [
+            json!({"profile":"archive","max_history_gb":5}),
+            json!({"profile":"validator","archive_confirmed":true}),
+            json!({"profile":"validator","archive_confirmed":false,"max_history_gb":5}),
+            json!({"profile":"validator","archive_confirmed":true,"max_history_gb":5,"keep_blocks":1}),
+        ] {
+            assert!(!config(bad).is_ok_and(|p| p.limits(true).is_ok()));
+        }
+    }
+
+    #[test]
     fn pruning_requires_explicit_matching_role_and_archive() {
         let config = |value| serde_json::from_value::<Retention>(value);
         let validator =
             config(json!({"profile":"validator","keep_blocks":100,"archive_confirmed":true}))
                 .unwrap();
-        assert_eq!(validator.keep_blocks(true).unwrap(), Some(100));
-        assert!(validator.keep_blocks(false).is_err());
+        assert_eq!(
+            validator.limits(true).unwrap(),
+            Some(Limits {
+                keep_blocks: 100,
+                max_history_bytes: None
+            })
+        );
+        assert!(validator.limits(false).is_err());
         let replica =
             config(json!({"profile":"replica","keep_blocks":16,"archive_confirmed":true})).unwrap();
-        assert_eq!(replica.keep_blocks(false).unwrap(), Some(16));
-        assert!(replica.keep_blocks(true).is_err());
-        assert_eq!(Retention::default().keep_blocks(true).unwrap(), None);
+        assert_eq!(
+            replica.limits(false).unwrap(),
+            Some(Limits {
+                keep_blocks: 16,
+                max_history_bytes: None
+            })
+        );
+        assert!(replica.limits(true).is_err());
+        assert_eq!(Retention::default().limits(true).unwrap(), None);
         for value in [
             json!({"profile":"archive","keep_blocks":20}),
             json!({"profile":"replica","keep_blocks":1,"archive_confirmed":true}),
@@ -517,7 +601,7 @@ mod tests {
             json!({"profile":"replica","keep_blocks":9}),
             json!({"profile":"replica","keep_blocks":9,"archive_confirmed":true,"typo":1}),
         ] {
-            assert!(!config(value).is_ok_and(|p| p.keep_blocks(false).is_ok()));
+            assert!(!config(value).is_ok_and(|p| p.limits(false).is_ok()));
         }
     }
 

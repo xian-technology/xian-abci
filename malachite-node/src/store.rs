@@ -680,7 +680,7 @@ pub(crate) mod tests {
         decided(1, 20, None, vec![])
     }
 
-    fn decided(
+    pub(super) fn decided(
         height: u64,
         time_nanos: u64,
         parent: Option<[u8; 32]>,
@@ -720,7 +720,7 @@ pub(crate) mod tests {
         restarted.validate_snapshot().unwrap();
     }
 
-    fn validator_history(source: &Path, tip: u64) -> (Store, ChainState) {
+    pub(super) fn validator_history(source: &Path, tip: u64) -> (Store, ChainState) {
         let store = Store::open(source).unwrap();
         let mut state = genesis();
         store.init(&state).unwrap();
@@ -745,7 +745,7 @@ pub(crate) mod tests {
         (store, state)
     }
 
-    fn policy(
+    pub(super) fn policy(
         state: &ChainState,
         indexed_height: Option<u64>,
         duration: u64,

@@ -14,14 +14,108 @@ use crate::store::{Reader, tx_hash};
 const MAX_BLOCKS: u64 = 64;
 const MAX_BATCH_BYTES: usize = 16 * 1024 * 1024;
 
+// Committed rows are immutable. Track the newest suffix that fits, independent
+// of the actual floor (which evidence or the index can hold back). Rebuild
+// lazily on restart, without store migrations or work on the consensus writer.
+#[derive(Clone, Copy)]
+struct HistoryWindow {
+    limit: u64,
+    first: u64,
+    last: u64,
+    bytes: u64,
+}
+
+impl HistoryWindow {
+    fn new(limit: u64) -> Self {
+        Self {
+            limit,
+            first: 1,
+            last: 0,
+            bytes: 0,
+        }
+    }
+
+    fn keep_for(&self, height: u64, minimum: u64) -> u64 {
+        // Count any newer, unmeasured blocks as protected too.
+        minimum.max(height.saturating_sub(self.first - 1))
+    }
+
+    // Read a bounded number of rows in a short-lived snapshot. Even a
+    // partially measured window can only underestimate how much to remove.
+    fn advance(&mut self, store: &Store) -> Result<bool> {
+        let head = store.published_height();
+        let read = store.0.begin_read()?;
+        let blocks = read.open_table(BLOCKS)?;
+        if self.last == 0 {
+            self.first = crate::store::history_floor(&blocks)?;
+            self.last = self.first - 1;
+        }
+        self.measure(head, |height| {
+            Ok(blocks
+                .get(height)?
+                .context("missing history row")?
+                .value()
+                .len())
+        })
+    }
+
+    fn next_height(&self, head: u64) -> Option<u64> {
+        if self.bytes > self.limit {
+            Some(self.first)
+        } else if self.last < head {
+            Some(self.last + 1)
+        } else {
+            None
+        }
+    }
+
+    fn measure(&mut self, head: u64, row_size: impl Fn(u64) -> Result<usize>) -> Result<bool> {
+        let mut scanned = 0;
+        for _ in 0..4096 {
+            let Some(height) = self.next_height(head) else {
+                return Ok(false);
+            };
+            let size = row_size(height)?;
+            if !fits_byte_budget(scanned, size) {
+                break;
+            }
+            self.include_or_drop(height, size as u64)?;
+            scanned += size;
+            if scanned >= MAX_BATCH_BYTES {
+                break;
+            }
+        }
+        Ok(self.next_height(head).is_some())
+    }
+
+    fn include_or_drop(&mut self, height: u64, size: u64) -> Result<()> {
+        if height > self.last {
+            self.bytes = self
+                .bytes
+                .checked_add(size)
+                .context("history size overflow")?;
+            self.last = height;
+        } else {
+            self.bytes = self
+                .bytes
+                .checked_sub(size)
+                .context("history size changed")?;
+            self.first += 1;
+        }
+        Ok(())
+    }
+}
+
 pub async fn maintain_history(
     backend: Backend,
     reader: ReadApplication,
-    keep: Option<u64>,
+    limits: Option<super::Limits>,
 ) -> Result<()> {
-    let Some(keep) = keep else {
+    let Some(limits) = limits else {
         return std::future::pending().await;
     };
+    let keep = limits.keep_blocks;
+    let mut window = limits.max_history_bytes.map(HistoryWindow::new);
     let idle = Duration::from_secs(2);
     let mut pause = idle;
     loop {
@@ -30,22 +124,43 @@ pub async fn maintain_history(
         if backend.store().published_height() <= keep {
             continue;
         }
-        let result = maintain_once(backend.clone(), &reader, keep).await;
+        let result = maintain_once(backend.clone(), &reader, keep, &mut window).await;
         match result {
             Err(error) => tracing::warn!(%error, "history maintenance deferred"),
-            Ok(0) => (),
-            Ok(removed) => {
-                tracing::info!(removed, "pruned expired history");
-                // Additional backlog may remain. Yield between writer turns.
+            Ok((0, false)) => (),
+            Ok((removed, _)) => {
+                if removed > 0 {
+                    tracing::info!(removed, "pruned expired history");
+                }
+                // Yield between bounded scan or writer turns.
                 pause = Duration::from_millis(100);
             }
         }
     }
 }
 
-async fn maintain_once(backend: Backend, reader: &ReadApplication, keep: u64) -> Result<u64> {
+async fn maintain_once(
+    backend: Backend,
+    reader: &ReadApplication,
+    minimum: u64,
+    window: &mut Option<HistoryWindow>,
+) -> Result<(u64, bool)> {
+    let mut scanning = false;
+    if let Some(mut current) = *window {
+        let source = backend.clone();
+        let (updated, more) = tokio::task::spawn_blocking(move || {
+            let more = current.advance(source.store())?;
+            Ok::<_, anyhow::Error>((current, more))
+        })
+        .await??;
+        *window = Some(updated);
+        scanning = more;
+    }
     let policy = RetentionPolicy::read(reader).await?;
-    tokio::task::spawn_blocking(move || backend.store().prune_batch(keep, policy)).await?
+    let keep = window.map_or(minimum, |w| w.keep_for(policy.height, minimum));
+    let removed =
+        tokio::task::spawn_blocking(move || backend.store().prune_batch(keep, policy)).await??;
+    Ok((removed, scanning))
 }
 
 impl Store {
@@ -130,11 +245,72 @@ fn append_keys(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::sealed;
+    use crate::store::tests::{decided, policy, validator_history};
+
     #[test]
     fn one_large_block_can_always_make_progress() {
         assert!(fits_byte_budget(0, MAX_BATCH_BYTES + 1));
         assert!(fits_byte_budget(1, MAX_BATCH_BYTES - 1));
         assert!(!fits_byte_budget(1, MAX_BATCH_BYTES));
         assert!(!fits_byte_budget(MAX_BATCH_BYTES + 1, 1));
+    }
+
+    #[test]
+    fn history_budget_resumes_across_batches_without_recounting_the_tail() {
+        let mut window = HistoryWindow::new(1_000_000_000);
+        // Each row fills a scan pass. Four exactly fit the configured GB.
+        let row = |_| Ok(250_000_000);
+        for _ in 0..3 {
+            assert!(window.measure(4, row).unwrap());
+            assert_eq!(window.keep_for(4, 2), 4);
+        }
+        assert!(!window.measure(4, row).unwrap());
+        assert!(!window.measure(4, |_| panic!("already measured")).unwrap());
+        assert!(window.measure(5, row).unwrap());
+        assert_eq!(window.keep_for(5, 2), 5);
+        assert!(!window.measure(5, row).unwrap());
+        assert_eq!(window.keep_for(5, 2), 4);
+        // Unmeasured blocks cannot move the planned cutoff.
+        assert_eq!(window.keep_for(8, 2), 7);
+    }
+
+    #[test]
+    fn history_budget_counts_committed_rows_and_prunes_only_the_excess() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, state) = validator_history(dir.path(), 6);
+        let size = |h| sealed(&store.block(h).unwrap().unwrap()).len() as u64;
+        let total = (1..=6).map(size).sum::<u64>();
+        let mut exact = HistoryWindow::new(total);
+        assert!(!exact.advance(&store).unwrap());
+        assert_eq!(exact.keep_for(6, 2), 6);
+        let mut window = HistoryWindow::new(total - size(1) - 1);
+        assert!(!window.advance(&store).unwrap());
+        let prune = |minimum, indexed, age| {
+            store
+                .prune_batch(window.keep_for(6, minimum), policy(&state, indexed, age))
+                .unwrap()
+        };
+        assert_eq!(prune(2, None, 50), 0);
+        assert_eq!(prune(2, Some(0), 1), 0);
+        assert_eq!(prune(5, None, 1), 1);
+        assert_eq!(prune(2, Some(2), 1), 0);
+        assert_eq!(prune(2, None, 1), 1);
+        assert_eq!(prune(2, None, 1), 0);
+        assert_eq!(store.history_floor().unwrap(), 3);
+        assert!(store.transaction(&tx_hash(&[2])).unwrap().is_none());
+        assert!(store.transaction(&tx_hash(&[3])).unwrap().is_some());
+        let next = decided(7, 80, state.hash, vec![vec![7; 4096]]);
+        store.stage(&next, &[vec![7; 4096]]).unwrap();
+        assert!(!window.advance(&store).unwrap());
+        assert_eq!(window.keep_for(6, 2), 4);
+        store.complete(&state, &next, &[]).unwrap();
+        assert!(!window.advance(&store).unwrap());
+        assert_eq!(window.keep_for(7, 2), 2);
+        drop(store);
+        let store = Store::open(dir.path()).unwrap();
+        let mut restarted = HistoryWindow::new(total);
+        assert!(!restarted.advance(&store).unwrap());
+        assert_eq!(restarted.keep_for(7, 2), 2);
     }
 }
