@@ -6,6 +6,11 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 ## Unreleased
 
+### Added
+
+- Validators and replicas can set `retention.max_history_gb` to prune old
+  block and receipt history by size while preserving required history.
+
 ## 0.14.0 - 2026-12-28
 
 ### Added

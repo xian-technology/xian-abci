@@ -92,7 +92,7 @@ impl NodeConfig for EngineConfig {
 }
 
 pub async fn run(settings: Settings) -> Result<()> {
-    let retention = settings.retention.keep_blocks(settings.has_validator())?;
+    let retention = settings.retention.limits(settings.has_validator())?;
     let genesis = Genesis::read(&settings.genesis_path)?;
     let keys = settings.keys(genesis.validators.suite())?;
     let mut transport = settings.transport(&keys, &genesis)?;

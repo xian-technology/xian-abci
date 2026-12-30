@@ -126,8 +126,19 @@ block bodies, locally or from an appropriate archival source.
 By default, the node keeps all available history. The optional
 [`retention` policy](../malachite-node/README.md#automatic-retention)
 selects an automatic `validator` or `replica` profile with an explicit
-archive confirmation and a minimum number of retained blocks. An archive
-must independently retain the range users need for replay and recovery.
+archive confirmation. Specify a minimum retained count (`keep_blocks`),
+a best-effort budget in whole decimal GB (`max_history_gb`), or both.
+A budget protects at least two blocks and any larger configured minimum.
+An archive must independently retain the range users need for replay and
+recovery.
+
+The budget counts encoded block rows with receipts and checksums. The
+node rebuilds the count incrementally after each restart and tracks new
+commits. A scan pass processes at most 4,096 row sizes with a 16 MiB
+target, allowing one larger row. The scanner can propose a cutoff only
+from measured rows. Required evidence and index checkpoints take priority.
+Database file size includes reusable space and does not trigger deletion.
+Allow extra space for the transaction index and database overhead.
 
 For either pruning path, the application reports the committed height, time,
 block ID, state root, effective evidence limits and BDS status through
@@ -174,7 +185,7 @@ xian-malachite --config ./node.json prune-history --retain-from "$FIRST" --archi
 
 The preview checks checkpoint and cutoff eligibility. It reports the
 existing floor and `would_prune_blocks` without modifying the store. A
-manual cutoff is independent of the automatic count. The apply command
+manual cutoff is independent of both automatic limits. The apply command
 checks the current checkpoint again. It commits eligible removals before
 attempting file compaction. If compaction fails, inspect the floor before
 retrying. Never remove the signing journal or WAL to free space.

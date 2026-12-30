@@ -93,7 +93,7 @@ impl Settings {
         if let Some(tls) = &mut settings.peer_tls {
             tls.key = base.join(&tls.key);
         }
-        settings.retention.keep_blocks(settings.has_validator())?;
+        settings.retention.limits(settings.has_validator())?;
         settings.check_endpoints()?;
         Ok(settings)
     }
