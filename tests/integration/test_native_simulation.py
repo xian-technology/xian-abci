@@ -223,6 +223,8 @@ NAME_CALLS = [
     ("set_primary_name", {"name": "name0"}),
     ("set_records", {"name": "name0", "records": {"url": "xian.org"}}),
     ("renew_name", {"name": "name0"}),
+    ("renew_name", {"name": "name0", "forever": True}),
+    ("mint_name", {"name": "third", "forever": True}),
 ]
 
 
