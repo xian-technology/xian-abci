@@ -256,7 +256,7 @@ def test_quote_after_a_clock_starts_pays_for_the_next_block(
 
             nonces = iter(range(100))
             await chain.block([])
-            await send("currency", "approve", {"to": contract, "amount": 1000})
+            await send("currency", "approve", {"to": contract, "amount": 100_000})
             for call in setup:
                 await send(*call)
             for turn, (function, kwargs) in enumerate(calls):
