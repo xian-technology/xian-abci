@@ -661,7 +661,7 @@ pub(crate) mod tests {
         ValidatorSet::new(vec![Validator::new(private.public_key(), 1)]).unwrap()
     }
 
-    fn genesis() -> ChainState {
+    pub(super) fn genesis() -> ChainState {
         ChainState {
             domain: [3; 32],
             height: 0,

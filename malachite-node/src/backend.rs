@@ -879,7 +879,7 @@ async fn wait_for_read_publication(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::consensus::{BlockId, XianCodec};
     use malachitebft_app_channel::app::types::codec::Codec;
@@ -921,7 +921,7 @@ mod tests {
 
     /// A backend over a scripted application. Transactions are `<id><nonce>`
     /// from one sender; listed transactions fail their next check.
-    async fn scripted_backend(
+    pub(crate) async fn scripted_backend(
         invalid: Arc<std::sync::Mutex<Vec<u8>>>,
     ) -> (Backend, broadcast::Receiver<RelayTx>, tempfile::TempDir) {
         use crate::consensus::{PrivateKey, Validator, ValidatorSet, XianSigner};

@@ -20,6 +20,9 @@ const MAX_BATCH_BYTES: usize = 16 * 1024 * 1024;
 #[derive(Clone, Copy)]
 struct HistoryWindow {
     limit: u64,
+    // Only this task removes rows online. Track the actual floor separately
+    // from the target so a deferred prune is retried even at an idle head.
+    floor: u64,
     first: u64,
     last: u64,
     bytes: u64,
@@ -29,6 +32,7 @@ impl HistoryWindow {
     fn new(limit: u64) -> Self {
         Self {
             limit,
+            floor: 1,
             first: 1,
             last: 0,
             bytes: 0,
@@ -40,6 +44,25 @@ impl HistoryWindow {
         minimum.max(height.saturating_sub(self.first - 1))
     }
 
+    fn needs_policy(&self, head: u64, minimum: u64) -> bool {
+        self.first > self.floor && head.saturating_sub(self.floor) >= minimum
+    }
+
+    async fn scan(&mut self, source: Backend) -> Result<bool> {
+        let head = source.store().published_height();
+        if self.next_height(head).is_none() {
+            return Ok(false);
+        }
+        let mut current = *self;
+        let (updated, more) = tokio::task::spawn_blocking(move || {
+            let more = current.advance(source.store())?;
+            Ok::<_, anyhow::Error>((current, more))
+        })
+        .await??;
+        *self = updated;
+        Ok(more)
+    }
+
     // Read a bounded number of rows in a short-lived snapshot. Even a
     // partially measured window can only underestimate how much to remove.
     fn advance(&mut self, store: &Store) -> Result<bool> {
@@ -47,7 +70,8 @@ impl HistoryWindow {
         let read = store.0.begin_read()?;
         let blocks = read.open_table(BLOCKS)?;
         if self.last == 0 {
-            self.first = crate::store::history_floor(&blocks)?;
+            self.floor = crate::store::history_floor(&blocks)?;
+            self.first = self.floor;
             self.last = self.first - 1;
         }
         self.measure(head, |height| {
@@ -124,7 +148,13 @@ pub async fn maintain_history(
         if backend.store().published_height() <= keep {
             continue;
         }
-        let result = maintain_once(backend.clone(), &reader, keep, &mut window).await;
+        let result = maintain_once(
+            backend.clone(),
+            RetentionPolicy::read(&reader),
+            keep,
+            &mut window,
+        )
+        .await;
         match result {
             Err(error) => tracing::warn!(%error, "history maintenance deferred"),
             Ok((0, false)) => (),
@@ -141,25 +171,24 @@ pub async fn maintain_history(
 
 async fn maintain_once(
     backend: Backend,
-    reader: &ReadApplication,
+    policy: impl Future<Output = Result<RetentionPolicy>>,
     minimum: u64,
     window: &mut Option<HistoryWindow>,
 ) -> Result<(u64, bool)> {
     let mut scanning = false;
-    if let Some(mut current) = *window {
-        let source = backend.clone();
-        let (updated, more) = tokio::task::spawn_blocking(move || {
-            let more = current.advance(source.store())?;
-            Ok::<_, anyhow::Error>((current, more))
-        })
-        .await??;
-        *window = Some(updated);
-        scanning = more;
+    if let Some(current) = window {
+        scanning = current.scan(backend.clone()).await?;
+        if !current.needs_policy(backend.store().published_height(), minimum) {
+            return Ok((0, scanning));
+        }
     }
-    let policy = RetentionPolicy::read(reader).await?;
+    let policy = policy.await?;
     let keep = window.map_or(minimum, |w| w.keep_for(policy.height, minimum));
     let removed =
         tokio::task::spawn_blocking(move || backend.store().prune_batch(keep, policy)).await??;
+    if let Some(current) = window {
+        current.floor += removed;
+    }
     Ok((removed, scanning))
 }
 
@@ -247,6 +276,81 @@ mod tests {
     use super::*;
     use crate::store::sealed;
     use crate::store::tests::{decided, policy, validator_history};
+
+    #[tokio::test]
+    async fn history_budget_only_queries_policy_for_removable_rows() {
+        let (backend, _, _home) = crate::backend::tests::scripted_backend(Default::default()).await;
+        let unavailable = || async { anyhow::bail!("policy unavailable") };
+        let store = backend.store();
+        let mut state = crate::store::tests::genesis();
+        store.init(&state).unwrap();
+        for height in 1..=4 {
+            let block = decided(height, 10 + height * 10, state.hash, vec![]);
+            store.stage(&block, &[]).unwrap();
+            state = store.complete(&state, &block, &[]).unwrap();
+        }
+        let mut window = Some(HistoryWindow::new(1_000_000_000));
+        let pass = maintain_once(backend.clone(), unavailable(), 2, &mut window).await;
+        assert_eq!(pass.unwrap(), (0, false));
+
+        // A failed policy read must be retried even with no new commits.
+        let mut window = Some(HistoryWindow::new(1));
+        assert!(
+            maintain_once(backend.clone(), unavailable(), 2, &mut window)
+                .await
+                .is_err()
+        );
+        // Evidence, an unverified index and a lagging index can all defer work.
+        for (index, age, removed) in [
+            (None, 50, 0),
+            (Some(0), 1, 0),
+            (Some(2), 1, 1),
+            (None, 1, 1),
+        ] {
+            let read = async { Ok(policy(&state, index, age)) };
+            let pass = maintain_once(backend.clone(), read, 2, &mut window).await;
+            assert_eq!(pass.unwrap(), (removed, false));
+        }
+        assert_eq!(store.history_floor().unwrap(), 3);
+        // The configured minimum protects the rest, including after a restart.
+        for mut remaining in [window, Some(HistoryWindow::new(1))] {
+            let pass = maintain_once(backend.clone(), unavailable(), 2, &mut remaining).await;
+            assert_eq!(pass.unwrap(), (0, false));
+        }
+
+        // Count-only pruning still uses the policy and the same minimum.
+        let next = decided(5, 60, state.hash, vec![]);
+        store.stage(&next, &[]).unwrap();
+        let state = store.complete(&state, &next, &[]).unwrap();
+        let read = async { Ok(policy(&state, None, 1)) };
+        let pass = maintain_once(backend, read, 2, &mut None).await;
+        assert_eq!(pass.unwrap(), (1, false));
+    }
+
+    #[tokio::test]
+    async fn history_budget_restart_scans_multiple_batches_without_policy_reads() {
+        const ROWS: u64 = 8_193;
+        let (backend, _, _home) = crate::backend::tests::scripted_backend(Default::default()).await;
+        let store = backend.store();
+        // Only row lengths are measured. Populate three scan passes in one write.
+        let write = store.0.begin_write().unwrap();
+        let row = sealed(&decided(1, 20, None, vec![]));
+        {
+            let mut blocks = write.open_table(BLOCKS).unwrap();
+            for height in 1..=ROWS {
+                blocks.insert(height, row.as_slice()).unwrap();
+            }
+        }
+        write.commit().unwrap();
+        store.1.send_replace(ROWS);
+        let mut window = Some(HistoryWindow::new(ROWS * row.len() as u64));
+        for more in [true, true, false, false] {
+            let read = async { panic!("no pruning candidate at or below budget") };
+            let pass = maintain_once(backend.clone(), read, 2, &mut window).await;
+            assert_eq!(pass.unwrap(), (0, more));
+        }
+        assert_eq!(window.unwrap().last, ROWS);
+    }
 
     #[test]
     fn one_large_block_can_always_make_progress() {
