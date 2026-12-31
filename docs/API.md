@@ -206,6 +206,12 @@ can contain slashes, as can the event name in `/events`. For `/state`,
 when the key or name itself ends in a segment that looks like a pagination
 option. Event consumers can use `after_id` in place of `offset`.
 
+Addresses can also contain slashes. The entire address after
+`/developer_rewards/` is the recipient key. For `/token_balances/`,
+append all three options, for example
+`/token_balances/team/limit=9/limit=100/offset=0/include_zero=false`,
+to read an address such as `team/limit=9` that ends in an option.
+
 Changes the chain makes itself (penalties, epoch rebalances, time records,
 patch and protocol-change records) have `origin_type` `system` and the hash
 `SYSTEM_<height>`.

@@ -1357,6 +1357,38 @@ def fallback(value: list[int]):
         status = await self.app.query(RequestQuery(path="/bds_status"))
         self.assertEqual(status.code, self.constants.OkCode)
 
+    async def test_token_balance_accounts_are_opaque_before_options(self):
+        self.app.bds_enabled = True
+        bds = self.app.bds = _FakeBDS()
+        for account, suffix, limit, offset, include_zero in (
+            ("team/treasury", "", 100, 0, False),
+            ("include_zero=yes", "", 100, 0, False),
+            ("team//treasury/", "/limit=3", 3, 0, False),
+            ("/team", "/offset=2", 100, 2, False),
+            ("team/treasury", "/include_zero=yes", 100, 0, True),
+            ("team/treasury", "/include_zero=1/offset=2/limit=3", 3, 2, True),
+            ("team/limit=8/offset=9", "/limit=3/offset=2/include_zero=true", 3, 2, True),
+            ("team/include_zero=true", "/limit=3/offset=2/include_zero=false", 3, 2, False),
+        ):
+            with self.subTest(account=account, suffix=suffix):
+                bds.get_token_balances = AsyncMock(return_value={"address": account})
+                path = f"/token_balances/{account}{suffix}"
+                response = await self.app.query(RequestQuery(path=path))
+                self.assertEqual(response.code, self.constants.OkCode)
+                self.assertEqual(response.key.decode(), account)
+                bds.get_token_balances.assert_awaited_once_with(
+                    account, limit, offset, include_zero=include_zero
+                )
+
+    async def test_developer_rewards_preserve_the_whole_recipient_key(self):
+        self.app.bds_enabled = True
+        self.app.bds = _FakeBDS()
+        for account in ("team/treasury", "/team//treasury/", "team/limit=3"):
+            with self.subTest(account=account):
+                response = await self.app.query(RequestQuery(path=f"/developer_rewards/{account}"))
+                self.assertEqual(response.code, self.constants.OkCode)
+                self.assertEqual(json.loads(response.value)["recipient_key"], account)
+
     async def test_state_queries_use_bds(self):
         self.app.bds_enabled = True
         self.app.bds = _FakeBDS()

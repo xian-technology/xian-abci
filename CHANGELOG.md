@@ -13,6 +13,9 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 ### Fixed
 
+- Token balance and developer reward queries preserve slashes in account
+  names. Previously a lookup for `team/treasury` could return data for
+  `team`.
 - An interrupted or failed application startup releases the LMDB store
   even if a supervisor retains the exception.
 - If installing an export's manifest fails, the previous snapshot archive

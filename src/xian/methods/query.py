@@ -103,16 +103,17 @@ _PAGE_OPTIONS = {
     "state_history": ("limit=", "offset="),
     "events": ("limit=", "offset=", "after_id="),
     "keys": ("limit=", "after=", "after_hex="),
+    "token_balances": ("limit=", "offset=", "include_zero="),
 }
 
 
 def _paged_path(path: str, route: str) -> tuple[list[str], dict[str, str]]:
-    # Only the last two segments can be pagination options. Supplying
-    # both disambiguates keys and names ending with an option-like segment.
+    # A full set of options disambiguates keys, names and accounts ending
+    # with an option-like segment. Balances have an extra include_zero flag.
     *parts, key = path.split("/", 2 if route == "events" else 1)
     options = _PAGE_OPTIONS[route]
     page = []
-    for _ in range(2):
+    for _ in range(3 if route == "token_balances" else 2):
         prefix, slash, option = key.rpartition("/")
         if not slash or not option.startswith(options):
             break
@@ -123,9 +124,9 @@ def _paged_path(path: str, route: str) -> tuple[list[str], dict[str, str]]:
 
 
 def _query_path_parts(path: str) -> tuple[list[str], dict[str, str]]:
-    # Storage keys and event names can contain slashes, including empty segments.
+    # Storage keys, event names and accounts can contain empty path segments.
     path = path.lstrip("/")
-    if path.startswith(("get/", "state_previous/")):
+    if path.startswith(("get/", "state_previous/", "developer_rewards/")):
         return path.split("/", 1), {}
     route, slash, _ = path.partition("/")
     if slash and route in _PAGE_OPTIONS:
