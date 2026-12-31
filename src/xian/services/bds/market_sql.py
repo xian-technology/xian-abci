@@ -178,7 +178,7 @@ def create_candle_api() -> str:
             ORDER BY bucket_start DESC
             LIMIT (SELECT page_limit FROM settings)
         ), page AS (
-            SELECT CASE WHEN count(*) = w.page_limit THEN min(b.bucket_start)
+            SELECT CASE WHEN count(b.bucket_start) = w.page_limit THEN min(b.bucket_start)
                         ELSE w.lower_bound END AS older_than,
                 coalesce(
                     array_agg(ROW(b.*)::dex_candle ORDER BY b.bucket_start)

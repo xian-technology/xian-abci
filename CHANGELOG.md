@@ -13,6 +13,8 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 ### Fixed
 
+- A candle query with `limit=1` keeps its cursor to older fills when
+  the newest window contains only swaps without a price.
 - Token balance and developer reward queries preserve slashes in account
   names. Previously a lookup for `team/treasury` could return data for
   `team`.

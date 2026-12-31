@@ -182,6 +182,9 @@ Event and contract-summary queries:
 - `/developer_rewards/<address>`
 - `/contract_summary/<name>`
 
+Candle pages cover bounded time windows. An empty page can still have
+older fills. Pass `next_before` as `end` until the cursor is null.
+
 The block writer assigns event IDs in receipt order, starting just above
 the highest committed event ID while holding the block projection lock.
 A rollback consumes no IDs, so a replay from fresh genesis preserves

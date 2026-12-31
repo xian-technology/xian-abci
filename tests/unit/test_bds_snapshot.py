@@ -17,6 +17,7 @@ from schedule_support import genesis_schedule, genesis_schedule_text
 from xian.node_setup import genesis_sha256
 from xian.services.bds import sql
 from xian.services.bds.bds import BDS, BdsHistoryError
+from xian.services.bds.candles import get_candle_source_spec
 from xian.services.bds.config import BdsConfig
 from xian.services.bds.payloads import BdsBlockPayload, BdsTransactionPayload
 from xian.services.bds.reindex import BdsReindexer
@@ -252,6 +253,48 @@ class BdsSnapshotRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             [(r["tx_hash"], r["event_index"]) for r in remaining], [("TX-2", 0), ("TX-2", 1)]
         )
+
+    async def test_empty_candle_window_keeps_cursor_to_older_fills(self):
+        await self.bds.initialize_storage(_chain_genesis(), reset=True)
+        source = get_candle_source_spec().with_contract("con_custom_pairs")
+        # A newer Swap without a price puts the fill outside the 24-hour window.
+        for height, amount_out in ((1, 6), (2, 0)):
+            payload = {
+                "sender": "alice",
+                "nonce": height,
+                "contract": source.contract,
+                "function": "swap",
+            }
+            event = {
+                "contract": source.contract,
+                "event": "Swap",
+                "data_indexed": {"pair": 7},
+                "data": {"amount0In": 2, "amount1Out": amount_out},
+            }
+            receipt = {
+                "hash": f"TX-{height}",
+                "status": 0,
+                "chi_used": 20,
+                "state": [],
+                "events": [event],
+            }
+            block = BdsBlockPayload(
+                block_meta={"height": height, "hash": f"BLOCK-{height}", "nanos": height},
+                app_hash=f"APP-{height}",
+                protocol=1,
+                block_time=datetime(2026, 1, height * 2, tzinfo=UTC),
+                transactions=[BdsTransactionPayload(0, {"payload": payload}, payload, receipt)],
+            )
+            self.assertTrue(await self.bds.persist_block(block))
+
+        page = await self.bds.get_dex_candles(7, source_spec=source, limit=1)
+        self.assertEqual(page["items"], [])
+        self.assertIsNotNone(page["next_before"])
+        older = await self.bds.get_dex_candles(
+            7, source_spec=source, limit=1, end_time=page["next_before"]
+        )
+        self.assertEqual([item["close"] for item in older["items"]], [3])
+        self.assertIsNone(older["next_before"])
 
     async def test_unreadable_retained_spool_does_not_replace_the_index_on_import(self):
         genesis = _chain_genesis()
