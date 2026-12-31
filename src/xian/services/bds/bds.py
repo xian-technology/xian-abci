@@ -405,7 +405,7 @@ class BDS:
         for path in self._pending_spool_files():
             payload = self._read_spool_file(path)
             blocks[path] = (
-                int(payload.block_meta["height"]),
+                payload.block_meta["height"],
                 payload.block_meta["hash"],
                 payload.app_hash,
             )
@@ -486,8 +486,8 @@ class BDS:
             return {**entry, "error": str(exc)}
         return {
             **entry,
-            "block_height": int(loaded_payload.block_meta["height"]),
-            "block_hash": str(loaded_payload.block_meta["hash"]),
+            "block_height": loaded_payload.block_meta["height"],
+            "block_hash": loaded_payload.block_meta["hash"],
             "block_time": utc_datetime(loaded_payload.block_time).isoformat(),
             "tx_count": len(loaded_payload.transactions),
             "state_patch_count": len(loaded_payload.state_patches),

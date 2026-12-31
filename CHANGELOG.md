@@ -17,6 +17,8 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
   contains slashes. Previously they looked up only the part before the first slash.
 - `/events` reads event names containing slashes or names like `after_id=17`
   without mistaking them for pagination options.
+- BDS reports malformed block metadata in leftover spool files without
+  losing the status page. Compaction leaves those files untouched.
 - An initialized node with a missing LMDB commit marker or an empty
   application hash refuses to restart. Restore matching stores or use
   certified recovery.

@@ -374,14 +374,28 @@ class BdsWorkerTests(unittest.IsolatedAsyncioTestCase):
             )
 
     async def test_status_names_a_leftover_spool_file_it_cannot_read(self):
-        old_format = {**_payload(12, "B").to_spool_dict(), "version": 3}
+        valid = _payload(12, "B").to_spool_dict()
+
+        def malformed_meta(**override):
+            return json.dumps({**valid, "block_meta": {**valid["block_meta"], **override}})
+
         for text, reason in [
             ("", "Expecting value"),
             ("\0" * 64, "Expecting value"),
             ("[]", "attribute"),
             ('{"version": 4, "protocol": 1}', "block_meta"),
-            (json.dumps({**old_format, "version": 4, "block_time": None}), "TypeError"),
-            (json.dumps(old_format), "unsupported BDS spool format version"),
+            (json.dumps({**valid, "block_time": None}), "TypeError"),
+            (json.dumps({**valid, "version": 3}), "unsupported BDS spool format version"),
+            (json.dumps({**valid, "block_meta": None}), "block_meta"),
+            (json.dumps({**valid, "block_meta": {"height": 12}}), "block_meta"),
+            (malformed_meta(height=True), "block_meta"),
+            (malformed_meta(height=0), "block_meta"),
+            (malformed_meta(hash=""), "block_meta"),
+            (malformed_meta(nanos=None), "block_meta"),
+            (json.dumps({**valid, "app_hash": None}), "app_hash"),
+            (json.dumps({**valid, "app_hash": 1}), "app_hash"),
+            (json.dumps({**valid, "app_hash": ""}), "app_hash"),
+            (json.dumps({**valid, "state_patches": None}), "state_patches"),
         ]:
             with self.subTest(text=text[:20]), TemporaryDirectory() as spool_dir:
                 bds = _RecordingBDS(spool_dir)

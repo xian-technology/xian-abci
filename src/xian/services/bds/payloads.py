@@ -27,6 +27,22 @@ def _protocol(value) -> int:
     return value
 
 
+def _spool_hash(value, field: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"invalid BDS spool {field}")
+    return value
+
+
+def _spool_metadata(raw) -> dict[str, Any]:
+    meta = decode_wire_numbers(raw)
+    if not isinstance(meta, dict) or type(meta.get("height")) is not int or meta["height"] < 1:
+        raise ValueError("invalid BDS spool block_meta.height")
+    _spool_hash(meta.get("hash"), "block_meta.hash")
+    if type(meta.get("nanos")) is not int:
+        raise ValueError("invalid BDS spool block_meta.nanos")
+    return meta
+
+
 @dataclass(slots=True, frozen=True)
 class BdsBlockPayload:
     block_meta: dict[str, Any]
@@ -68,11 +84,14 @@ class BdsBlockPayload:
     def from_spool_dict(cls, data: dict[str, Any]) -> BdsBlockPayload:
         if data.get("version") != SPOOL_FORMAT_VERSION:
             raise ValueError("unsupported BDS spool format version")
+        patches = data.get("state_patches", [])
+        if not isinstance(patches, list):
+            raise ValueError("invalid BDS spool state_patches")
         return cls(
             protocol=_protocol(data.get("protocol")),
-            block_meta=decode_wire_numbers(data["block_meta"]),
+            block_meta=_spool_metadata(data["block_meta"]),
             block_time=datetime.fromisoformat(data["block_time"]),
-            app_hash=data["app_hash"],
+            app_hash=_spool_hash(data["app_hash"], "app_hash"),
             transactions=[
                 BdsTransactionPayload(
                     tx_index=tx["tx_index"],
@@ -82,7 +101,7 @@ class BdsBlockPayload:
                 )
                 for tx in data.get("transactions", [])
             ],
-            state_patches=decode_wire_numbers(data.get("state_patches", [])),
+            state_patches=decode_wire_numbers(patches),
             state_patch_hash=data.get("state_patch_hash"),
             system_receipt=decode_wire_numbers(data["system_receipt"]),
         )
