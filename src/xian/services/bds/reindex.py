@@ -193,13 +193,24 @@ def _indexed_receipt_fields(block_results: dict[str, Any]) -> list[tuple[int, st
     return [_receipt_fields(receipt) for receipt in block_results.get("txs_results") or []]
 
 
-def _system_receipt(block_results: dict[str, Any]) -> dict[str, Any] | None:
-    """What the chain itself changed in the block, or None if nothing."""
-    for event in block_results.get("finalize_block_events") or []:
-        if event["type"] == SYSTEM_RECEIPT_EVENT:
-            [attribute] = event["attributes"]
-            return decode_wire_numbers(loads_wire_json(attribute["value"]))
-    return None
+def _system_receipt_wire(block_results: dict[str, Any]) -> dict[str, Any] | None:
+    """Read the single optional system receipt without losing its numeric tags."""
+    events = block_results.get("finalize_block_events") or []
+    receipts = [event for event in events if event["type"] == SYSTEM_RECEIPT_EVENT]
+    match receipts:
+        case []:
+            return None
+        case [{"attributes": [{"key": "data", "value": str(text)}]}]:
+            match loads_wire_json(text):
+                case {"state": list(), "events": list()} as receipt:
+                    return receipt
+    raise ValueError("Invalid or duplicate RPC system receipt")
+
+
+def _system_receipt_identity(block_results: dict[str, Any]) -> str:
+    # Python equality collapses True, 1 and a decoded fixed-point one. Compare
+    # typed JSON instead, ignoring only whitespace and object member order.
+    return json.dumps(_system_receipt_wire(block_results), sort_keys=True)
 
 
 def _rpc_block_hash(block: dict[str, Any], height: int) -> str:
@@ -324,6 +335,7 @@ class BdsReindexer:
 
         next_height = max((indexed_height or 0) + 1, self.bds.first_height)
         _check_start_height(start_height, next_height)
+        await self._verify_caught_up_tip(status["indexed"], latest_height)
 
         resolved_end = latest_height if end_height is None else end_height
         resolved_end = min(resolved_end, latest_height)
@@ -334,6 +346,21 @@ class BdsReindexer:
             start_height=next_height,
             end_height=resolved_end,
         )
+
+    async def _verify_caught_up_tip(self, indexed: dict, latest_height: int) -> None:
+        # Appending a block checks its parent in the write transaction. At
+        # the source tip there is no next block to catch a divergent index.
+        height = indexed["indexed_height"]
+        if not height or height < latest_height:
+            return
+        if height > latest_height:
+            raise ValueError(f"BDS height {height} is ahead of the RPC source at {latest_height}")
+        expected = indexed["indexed_block_hash"], indexed["indexed_app_hash"]
+        for source in (self.block_source, self.trusted_block_source):
+            if source is None:
+                continue
+            if await read_finalized_checkpoint(source, height, self.chain_id) != expected:
+                raise ValueError(f"BDS tip disagrees with RPC block {height}")
 
     async def _latest_height(self) -> int:
         if self.archive_checkpoint_height is not None:
@@ -417,7 +444,7 @@ class BdsReindexer:
             if payload is not None:
                 transactions.append(payload)
 
-        system_receipt = _system_receipt(block_results)
+        system_receipt = decode_wire_numbers(_system_receipt_wire(block_results))
         patch_hash, applied_patches = self.state_patch_manager.build_applied_patches_for_block(
             height, system_receipt
         )
@@ -490,7 +517,7 @@ class BdsReindexer:
             raise ValueError(f"block {height} finalized app hash mismatch")
         if _indexed_receipt_fields(block_results) != _indexed_receipt_fields(trusted_results):
             raise ValueError(f"block {height} transaction receipt mismatch")
-        if _system_receipt(block_results) != _system_receipt(trusted_results):
+        if _system_receipt_identity(block_results) != _system_receipt_identity(trusted_results):
             raise ValueError(f"block {height} system receipt mismatch")
 
     @staticmethod

@@ -13,6 +13,12 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 ### Fixed
 
+- Manual BDS reindexing checks the stored block and application hashes
+  before reporting that the index has reached the RPC tip. An index
+  ahead of the selected source now reports an error.
+- BDS rejects malformed or duplicate system receipts. Comparison with
+  the local node now distinguishes boolean, integer and fixed-point
+  values in system changes.
 - Offline application snapshots retain the committed Malachite block ID
   when available. Previously even a matching consensus store could reject
   restored state because this ID was lost.

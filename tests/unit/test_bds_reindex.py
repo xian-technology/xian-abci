@@ -133,6 +133,54 @@ class BdsReindexerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(plan.end_height, 12)
         self.assertEqual(plan.total_blocks, 3)
 
+    async def test_caught_up_plan_requires_the_same_finalized_tip(self):
+        source, local = _FakeBlockSource(9), _FakeBlockSource(9)
+        for node in (source, local):
+            node.blocks[9] = {
+                "block_id": {"hash": "BLOCK-9"},
+                "block": {"header": {"chain_id": "test", "height": "9"}},
+            }
+            node.block_results_map[9] = {}
+        bds = _FakeBds()
+        indexed = {
+            "indexed_height": 9,
+            "indexed_block_hash": "BLOCK-9",
+            "indexed_app_hash": bytes(range(32)).hex().upper(),
+        }
+        bds.get_status = mock.AsyncMock(return_value={"indexed": indexed})
+        reader = BdsReindexer(
+            bds=bds,
+            block_source=source,
+            trusted_block_source=local,
+            state_patch_manager=_FakeStatePatchManager(),
+            chain_id="test",
+        )
+        self.assertEqual((await reader.build_plan()).total_blocks, 0)
+        with mock.patch.object(reader, "trusted_block_source", None):
+            self.assertEqual((await reader.build_plan()).total_blocks, 0)
+        for node in (source, local):
+            with (
+                mock.patch.dict(node.blocks[9]["block_id"], hash="OTHER"),
+                self.assertRaisesRegex(ValueError, "tip disagrees"),
+            ):
+                await reader.build_plan()
+        with (
+            mock.patch.dict(indexed, indexed_app_hash="OTHER"),
+            self.assertRaisesRegex(ValueError, "tip disagrees"),
+        ):
+            await reader.build_plan()
+        source._latest_height = 8
+        with self.assertRaisesRegex(ValueError, "ahead"):
+            await reader.build_plan()
+
+    async def test_empty_chain_needs_no_block_zero_checkpoint(self):
+        reader = BdsReindexer(
+            bds=_FakeBds(indexed_height=0),
+            block_source=_FakeBlockSource(latest_height=0),
+            state_patch_manager=_FakeStatePatchManager(),
+        )
+        self.assertEqual((await reader.build_plan()).total_blocks, 0)
+
     async def test_build_payload_reconstructs_block_transactions(self):
         amount = {"__fixed__": "9007199254740993.000000000000000000000000000001"}
         raw_units = {"__big_int__": str(2**256 + 1)}
@@ -311,6 +359,52 @@ class BdsReindexerTests(unittest.IsolatedAsyncioTestCase):
             invalid = {**valid, "txs_results": [{**receipt, field: value}]}
             with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, field):
                 BdsReindexer._verify_finalized_results(1, valid, invalid)
+
+    def test_trusted_system_changes_keep_wire_types_and_ignore_object_order(self):
+        def result(value, *, sorted_keys=False):
+            change = {"value": value, "key": "policy.enabled"}
+            receipt = {"state": [change], "events": []}
+            text = json.dumps(receipt, sort_keys=sorted_keys)
+            attribute = {"key": "data", "value": text}
+            return {
+                "app_hash": base64.b64encode(bytes(32)).decode(),
+                "finalize_block_events": [{"type": "SystemReceipt", "attributes": [attribute]}],
+            }
+
+        one = result(1)
+        BdsReindexer._verify_finalized_results(1, one, result(1, sorted_keys=True))
+        for value in (True, {"__fixed__": "1"}):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "system receipt"):
+                BdsReindexer._verify_finalized_results(1, result(value), one)
+
+    async def test_invalid_system_receipts_cannot_advance_index(self):
+        source = _FakeBlockSource()
+        source.blocks[1] = {
+            "block_id": {"hash": "BLOCK-1"},
+            "block": {"header": {"height": "1", "time": "2026-01-01T00:00:01Z"}},
+        }
+        bds = _FakeBds()
+        bds.persist_block = mock.AsyncMock(return_value=True)
+        reader = BdsReindexer(
+            bds=bds, block_source=source, state_patch_manager=_FakeStatePatchManager()
+        )
+
+        def event(receipt, key="data"):
+            attribute = {"key": key, "value": json.dumps(receipt)}
+            return {"type": "SystemReceipt", "attributes": [attribute]}
+
+        valid = {"state": [], "events": []}
+        for events in (
+            [event(valid), event(valid)],
+            [event(valid, "other")],
+            [event(None)],
+            [event({"state": [], "events": {}})],
+            [event({"state": {}, "events": []})],
+        ):
+            source.block_results_map[1] = {"finalize_block_events": events}
+            with self.subTest(events=events), self.assertRaisesRegex(ValueError, "system receipt"):
+                await reader.index_block(1)
+        bds.persist_block.assert_not_awaited()
 
     async def test_build_payload_rejects_noncanonical_block_transaction(self):
         tx = {
