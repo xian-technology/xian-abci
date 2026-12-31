@@ -35,6 +35,10 @@ def _normalize_latest_block(latest_block: object) -> dict:
     }
 
 
+def _latest_block_json(latest_block: dict) -> bytes:
+    return json.dumps(_normalize_latest_block(latest_block)).encode()
+
+
 def _write_latest_block_json(
     latest_block_path: Path,
     latest_block: dict,
@@ -45,15 +49,14 @@ def _write_latest_block_json(
     temp_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
+            mode="wb",
             dir=latest_block_path.parent,
             prefix=f".{latest_block_path.name}.",
             suffix=".tmp",
             delete=False,
         ) as temp_file:
             temp_path = Path(temp_file.name)
-            json.dump(_normalize_latest_block(latest_block), temp_file)
+            temp_file.write(_latest_block_json(latest_block))
             temp_file.flush()
             os.fsync(temp_file.fileno())
 
@@ -174,14 +177,16 @@ def reconcile_latest_block(raw_driver, storage_home: Path | None = None) -> dict
     """
     committed = get_committed_latest_block(raw_driver)
 
-    latest_block_path = _latest_block_path(storage_home)
+    # Compare the exact bytes we write. Coercing mirror fields to integers
+    # can conceal a corrupt height, and parsing an unbounded copy is needless.
+    expected = _latest_block_json(committed)
     try:
-        with open(latest_block_path, "r", encoding="utf-8") as latest_block_file:
-            mirrored = _normalize_latest_block(json.load(latest_block_file))
-    except (OSError, OverflowError, TypeError, ValueError):
+        with _latest_block_path(storage_home).open("rb") as latest_block_file:
+            mirrored = latest_block_file.read(len(expected) + 1)
+    except OSError:
         mirrored = None
 
-    if mirrored != committed:
+    if mirrored != expected:
         try_write_latest_block(committed, storage_home)
     return committed
 

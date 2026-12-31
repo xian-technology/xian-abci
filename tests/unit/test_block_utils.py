@@ -1,4 +1,5 @@
 import json
+import os
 import threading
 import time
 import unittest
@@ -187,11 +188,16 @@ class LatestBlockUtilsTests(unittest.TestCase):
         )
         driver.commit()
 
-        for content in ("null", "[]", '{"height": 1e999}'):
+        rounded = json.dumps({**committed_block, "height": 8.5})
+        trailing = json.dumps(committed_block) + "trailing bytes"
+        for content in ("null", "[]", '{"height": 1e999}', rounded, trailing):
             with self.subTest(content=content):
                 mirror.write_text(content, encoding="utf-8")
                 self.assertEqual(reconcile_latest_block(driver, storage_home), committed_block)
                 self.assertEqual(json.loads(mirror.read_text(encoding="utf-8")), committed_block)
+        with mirror.open("rb") as current:
+            self.assertEqual(reconcile_latest_block(driver, storage_home), committed_block)
+            self.assertEqual(mirror.stat().st_ino, os.fstat(current.fileno()).st_ino)
 
     def test_mirror_sync_failure_preserves_previous_file_without_leaving_temp_files(self):
         with TemporaryDirectory() as tmpdir:

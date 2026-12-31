@@ -22,6 +22,8 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 - An initialized node with a missing LMDB commit marker or an empty
   application hash refuses to restart. Restore matching stores or use
   certified recovery.
+- Restart and Info repair malformed latest-block JSON even when rounding
+  a fractional height would give the correct height.
 - Offline application snapshot imports and exports check the configured
   metadata limit before publishing a catalog entry or replacing state.
 - Offline application snapshot imports avoid a second scan of the same
