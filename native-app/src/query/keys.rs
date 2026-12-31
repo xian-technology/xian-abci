@@ -2,6 +2,27 @@
 //! whose suffix is ambiguous or contains path separators.
 use super::{Context, V, dict, int, text};
 
+/// Only two trailing options belong to the scan. Preserve every other slash.
+pub(super) fn path_parts(mut prefix: &str) -> Vec<&str> {
+    let mut parts = Vec::with_capacity(4);
+    for _ in 0..2 {
+        let Some((head, option)) = prefix.rsplit_once('/') else {
+            break;
+        };
+        if !matches!(
+            option.split_once('='),
+            Some(("limit" | "after" | "after_hex", _))
+        ) {
+            break;
+        }
+        parts.push(option);
+        prefix = head;
+    }
+    parts.extend([prefix, "keys"]);
+    parts.reverse();
+    parts
+}
+
 fn cursor(prefix: &str, after: &str) -> String {
     if after.starts_with(prefix) {
         return after.into();
@@ -45,7 +66,10 @@ fn suffix<'a>(prefix: &str, key: &'a str) -> &'a str {
 }
 
 pub(super) fn query(ctx: &Context<'_>) -> Result<V, String> {
-    let prefix = *ctx.parts.get(1).ok_or("")?;
+    let prefix = ctx.key;
+    if prefix.is_empty() {
+        return Err("A key scan requires a prefix.".into());
+    }
     let limit = ctx.bounded("limit", 100, 1, 200);
     let after = seek(ctx)?;
     let start = after.as_deref().unwrap_or(prefix);

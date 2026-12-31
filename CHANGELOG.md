@@ -13,6 +13,8 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 ### Fixed
 
+- `/keys` scans the full prefix, including any slashes, on both the Python
+  and native applications. Previously a slash could widen the scan.
 - Indexed state and history queries use the full key or prefix when it
   contains slashes. Previously they looked up only the part before the first slash.
 - `/events` reads event names containing slashes or names like `after_id=17`

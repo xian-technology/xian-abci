@@ -98,11 +98,19 @@ class QueryContractFailure(ValueError):
     """A bounded query cannot return a complete or valid contract result."""
 
 
-def _paged_path(path: str, *, events: bool) -> tuple[list[str], dict[str, str]]:
+_PAGE_OPTIONS = {
+    "state": ("limit=", "offset="),
+    "state_history": ("limit=", "offset="),
+    "events": ("limit=", "offset=", "after_id="),
+    "keys": ("limit=", "after=", "after_hex="),
+}
+
+
+def _paged_path(path: str, route: str) -> tuple[list[str], dict[str, str]]:
     # Only the last two segments can be pagination options. Supplying
     # both disambiguates keys and names ending with an option-like segment.
-    *parts, key = path.split("/", 2 if events else 1)
-    options = ("limit=", "offset=", "after_id=") if events else ("limit=", "offset=")
+    *parts, key = path.split("/", 2 if route == "events" else 1)
+    options = _PAGE_OPTIONS[route]
     page = []
     for _ in range(2):
         prefix, slash, option = key.rpartition("/")
@@ -119,10 +127,9 @@ def _query_path_parts(path: str) -> tuple[list[str], dict[str, str]]:
     path = path.lstrip("/")
     if path.startswith(("get/", "state_previous/")):
         return path.split("/", 1), {}
-    if path.startswith(("state/", "state_history/")):
-        return _paged_path(path, events=False)
-    if path.startswith("events/"):
-        return _paged_path(path, events=True)
+    route, slash, _ = path.partition("/")
+    if slash and route in _PAGE_OPTIONS:
+        return _paged_path(path, route)
     parts = [part for part in path.split("/") if part]
     return parts, _query_params(parts)
 
@@ -626,8 +633,10 @@ def _archive_id_cursor(params: dict[str, str], *, kind="Pending-unbond") -> int 
 
 
 def _resolve_keys_query(ctx: QueryContext) -> QueryResult:
-    prefix = ctx.path_parts[1]
-    params = _query_params(ctx.path_parts[2:])
+    prefix = ctx.key
+    if not prefix:
+        raise QueryContractFailure("A key scan requires a prefix.")
+    params = ctx.params
     limit = _bounded_int_param(
         params,
         "limit",

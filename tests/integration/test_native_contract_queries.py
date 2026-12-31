@@ -63,6 +63,25 @@ def archive(extra):
     return genesis
 
 
+def test_key_scans_with_slashes_keep_the_prefix_across_pages(tmp_path):
+    async def run():
+        prefix = "con_dex.orders:tags//雪/"
+        rows = {f"{prefix}a": 1, f"{prefix}b": 2, "con_dex.orders:tags/other": 3}
+        async with history(tmp_path, archive(rows)) as chain:
+            path = f"/keys/{prefix}/limit=1"
+            first = await chain.query(path)
+            assert first.key == prefix.encode()
+            page = json.loads(first.value)
+            assert page["items"] == ["a"]
+            second = await chain.query(f"{path}/after_hex={page['next_after_hex']}")
+            assert json.loads(second.value)["items"] == ["b"]
+            assert json.loads((await chain.query(f"/keys/{prefix}")).value)["items"] == ["a", "b"]
+            for empty in ("/keys", "/keys/", "/keys//limit=1"):
+                assert (await chain.query(empty)).code == 1
+
+    asyncio.run(run())
+
+
 def test_native_contract_archive_and_cursor_limits(tmp_path):
     async def run():
         rows = {f"con_archive_{n:03}.__source__": COUNTER for n in range(101)}

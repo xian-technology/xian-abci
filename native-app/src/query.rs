@@ -39,9 +39,12 @@ impl<'a> Context<'a> {
     fn new(app: &'a Replica, req: &'a RequestQuery) -> Self {
         let path = req.path.trim_start_matches('/');
         // Storage keys can contain literal slashes.
-        let parts: Vec<_> = match path.strip_prefix("get/") {
-            Some(key) => vec!["get", key],
-            None => path.split('/').filter(|s| !s.is_empty()).collect(),
+        let parts: Vec<_> = if let Some(key) = path.strip_prefix("get/") {
+            vec!["get", key]
+        } else if let Some(prefix) = path.strip_prefix("keys/") {
+            keys::path_parts(prefix)
+        } else {
+            path.split('/').filter(|s| !s.is_empty()).collect()
         };
         let route = parts.first().copied().unwrap_or_default();
         let key = parts.get(1).copied().unwrap_or_default();

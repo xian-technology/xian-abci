@@ -44,6 +44,10 @@ Pass `next_after_hex` back as `after_hex` with the same prefix to continue a
 key scan. This cursor encodes the full UTF-8 storage key as hex, including
 any `/` and `%` characters. The last page returns `null`. Existing callers
 can continue passing a literal path-safe `next_after` value as `after`.
+The prefix itself can contain slashes, including consecutive or trailing
+slashes. Only the last two segments can be pagination options. For a prefix
+ending in an option such as `/limit=9`, request the first page with
+`/limit=100/after=` and subsequent pages with `/limit=100/after_hex=<cursor>`.
 
 ### Committed Evidence Policy
 

@@ -603,6 +603,25 @@ class TestQuery(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(items, ["", " padded ", prefix, "set:other", "z:final"])
         self.assertFalse(payload["has_more"])
 
+    async def test_keys_query_only_scans_the_requested_slash_prefix(self):
+        prefix = "paging.hash:tag//雪/limit=9"
+        driver = self.app.client.raw_driver
+        driver.set(f"{prefix}:a", 1)
+        driver.set(f"{prefix}:b", 2)
+        driver.set("paging.hash:tag/other", 3)
+        driver.commit()
+        for after, expected in (("", ["a"]), ("a", ["b"])):
+            path = f"/keys/{prefix}/after={after}/limit=1"
+            response = await self.app.query(RequestQuery(path=path))
+            payload = json.loads(response.value)
+            self.assertEqual(payload["prefix"], prefix)
+            self.assertEqual(payload["items"], expected)
+
+    async def test_keys_query_requires_a_prefix(self):
+        response = await self.app.query(RequestQuery(path="/keys//limit=1"))
+        self.assertEqual(response.code, self.constants.ErrorCode)
+        self.assertIn("requires a prefix", response.log)
+
     async def test_keys_query_hex_cursor_round_trips_path_characters(self):
         prefix = "paging.hash"
         suffixes = ["a%2Fb", "a/b", "a/雪/", "done"]
