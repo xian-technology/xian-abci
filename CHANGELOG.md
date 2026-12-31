@@ -13,6 +13,8 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 ### Fixed
 
+- An interrupted or failed application startup releases the LMDB store
+  even if a supervisor retains the exception.
 - If installing an export's manifest fails, the previous snapshot archive
   stays paired with its manifest. A new export leaves no orphan archive.
 - Application snapshot imports and restarts check the stored submission

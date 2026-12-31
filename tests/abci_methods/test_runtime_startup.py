@@ -3,6 +3,7 @@ import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+from contracting.storage.lmdb_environment import DEFAULT_ENVIRONMENT_POOL
 
 from xian.runtime_features import RuntimeFeatureUnsupportedError
 from xian.utils.block import (
@@ -103,6 +104,20 @@ def test_a_genesis_fee_policy_the_node_cannot_read_fails_the_start(node_constant
 
     # A supervisor reads status 0 as an intended stop.
     assert stopped.value.code == 1
+    # A supervisor retaining this traceback must not retain an open store.
+    assert DEFAULT_ENVIRONMENT_POOL.ref_count(node_constants.STORAGE_HOME / "lmdb") == 0
+
+
+@pytest.mark.usefixtures("node_fixture")
+def test_interrupted_start_releases_the_checkpoint_for_retry(node_constants):
+    with (
+        patch.object(Xian, "_configure_transaction_processing", side_effect=KeyboardInterrupt),
+        pytest.raises(KeyboardInterrupt) as stopped,
+    ):
+        Xian(node_constants)
+
+    assert stopped.value is not None
+    assert DEFAULT_ENVIRONMENT_POOL.ref_count(node_constants.STORAGE_HOME / "lmdb") == 0
 
 
 class RuntimeFeatureGateTests(unittest.TestCase):

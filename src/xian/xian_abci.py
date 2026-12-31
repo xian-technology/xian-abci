@@ -156,6 +156,17 @@ class Xian:
             storage_home=constants.STORAGE_HOME,
             submission_filename=None,
         )
+        try:
+            self._initialize_runtime(genesis_accounts)
+        except BaseException:
+            # Startup can exit through SystemExit or be interrupted. A retained
+            # exception must not leave the application store open.
+            self.client.close()
+            raise
+
+    def _initialize_runtime(self, genesis_accounts):
+        constants = self.constants
+        xian_config = self.xian_config
         self._initialize_client_state(genesis_accounts)
         latest = reconcile_latest_block(
             self.client.raw_driver,
@@ -172,13 +183,9 @@ class Xian:
         self.runtime_features = self.runtime_feature_resolution.features
         _require_runtime_feature_support(self.runtime_features)
         self.state_root_cache = StateRootCache.from_driver(self.client.raw_driver)
-        try:
-            malachite_application.validate_committed_state(
-                latest, self.state_root_cache.root_hash, self.genesis
-            )
-        except ValueError:
-            self.client.close()
-            raise
+        malachite_application.validate_committed_state(
+            latest, self.state_root_cache.root_hash, self.genesis
+        )
         self.chain_id = self.genesis.get("chain_id", None)
         if self.chain_id is None:
             raise ValueError("No value set for 'chain_id' in genesis block")
@@ -298,21 +305,15 @@ class Xian:
         from xian.matrict import persisted_profile
 
         driver = self.client.raw_driver
-        try:
-            persisted_profile(driver, self.genesis)
-            validate_persisted_account_policy(
-                driver, genesis_accounts, self.constants.LATEST_BLOCK_KEY
-            )
-            validate_committed_evidence_policy(driver)
-            # A local helper is only for pre-InitChain use. Never let a restart
-            # install it over committed state before checking the state root.
-            if driver.value_from_disk(self.constants.LATEST_BLOCK_KEY) is not None:
-                malachite_application.validate_checkpoint_submission(driver.value_from_disk)
-            elif self.client.submission_contract is None:
-                self.client.set_submission_contract(filename=BUILTIN_SUBMISSION_SOURCE_PATH)
-        except Exception:
-            self.client.close()
-            raise
+        persisted_profile(driver, self.genesis)
+        validate_persisted_account_policy(driver, genesis_accounts, self.constants.LATEST_BLOCK_KEY)
+        validate_committed_evidence_policy(driver)
+        # A local helper is only for pre-InitChain use. Never let a restart
+        # install it over committed state before checking the state root.
+        if driver.value_from_disk(self.constants.LATEST_BLOCK_KEY) is not None:
+            malachite_application.validate_checkpoint_submission(driver.value_from_disk)
+        elif self.client.submission_contract is None:
+            self.client.set_submission_contract(filename=BUILTIN_SUBMISSION_SOURCE_PATH)
 
     def _configure_transaction_processing(self, xian_config):
         self.max_tx_bytes = DEFAULT_MAX_TX_BYTES
