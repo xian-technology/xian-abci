@@ -1380,6 +1380,23 @@ def fallback(value: list[int]):
                     account, limit, offset, include_zero=include_zero
                 )
 
+    async def test_sender_history_uses_the_whole_address_before_pagination(self):
+        self.app.bds_enabled = True
+        self.app.bds = bds = _FakeBDS()
+        for account, suffix, page in (
+            ("sys/treasury", "", (100, 0)),
+            ("/sys//treasury/", "/limit=3", (3, 0)),
+            ("sys/limit=9", "/offset=1/limit=3", (3, 1)),
+            ("sys/offset=2", "/limit=3/offset=1", (3, 1)),
+        ):
+            with self.subTest(account=account):
+                bds.get_txs_by_sender = AsyncMock(return_value=[])
+                path = f"/txs_by_sender/{account}{suffix}"
+                response = await self.app.query(RequestQuery(path=path))
+                self.assertEqual(response.code, self.constants.OkCode)
+                self.assertEqual(response.key.decode(), account)
+                bds.get_txs_by_sender.assert_awaited_once_with(account, *page)
+
     async def test_developer_rewards_preserve_the_whole_recipient_key(self):
         self.app.bds_enabled = True
         self.app.bds = _FakeBDS()

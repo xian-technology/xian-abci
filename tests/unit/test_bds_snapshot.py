@@ -407,6 +407,11 @@ class BdsSnapshotRecoveryTests(unittest.IsolatedAsyncioTestCase):
             page = await self.bds.get_events("currency", "Transfer", after_id=cursor)
             self.assertEqual([r["id"] for r in page], [cursor + 1, cursor + 2])
 
+    async def test_address_with_a_zero_byte_has_no_sender_history(self):
+        await self.bds.initialize_storage(_chain_genesis(), reset=True)
+        self.assertTrue(await self.bds.get_txs_by_sender("sys"))
+        self.assertEqual(await self.bds.get_txs_by_sender("sys\0reserve"), [])
+
     async def test_control_characters_round_trip_in_postgres_history_and_filters(self):
         await self.bds.initialize_storage(_chain_genesis(), reset=True)
         keys = ["\0", "\x010", "\x011", r"\u0000", r"\u00010", "\\\0"]

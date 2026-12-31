@@ -13,6 +13,9 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 ### Fixed
 
+- Sender history on the dashboard and in both SDKs now matches the entire
+  account name. An address such as `sys/treasury` could show transactions
+  from `sys`, and addresses containing a zero byte could fail to load.
 - A failed LMDB read in the Python application no longer rejects a valid
   submission or frees a pending nonce. Affected queue entries wait for the
   next recheck. Invalid transactions in the same batch still leave the queue.

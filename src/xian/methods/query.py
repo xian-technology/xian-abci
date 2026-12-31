@@ -104,6 +104,7 @@ _PAGE_OPTIONS = {
     "events": ("limit=", "offset=", "after_id="),
     "keys": ("limit=", "after=", "after_hex="),
     "token_balances": ("limit=", "offset=", "include_zero="),
+    "txs_by_sender": ("limit=", "offset="),
 }
 
 

@@ -1493,6 +1493,9 @@ class BDS:
         return [projected_row(row) for row in rows]
 
     async def get_txs_by_sender(self, sender: str, limit: int = 100, offset: int = 0):
+        # A balance recipient can contain NUL. The raw TEXT sender cannot.
+        if "\0" in sender:
+            return []
         rows = await self.db.fetch(sql.select_transactions_by_sender(), [sender, limit, offset])
         return [projected_row(row) for row in rows]
 
