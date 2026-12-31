@@ -109,6 +109,8 @@ This file records the runtime properties that must hold before an
   state that was not committed, and startup must repair the compatibility JSON
   mirror from the authoritative LMDB commit marker after a crash. Mirror I/O
   failure must be logged but must not invalidate an authoritative LMDB commit.
+  Once the fee policy is installed, a missing marker or empty application
+  hash must stop startup before the application can accept another InitChain.
 - Fee-accounting balance writes may still apply on failure when the runtime
   policy intentionally charges failed execution, but they must remain
   deterministic across nodes and runtimes.

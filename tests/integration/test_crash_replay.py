@@ -112,6 +112,38 @@ def test_a_node_killed_after_init_chain_runs_init_chain_again(tmp_path, referenc
     assert asyncio.run(_init_chain_twice(tmp_path)) == reference
 
 
+@pytest.mark.parametrize("damage", ["missing", "empty_hash", "missing_hash"])
+def test_restart_refuses_damaged_marker_in_initialized_state(tmp_path, damage):
+    async def run():
+        node = await AbciNode(node_constants(tmp_path, local_genesis())).start()
+        try:
+            await node.init_chain()
+            await node.finalize_block(1, _blocks()[0])
+            await node.commit()
+            driver = node.app.client.raw_driver
+            key = node.constants.LATEST_BLOCK_KEY
+            marker = driver.value_from_disk(key)
+            assert marker["height"] == 1
+            if damage == "missing":
+                marker = None
+            elif damage == "empty_hash":
+                marker["hash"] = ""
+            else:
+                del marker["hash"]
+            driver.set(key, marker)
+            driver.commit()
+            await node.stop()
+            # A damaged store must never look ready for another InitChain,
+            # even if the compatibility JSON still has the right checkpoint.
+            with pytest.raises(ValueError, match="committed Malachite block marker"):
+                await node.start()
+        finally:
+            if node.app is not None:
+                await node.stop()
+
+    asyncio.run(run())
+
+
 def test_warm_admission_cache_preserves_exact_ordered_finalize_responses(tmp_path):
     blocks = _blocks()
 

@@ -312,15 +312,16 @@ def validate_committed_evidence_policy(driver) -> None:
 
     value = driver.value_from_disk(EVIDENCE_POLICY_KEY)
     marker = driver.value_from_disk(Constants.LATEST_BLOCK_KEY)
-    if value is None:
-        # Before InitChain, only the execution marker/local helpers may exist.
-        # Once genesis was applied, losing this key must never reset retention.
-        if marker is not None or driver.value_from_disk(FEE_POLICY_KEY) is not None:
-            raise ValueError("committed state is missing its evidence policy (__evidence_policy)")
+    # InitChain installs the fee policy and the marker atomically. Never let
+    # a missing marker or root make initialized state look ready for InitChain.
+    if marker is None and driver.value_from_disk(FEE_POLICY_KEY) is None:
         return
+    if value is None:
+        raise ValueError("committed state is missing its evidence policy (__evidence_policy)")
+    if not isinstance(marker, Mapping) or not marker.get("hash"):
+        raise ValueError("initialized state requires a committed Malachite block marker")
     policy = EvidencePolicy.from_state(value)
-    if marker is not None:
-        policy.effective_limits(nanos=marker["nanos"], height=marker["height"])
+    policy.effective_limits(nanos=marker["nanos"], height=marker["height"])
     days = driver.value_from_disk(UNBONDING_PERIOD_KEY)
     if days is not None and required_evidence_duration(days) > policy.target_max_age_duration:
         raise ValueError("committed evidence policy target does not cover unbonding_period_days")
