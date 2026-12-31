@@ -131,6 +131,41 @@ class StateSnapshotTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), original)
             self.assertEqual(len(manager.list_snapshot_records()), 1)
 
+    def test_manifest_rename_failure_preserves_the_previous_archive_pair(self):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self._seed_state(home)
+        manager = StateSnapshotManager(storage_home=home, chain_id="local")
+        previous = Path(manager.export_snapshot()["output_path"])
+        manifest = manager._manifest_path(previous)
+        original = previous.read_bytes(), manifest.read_bytes()
+        with Driver(storage_home=home) as driver:
+            driver.set("demo.count", 8)
+            stage_latest_block(
+                driver, block_hash=compute_driver_state_root(driver), height=43, nanos=1
+            )
+            driver.commit()
+
+        rename = Path.replace
+
+        def fail_manifest_install(staged, destination):
+            if destination.name.endswith(".manifest.json"):
+                raise OSError("manifest rename failed")
+            return rename(staged, destination)
+
+        with patch.object(Path, "replace", fail_manifest_install):
+            with self.assertRaisesRegex(OSError, "manifest rename failed"):
+                manager.export_snapshot(output_path=previous, force=True)
+            self.assertEqual((previous.read_bytes(), manifest.read_bytes()), original)
+            fresh = home / "new.tar.gz"
+            with self.assertRaisesRegex(OSError, "manifest rename failed"):
+                manager.export_snapshot(output_path=fresh)
+            self.assertFalse(fresh.exists())
+
+        # Retrying on a filesystem without hard links must still work.
+        with patch.object(Path, "hardlink_to", side_effect=OSError("hard links unsupported")):
+            manager.export_snapshot(output_path=previous, force=True)
+        self.assertEqual([entry.height for entry in manager.list_snapshot_records()], [43])
+
     def test_metadata_limit_applies_before_export_replaces_an_archive(self):
         home = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self._seed_state(home)

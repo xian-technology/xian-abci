@@ -13,6 +13,8 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 ### Fixed
 
+- If installing an export's manifest fails, the previous snapshot archive
+  stays paired with its manifest. A new export leaves no orphan archive.
 - Application snapshot imports and restarts check the stored submission
   contract. A restart can no longer install a local copy into damaged
   committed state before reporting the failure.

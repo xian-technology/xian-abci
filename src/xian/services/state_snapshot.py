@@ -253,8 +253,25 @@ class StateSnapshotManager:
         manifest = (json.dumps(manifest_payload, sort_keys=True, indent=2) + "\n").encode()
         self.limits.check_size(len(manifest), self.limits.max_metadata_bytes, "manifest")
         staged_manifest.write_bytes(manifest)
+        # A forced export may replace an existing pair. Keep the old bytes
+        # in staging without copying a potentially large archive.
+        previous = staged_archive.with_name(staged_archive.name + ".previous")
+        if archive_path.exists():
+            try:
+                previous.hardlink_to(archive_path)
+            except OSError:
+                # External backup volumes may lack hard links. Apply the same
+                # size and free-space bounds as for an incoming archive.
+                self.limits.stage_archive(archive_path, previous)
         staged_archive.replace(archive_path)
-        staged_manifest.replace(manifest_path)
+        try:
+            staged_manifest.replace(manifest_path)
+        except OSError:
+            if previous.exists():
+                previous.replace(archive_path)
+            else:
+                archive_path.unlink()
+            raise
         return SnapshotRecord(
             path=archive_path,
             manifest_path=manifest_path,
