@@ -75,11 +75,14 @@ def _validate_expected_checkpoint(
     *,
     height: int | None,
     app_hash_hex: str | None,
+    block_id_hex: str | None,
 ) -> None:
     if height is not None and (type(height) is not int or int(exported_state["number"]) != height):
         raise ValueError("snapshot height does not match expected checkpoint")
     if app_hash_hex is not None and exported_state["hash"] != app_hash_hex:
         raise ValueError("snapshot app hash does not match expected checkpoint")
+    if block_id_hex is not None and exported_state.get("consensus_block_id") != block_id_hex:
+        raise ValueError("snapshot block ID does not match expected checkpoint")
 
 
 def _snapshot_schedule(exported_state: dict) -> dict:
@@ -101,6 +104,7 @@ def _checkpoint_metadata(exported_state: dict, chain_id: str) -> dict:
         "chain_id": chain_id,
         "height": int(exported_state["number"]),
         "app_hash": exported_state["hash"],
+        "consensus_block_id": exported_state.get("consensus_block_id"),
     }
 
 
@@ -382,6 +386,7 @@ class StateSnapshotManager:
         *,
         expected_height: int | None = None,
         expected_app_hash_hex: str | None = None,
+        expected_block_id_hex: str | None = None,
     ) -> dict[str, Any]:
         if not snapshot_path.exists():
             raise FileNotFoundError(f"snapshot not found: {snapshot_path}")
@@ -412,7 +417,10 @@ class StateSnapshotManager:
             exported_state_sha256 = _sha256_file(extract_dir / SNAPSHOT_STATE_FILENAME)
             _validate_archive_metadata(metadata, exported_state, self.chain_id)
             _validate_expected_checkpoint(
-                exported_state, height=expected_height, app_hash_hex=expected_app_hash_hex
+                exported_state,
+                height=expected_height,
+                app_hash_hex=expected_app_hash_hex,
+                block_id_hex=expected_block_id_hex,
             )
             prepared = prepare_state_import(
                 exported_state, reference_genesis=self.reference_genesis

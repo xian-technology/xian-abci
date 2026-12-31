@@ -3,13 +3,15 @@
 import asyncio
 
 import pytest
-from abci_node import AbciNode, local_genesis, node_constants
+from abci_node import FOUNDER, AbciNode, local_genesis, node_constants, signed_tx, validator_key
 from contracting.storage.driver import Driver
 from test_native_accounts import FOUNDER_ID, VALIDATOR_ID, genesis, record
 
+from abci.malachite.v1.types_pb2 import RequestInfo
 from xian.cli.state_snapshot import main
 from xian.fee_policy import CHI_MINIMUMS_KEY, CHI_RATE_KEY, FEE_POLICY_KEY
 from xian.services.state_snapshot import StateSnapshotManager
+from xian.state_export import prepare_state_import
 from xian.state_root import compute_driver_state_root
 from xian.utils.block import get_committed_latest_block, stage_latest_block
 
@@ -110,3 +112,50 @@ def test_restored_application_restarts_with_its_active_fee_settings(tmp_path, in
             await node.stop()
 
     asyncio.run(restart())
+
+
+def test_offline_import_preserves_committed_malachite_point(tmp_path, initial):
+    async def run():
+        source = node_constants(tmp_path / "source", initial)
+        node = await AbciNode(source).start()
+        try:
+            await node.init_chain()
+            tx = signed_tx(
+                FOUNDER, "currency", "transfer", {"amount": 1, "to": validator_key()}, nonce=0
+            )
+            await node.finalize_block(1, [tx])
+            await node.commit()
+            expected = await node.app.malachite_info(RequestInfo())
+            assert expected.committed_block_id
+        finally:
+            await node.stop()
+
+        path = tmp_path / "checkpoint.tar.gz"
+        assert main(["--home", str(source.NODE_HOME), "export", "--output-path", str(path)]) == 0
+        target, args = restore(tmp_path, initial, path)
+        assert main(args) == 0
+        node = await AbciNode(target).start()
+        try:
+            assert await node.app.malachite_info(RequestInfo()) == expected
+        finally:
+            await node.stop()
+
+        manager = StateSnapshotManager(
+            storage_home=target.STORAGE_HOME, chain_id=initial["chain_id"]
+        )
+        with pytest.raises(ValueError, match="block ID"):
+            manager.import_snapshot_archive(path, expected_block_id_hex="00" * 32)
+        manager.import_snapshot_archive(
+            path, expected_block_id_hex=expected.committed_block_id.hex()
+        )
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("height", "value"), [(0, "aa" * 32), (1, "aa" * 31), (1, None), (1, "GG" * 32)]
+)
+def test_bad_consensus_block_id_is_rejected(initial, height, value):
+    state = dict(initial["abci_genesis"], number=height, consensus_block_id=value)
+    with pytest.raises(ValueError, match="block ID"):
+        prepare_state_import(state)

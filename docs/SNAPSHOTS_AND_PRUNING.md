@@ -47,14 +47,19 @@ checks the fee settings and chi rate in the archive. They may have changed
 since genesis. A height-zero checkpoint must match the genesis application
 hash and timestamp.
 
-For standalone archival
-work without a configured genesis, supply an independently obtained height and
-application hash to `StateSnapshotManager.import_snapshot_archive`. Before
-restarting a node, ensure its consensus history matches the restored application
-checkpoint.
+A snapshot from a committed Malachite block retains its consensus block ID.
+Older archives without this field remain readable for standalone application
+work. They cannot establish a non-genesis Malachite checkpoint. The application
+hash alone cannot identify a block because different blocks can share it.
+
+Use only trusted archives. With `StateSnapshotManager.import_snapshot_archive`,
+supply an independently obtained `expected_height`, `expected_app_hash_hex`
+and, for a Malachite block, `expected_block_id_hex`. The offline CLI has no
+consensus store. When restarting a node, Malachite checks the restored height,
+timestamp, application hash and block ID against its own history.
 
 Offline imports compare the JSON types and values of the archive format,
-chain ID, height, application hash and execution schedule with the expected
+chain ID, height, application hash, block ID and execution schedule with the expected
 checkpoint. For example, a fractional height fails even if rounding it down
 would yield the expected height.
 

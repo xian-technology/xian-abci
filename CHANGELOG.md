@@ -13,6 +13,9 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 ### Fixed
 
+- Offline application snapshots retain the committed Malachite block ID
+  when available. Previously even a matching consensus store could reject
+  restored state because this ID was lost.
 - The Prometheus BDS refresh age now tracks the last successful status
   read. A failed refresh previously reset the age of the cached metrics.
 - Offline snapshot imports check the selected genesis, validator key type,

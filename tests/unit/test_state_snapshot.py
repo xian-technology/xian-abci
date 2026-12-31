@@ -249,6 +249,7 @@ class StateSnapshotTests(unittest.TestCase):
             ("chain_id", 42),
             ("execution_schedule", schedule),
             ("app_hash", "00" * 32),
+            ("consensus_block_id", "cd" * 32),
         ):
             with self.subTest(key=key):
                 document = value if key == "document" else {**metadata, key: value}
@@ -494,6 +495,7 @@ class StateSnapshotTests(unittest.TestCase):
                 {"expected_height": 43},
                 {"expected_height": 42.0},
                 {"expected_app_hash_hex": "cd" * 32},
+                {"expected_block_id_hex": "ab" * 32},
             ):
                 with (
                     self.subTest(checkpoint=checkpoint),

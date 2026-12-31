@@ -11,6 +11,7 @@ from xian_runtime_types.encoding import decode, encode
 from xian_vm_core import schedule_check_genesis
 
 from xian.account_registry import RegistryPolicy, validate_policy_change
+from xian.checkpoint_validation import canonical_hex
 from xian.constants import Constants
 from xian.evidence_policy import (
     EVIDENCE_POLICY_KEY,
@@ -147,6 +148,16 @@ def _signed_origin(founder_private_key: str, genesis: list[dict]) -> dict[str, s
     }
 
 
+def _checkpoint_block_id(record: dict, height: int) -> str | None:
+    # Older application-only exports have no consensus identifier. Never
+    # infer it from the application hash, which can repeat across blocks.
+    if "consensus_block_id" not in record:
+        return None
+    if height == 0:
+        raise ValueError("genesis cannot have a consensus block ID")
+    return canonical_hex(record["consensus_block_id"], "consensus block ID")
+
+
 def export_state(
     *,
     output_dir: Path,
@@ -170,6 +181,10 @@ def export_state(
         latest_block_nanos=latest_block["nanos"],
         storage_home=storage_home,
     )
+
+    block_id = _checkpoint_block_id(latest_block, latest_block["height"])
+    if block_id is not None:
+        exported_state["consensus_block_id"] = block_id
 
     output_path = output_dir / output_filename
     output_path.write_text(encode(exported_state, vm_profile=VM_EXECUTION_MODE), encoding="utf-8")
@@ -197,6 +212,7 @@ class PreparedStateImport:
     writes: dict[str, Any]
     height: int
     nanos: int
+    consensus_block_id: str | None
 
 
 def _validate_node_snapshot(
@@ -235,6 +251,7 @@ def prepare_state_import(
         writes=_import_state_writes(exported_state),
         height=height,
         nanos=evidence_checkpoint_nanos(exported_state, evidence_policy),
+        consensus_block_id=_checkpoint_block_id(exported_state, height),
     )
     if reference_genesis is not None:
         _validate_node_snapshot(prepared, accounts, reference_genesis)
@@ -267,6 +284,7 @@ def _commit_prepared_state(
             block_hash=prepared.state_root,
             height=prepared.height,
             nanos=prepared.nanos,
+            consensus_block_id=prepared.consensus_block_id,
         )
         # State and its authoritative commit marker must become visible together.
         # Info reconciles the JSON mirror from this marker after import/restart.
