@@ -12,8 +12,8 @@ from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
 import asyncpg
-
 from schedule_support import genesis_schedule, genesis_schedule_text
+
 from xian.node_setup import genesis_sha256
 from xian.services.bds import sql
 from xian.services.bds.bds import BDS, BdsHistoryError
@@ -35,9 +35,7 @@ def _chain_genesis(first_height=1):
     return {
         "chain_id": "test-chain",
         "initial_height": str(first_height),
-        "abci_genesis": {
-            "genesis": [{"key": "__execution_policy", "value": genesis_schedule()}]
-        },
+        "abci_genesis": {"genesis": [{"key": "__execution_policy", "value": genesis_schedule()}]},
     }
 
 
@@ -137,6 +135,9 @@ class _FakeBds:
 
     def clear_spool(self):
         self.clear_spool_count += 1
+
+    def validated_spool_blocks(self):
+        return {}
 
     async def compact_spool(self):
         return self.compact_result
@@ -251,6 +252,28 @@ class BdsSnapshotRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             [(r["tx_hash"], r["event_index"]) for r in remaining], [("TX-2", 0), ("TX-2", 1)]
         )
+
+    async def test_unreadable_retained_spool_does_not_replace_the_index_on_import(self):
+        genesis = _chain_genesis()
+        await self.bds.initialize_storage(genesis, reset=True)
+        archive = self.directory / "genesis.tar.gz"
+        await export_bds_snapshot(bds=self.bds, output_path=archive, genesis=genesis)
+        self.assertTrue(await self._append_transfers(1))
+        bad = self.bds.spool_dir / "pending.json"
+        bad.parent.mkdir(parents=True, exist_ok=True)
+        bad.write_text("unreadable")
+
+        with self.assertRaisesRegex(ValueError, "spool file"):
+            await import_bds_snapshot(
+                bds=self.bds,
+                snapshot_path=archive,
+                genesis=genesis,
+                expected_sha256=hashlib.sha256(archive.read_bytes()).hexdigest(),
+            )
+
+        self.assertEqual(await self.bds.db.fetchval("SELECT MAX(height) FROM blocks"), 1)
+        self.assertEqual(len(await self.bds.get_events("currency", "Transfer")), 2)
+        self.assertEqual(bad.read_text(), "unreadable")
 
     async def test_cursor_survives_genesis_and_nonempty_snapshot_restore(self):
         genesis = _chain_genesis()

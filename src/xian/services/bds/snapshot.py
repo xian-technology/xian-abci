@@ -476,6 +476,10 @@ async def import_bds_snapshot(
         )
 
         _preflight_snapshot(temp_root, metadata, bds.first_height)
+        if not clear_spool:
+            # An unreadable retained entry would make compaction fail after
+            # commit. Recheck at compaction before deleting any files.
+            bds.validated_spool_blocks()
 
         async with bds.db.acquire() as connection, connection.transaction():
             await bds.replace_schema(connection)

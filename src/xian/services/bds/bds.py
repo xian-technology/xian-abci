@@ -400,7 +400,7 @@ class BDS:
     def _next_expected_height(self) -> int:
         return max((self._indexed_height or 0) + 1, self.first_height)
 
-    def _validated_spool_blocks(self) -> dict[Path, tuple[int, str, str]]:
+    def validated_spool_blocks(self) -> dict[Path, tuple[int, str, str]]:
         blocks = {}
         for path in self._pending_spool_files():
             payload = self._read_spool_file(path)
@@ -412,7 +412,7 @@ class BDS:
         return blocks
 
     async def compact_spool(self) -> dict[str, Any]:
-        blocks = self._validated_spool_blocks()
+        blocks = self.validated_spool_blocks()
         indexed_height = await self.db.fetchval("SELECT MAX(height) FROM blocks")
         removed_files = 0
         removed_bytes = 0
@@ -468,7 +468,7 @@ class BDS:
         }
 
     async def _drain_available_spool(self) -> bool:
-        for path, (height, _, _) in self._validated_spool_blocks().items():
+        for path, (height, _, _) in self.validated_spool_blocks().items():
             expected = self._next_expected_height()
             if height < expected:
                 continue
