@@ -1399,6 +1399,29 @@ def fallback(value: list[int]):
                 self.assertEqual(response.code, self.constants.OkCode)
                 fetch.assert_awaited_once_with(full_key, *page)
 
+    async def test_event_names_are_opaque_before_pagination(self):
+        self.app.bds_enabled = True
+        bds = self.app.bds = _FakeBDS()
+        for event, suffix, limit, offset, cursor in (
+            ("Order/Placed", "", 100, 0, None),
+            ("Order//Placed/", "/limit=7", 7, 0, None),
+            ("Order/Placed", "/offset=3", 100, 3, None),
+            ("Order/Placed", "/after_id=6", 100, 0, 6),
+            ("Order/after_id=9", "/limit=7/offset=3", 7, 3, None),
+            ("Order/offset=9", "/after_id=6/limit=7", 7, 0, 6),
+            ("after_id=17", "/offset=3/limit=7", 7, 3, None),
+            ("limit=3", "", 100, 0, None),
+        ):
+            with self.subTest(event=event, suffix=suffix):
+                bds.get_events = AsyncMock(return_value=[{"event": event}])
+                path = f"/events/con_dex/{event}{suffix}"
+                response = await self.app.query(RequestQuery(path=path))
+                self.assertEqual(response.code, self.constants.OkCode)
+                self.assertEqual(json.loads(response.value), [{"event": event}])
+                bds.get_events.assert_awaited_once_with(
+                    "con_dex", event, limit, offset, after_id=cursor
+                )
+
     async def test_event_cursor_takes_precedence_over_offset(self):
         self.app.bds_enabled = True
         self.app.bds = _FakeBDS()

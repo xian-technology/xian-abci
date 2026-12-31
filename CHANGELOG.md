@@ -15,6 +15,8 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 - Indexed state and history queries use the full key or prefix when it
   contains slashes. Previously they looked up only the part before the first slash.
+- `/events` reads event names containing slashes or names like `after_id=17`
+  without mistaking them for pagination options.
 
 ## 0.14.0 - 2026-12-28
 

@@ -98,24 +98,33 @@ class QueryContractFailure(ValueError):
     """A bounded query cannot return a complete or valid contract result."""
 
 
-def _query_path_parts(path: str) -> list[str]:
-    # Storage keys can contain slashes, including empty segments.
+def _paged_path(path: str, *, events: bool) -> tuple[list[str], dict[str, str]]:
+    # Only the last two segments can be pagination options. Supplying
+    # both disambiguates keys and names ending with an option-like segment.
+    *parts, key = path.split("/", 2 if events else 1)
+    options = ("limit=", "offset=", "after_id=") if events else ("limit=", "offset=")
+    page = []
+    for _ in range(2):
+        prefix, slash, option = key.rpartition("/")
+        if not slash or not option.startswith(options):
+            break
+        page.append(option)
+        key = prefix
+    page.reverse()
+    return [*parts, key], _query_params(page)
+
+
+def _query_path_parts(path: str) -> tuple[list[str], dict[str, str]]:
+    # Storage keys and event names can contain slashes, including empty segments.
     path = path.lstrip("/")
     if path.startswith(("get/", "state_previous/")):
-        return path.split("/", 1)
+        return path.split("/", 1), {}
     if path.startswith(("state/", "state_history/")):
-        route, key = path.split("/", 1)
-        # Only the last two segments can be pagination options. Supplying
-        # both disambiguates keys that themselves end with /limit= or /offset=.
-        page = []
-        for _ in range(2):
-            prefix, slash, option = key.rpartition("/")
-            if not slash or not option.startswith(("limit=", "offset=")):
-                break
-            page.append(option)
-            key = prefix
-        return [route, key, *reversed(page)]
-    return [part for part in path.split("/") if part]
+        return _paged_path(path, events=False)
+    if path.startswith("events/"):
+        return _paged_path(path, events=True)
+    parts = [part for part in path.split("/") if part]
+    return parts, _query_params(parts)
 
 
 def _query_params(path_parts: list[str]) -> dict[str, str]:
@@ -1360,13 +1369,13 @@ async def _query_locked_state(self, req) -> ResponseQuery | tuple[int, str, str,
         return ResponseQuery(code=c.ErrorCode, height=height, log=refusal)
 
     logger.debug("Processing ABCI query")
-    path_parts = _query_path_parts(req.path)
+    path_parts, params = _query_path_parts(req.path)
     route = path_parts[0] if path_parts else ""
     key = path_parts[1] if len(path_parts) > 1 else ""
     ctx = QueryContext(
         app=self,
         path_parts=path_parts,
-        params=_query_params(path_parts),
+        params=params,
         route=route,
         key=key,
         data=req.data,

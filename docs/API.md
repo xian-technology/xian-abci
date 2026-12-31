@@ -197,9 +197,10 @@ Indexed state and token queries:
 - `/state_for_block/<height-or-hash>`
 
 The prefix in `/state` and the keys in `/state_previous` and `/state_history`
-can contain slashes. For `/state` and `/state_history`, append both
-`/limit=100/offset=0` options when the key itself ends in a segment that
-looks like a pagination option.
+can contain slashes, as can the event name in `/events`. For `/state`,
+`/state_history` and `/events`, append both `/limit=100/offset=0` options
+when the key or name itself ends in a segment that looks like a pagination
+option. Event consumers can use `after_id` in place of `offset`.
 
 Changes the chain makes itself (penalties, epoch rebalances, time records,
 patch and protocol-change records) have `origin_type` `system` and the hash
