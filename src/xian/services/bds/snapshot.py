@@ -380,6 +380,28 @@ def _safe_extract_snapshot(archive: tarfile.TarFile, destination: Path) -> None:
     archive.extractall(path=destination, filter="data")
 
 
+def _publish_archive(staged: Path, output: Path, force: bool) -> None:
+    if force:
+        if output.exists():
+            staged.chmod(output.stat().st_mode & 0o777)
+        staged.replace(output)
+        return
+
+    # Another export can finish while this one is reading the database.
+    try:
+        output.hardlink_to(staged)
+    except FileExistsError:
+        raise
+    except OSError:
+        # A backup volume may lack hard links. Reserve the name exclusively.
+        output.touch(exist_ok=False)
+        try:
+            staged.replace(output)
+        except OSError:
+            output.unlink(missing_ok=True)
+            raise
+
+
 async def export_bds_snapshot(
     *,
     bds: BDS,
@@ -436,13 +458,14 @@ async def export_bds_snapshot(
             encoding="utf-8",
         )
 
-        with tarfile.open(output_path, "w:gz") as archive:
-            archive.add(metadata_path, arcname="metadata.json")
-            for spec in TABLE_SPECS:
-                archive.add(
-                    temp_root / f"{spec.name}.jsonl",
-                    arcname=f"{spec.name}.jsonl",
-                )
+        with TemporaryDirectory(dir=output_path.parent) as archive_dir:
+            staged = Path(archive_dir) / output_path.name
+            with tarfile.open(staged, "w:gz") as archive:
+                archive.add(metadata_path, arcname="metadata.json")
+                for spec in TABLE_SPECS:
+                    name = f"{spec.name}.jsonl"
+                    archive.add(temp_root / name, arcname=name)
+            _publish_archive(staged, output_path, force)
 
     return {
         "output_path": str(output_path),

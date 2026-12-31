@@ -296,6 +296,78 @@ class BdsSnapshotRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([item["close"] for item in older["items"]], [3])
         self.assertIsNone(older["next_before"])
 
+    async def test_interrupted_export_keeps_the_last_complete_archive(self):
+        genesis = _chain_genesis()
+        await self.bds.initialize_storage(genesis, reset=True)
+        archive = self.directory / "latest.tar.gz"
+        await export_bds_snapshot(bds=self.bds, output_path=archive, genesis=genesis)
+        archive.chmod(0o600)
+        previous = archive.read_bytes()
+        self.assertTrue(await self._append_transfers(1))
+
+        with patch.object(tarfile.TarFile, "add", side_effect=OSError("disk full")):
+            for output, force in [(archive, True), (self.directory / "new.tar.gz", False)]:
+                with self.subTest(force=force), self.assertRaisesRegex(OSError, "disk full"):
+                    await export_bds_snapshot(
+                        bds=self.bds, output_path=output, genesis=genesis, force=force
+                    )
+
+        with self.subTest("replacement"):
+            self.assertEqual(archive.read_bytes(), previous)
+        with self.subTest("new archive"):
+            self.assertEqual(list(self.directory.iterdir()), [archive])
+        with self.assertRaises(FileExistsError):
+            await export_bds_snapshot(bds=self.bds, output_path=archive, genesis=genesis)
+        await export_bds_snapshot(bds=self.bds, output_path=archive, genesis=genesis, force=True)
+        self.assertEqual(archive.stat().st_mode & 0o777, 0o600)
+        with tarfile.open(archive) as snapshot:
+            metadata = json.load(snapshot.extractfile("metadata.json"))
+        self.assertEqual(metadata["indexed"]["indexed_height"], 1)
+
+    async def test_export_respects_a_concurrent_publisher_without_force(self):
+        genesis = _chain_genesis()
+        await self.bds.initialize_storage(genesis, reset=True)
+        archive = self.directory / "latest.tar.gz"
+        get_status = self.bds.get_status
+
+        async def another_export():
+            archive.write_bytes(b"published by another exporter")
+            return await get_status()
+
+        for hard_links in (True, False):
+            with self.subTest(hard_links=hard_links):
+                if not hard_links:
+                    self.enterContext(patch.object(Path, "hardlink_to", side_effect=OSError()))
+                with (
+                    patch.object(self.bds, "get_status", another_export),
+                    self.assertRaises(FileExistsError),
+                ):
+                    await export_bds_snapshot(bds=self.bds, output_path=archive, genesis=genesis)
+                self.assertEqual(archive.read_bytes(), b"published by another exporter")
+                archive.unlink()
+
+    async def test_export_handles_backup_volume_without_hard_links(self):
+        genesis = _chain_genesis()
+        await self.bds.initialize_storage(genesis, reset=True)
+        archive = self.directory / "latest.tar.gz"
+
+        def lost_destination(target):
+            target.unlink()
+            raise OSError("rename failed")
+
+        with patch.object(Path, "hardlink_to", side_effect=OSError("links unavailable")):
+            for failure in (OSError("rename failed"), lost_destination):
+                with (
+                    patch.object(Path, "replace", side_effect=failure),
+                    self.assertRaisesRegex(OSError, "rename failed"),
+                ):
+                    await export_bds_snapshot(bds=self.bds, output_path=archive, genesis=genesis)
+                self.assertFalse(archive.exists())
+            await export_bds_snapshot(bds=self.bds, output_path=archive, genesis=genesis)
+        with tarfile.open(archive) as snapshot:
+            metadata = json.load(snapshot.extractfile("metadata.json"))
+        self.assertEqual(metadata["indexed"]["indexed_height"], 0)
+
     async def test_unreadable_retained_spool_does_not_replace_the_index_on_import(self):
         genesis = _chain_genesis()
         await self.bds.initialize_storage(genesis, reset=True)

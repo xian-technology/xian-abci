@@ -97,6 +97,11 @@ uv run xian-bds-snapshot --home /path/to/node/app export --output-path ./xian-bd
 uv run xian-bds-snapshot --home /path/to/node/app import --input-path ./xian-bds-snapshot.tar.gz
 ```
 
+Export builds the compressed archive in a temporary directory beside the
+destination. Use `--force` to replace an existing file after compression
+finishes. Allow space for both archives during replacement. Without `--force`,
+export also refuses a file that appears while the database is being read.
+
 Use a separate index for each genesis. BDS stores the genesis SHA-256 in
 `bds_meta` in the same transaction as the initial balances. Startup, backfill
 and snapshot export require that digest to match the selected home, including

@@ -13,6 +13,8 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 ### Fixed
 
+- A failed BDS archive write preserves the previous snapshot. Export
+  also respects files created by another exporter unless you pass `--force`.
 - BDS startup checks for an existing index without counting every block
   twice. The full history continuity check still runs.
 - Malachite rechecks older pending transactions even while new submissions
