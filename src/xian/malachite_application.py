@@ -1,8 +1,10 @@
 """Validate the Malachite application handoff and its durable boundary."""
 
+import json
 from collections.abc import Sequence
 
-from xian_vm_core import schedule_check_genesis
+from contracting.storage.keys import XIAN_VM_V1_IR_KEY
+from xian_vm_core import schedule_check_genesis, validate_module_ir_json
 
 from abci.malachite.v1 import application_pb2 as wire
 from abci.malachite.v1.types_pb2 import RequestInitChain, ValidatorUpdate
@@ -13,7 +15,7 @@ from xian.evidence_policy import (
     evidence_checkpoint_height,
     genesis_time_nanos,
 )
-from xian.execution_policy import EXECUTION_POLICY_KEY, schedule_text
+from xian.execution_policy import EXECUTION_POLICY_KEY, VM_EXECUTION_MODE, schedule_text
 from xian.fee_policy import CHI_RATE_KEY, validated_chi_rate
 from xian.utils.block import (
     get_committed_latest_block,
@@ -89,6 +91,20 @@ def validate_genesis_checkpoint(root: bytes, nanos: int, genesis: dict) -> None:
         genesis["abci_genesis"]["hash"]
     ):
         raise ValueError("committed Malachite genesis disagrees with the genesis file")
+
+
+def validate_checkpoint_submission(read) -> None:
+    """Check that the node can open the checkpoint's own submission contract."""
+    ir = read(f"submission.{XIAN_VM_V1_IR_KEY}")
+    if not isinstance(ir, str):
+        raise ValueError("checkpoint requires submission contract IR")
+    try:
+        validate_module_ir_json(ir)
+    except ValueError as exc:
+        raise ValueError(f"invalid submission contract IR: {exc}") from exc
+    module = json.loads(ir)
+    if module["vm_profile"] != VM_EXECUTION_MODE or module["module_name"] != "submission":
+        raise ValueError("checkpoint has the wrong submission contract module or VM profile")
 
 
 def block_request_error(driver, req) -> str | None:

@@ -37,7 +37,7 @@ from xian.fee_policy import (
     validated_chi_rate,
 )
 from xian.genesis_builder import hash_state_changes
-from xian.malachite_application import validate_genesis_checkpoint
+from xian.malachite_application import validate_checkpoint_submission, validate_genesis_checkpoint
 from xian.matrict import validate_checkpoint_identity
 from xian.state_root import (
     compute_driver_state_root,
@@ -229,6 +229,7 @@ def _validate_node_snapshot(
     # Fees can change under governance. Check the effective records together.
     TxFeePolicy.from_chain_state(read(FEE_POLICY_KEY), read(CHI_MINIMUMS_KEY))
     validated_chi_rate(read(CHI_RATE_KEY))
+    validate_checkpoint_submission(read)
 
 
 def prepare_state_import(

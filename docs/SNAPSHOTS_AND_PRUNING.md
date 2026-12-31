@@ -43,9 +43,11 @@ stores it.
 Before publishing an archive to the catalog or replacing LMDB, nonces and the
 committed block marker, the offline CLI checks the pool capability and ID,
 validator key type and account policy against the selected genesis. It also
-checks the fee settings and chi rate in the archive. They may have changed
-since genesis. A height-zero checkpoint must match the genesis application
-hash and timestamp.
+checks the fee settings, chi rate and compiled submission contract in the
+archive. They may have changed since genesis. A height-zero checkpoint must
+match the genesis application hash and timestamp. If the submission contract
+is missing or damaged, restore a verified checkpoint. Restarting the
+application will not install a local copy over committed state.
 
 A snapshot from a committed Malachite block retains its consensus block ID.
 Older archives without this field remain readable for standalone application

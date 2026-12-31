@@ -4,12 +4,14 @@ import asyncio
 
 import pytest
 from abci_node import FOUNDER, AbciNode, local_genesis, node_constants, signed_tx, validator_key
+from contracting.artifacts import compile_contract_source
 from contracting.storage.driver import Driver
 from test_native_accounts import FOUNDER_ID, VALIDATOR_ID, genesis, record
 
 from abci.malachite.v1.types_pb2 import RequestInfo
 from xian.cli.state_snapshot import main
 from xian.fee_policy import CHI_MINIMUMS_KEY, CHI_RATE_KEY, FEE_POLICY_KEY
+from xian.malachite_application import validate_checkpoint_submission
 from xian.services.state_snapshot import StateSnapshotManager
 from xian.state_export import prepare_state_import
 from xian.state_root import compute_driver_state_root
@@ -62,6 +64,8 @@ def restore(root, initial, path):
         ({"currency.balances:other": 1}, 0, 0, "genesis"),
         ({}, 0, 1, "genesis"),
         ({"validators.consensus_key_type": "ml_dsa_65"}, 1, 0, "validator key type"),
+        ({"submission.__source__": None, "submission.__xian_ir_v1__": None}, 1, 0, "submission"),
+        ({"submission.__xian_ir_v1__": '{"vm_profile":"xian_vm_v2"}'}, 1, 0, "submission"),
         ({FEE_POLICY_KEY: None}, 1, 0, "fee policy"),
         ({CHI_MINIMUMS_KEY: None}, 1, 0, "chi"),
         ({CHI_MINIMUMS_KEY: {"min_tx_chi": 300000, "bytes_per_chi": 16}}, 1, 0, "chi"),
@@ -81,6 +85,43 @@ def test_offline_import_preserves_state_and_catalog_on_incompatible_snapshot(
         assert marker["height"] == 5
         assert bytes.fromhex(marker["hash"]) == compute_driver_state_root(driver)
     assert not list((constants.STORAGE_HOME / "snapshots").iterdir())
+
+
+@pytest.mark.parametrize(
+    ("name", "profile"),
+    [("con_other", "xian_vm_v2"), ("submission", "xian_vm_v1")],
+)
+def test_submission_checkpoint_requires_the_right_native_module(name, profile):
+    ir = compile_contract_source(
+        module_name=name, source="@export\ndef check():\n    return 17", vm_profile=profile
+    )["vm_ir_json"]
+    with pytest.raises(ValueError, match="wrong submission"):
+        validate_checkpoint_submission({"submission.__xian_ir_v1__": ir}.get)
+
+
+def test_restart_never_installs_a_local_contract_over_committed_state(tmp_path, initial):
+    constants = node_constants(tmp_path, initial)
+
+    async def initialize():
+        node = await AbciNode(constants).start()
+        try:
+            await node.init_chain()
+        finally:
+            await node.stop()
+
+    asyncio.run(initialize())
+    with Driver(storage_home=constants.STORAGE_HOME) as driver:
+        marker = get_committed_latest_block(driver)
+        driver.delete_contract("submission")
+        damaged_root = compute_driver_state_root(driver)
+        assert damaged_root.hex() != marker["hash"]
+
+    with pytest.raises(ValueError, match="submission|state root"):
+        asyncio.run(AbciNode(constants).start())
+    with Driver(storage_home=constants.STORAGE_HOME) as driver:
+        assert not driver.has_contract("submission")
+        assert get_committed_latest_block(driver) == marker
+        assert compute_driver_state_root(driver) == damaged_root
 
 
 def test_strict_home_rejects_snapshot_without_account_authorization(tmp_path):

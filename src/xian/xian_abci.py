@@ -43,7 +43,7 @@ def _require_runtime_feature_support(runtime_features: dict) -> None:
 _refuse_optimized_python()
 
 import xian_vm_core
-from contracting.local import ContractingClient
+from contracting.local import BUILTIN_SUBMISSION_SOURCE_PATH, ContractingClient
 from loguru import logger
 from xian_accounts import hybrid
 
@@ -154,18 +154,9 @@ class Xian:
         self.client = ContractingClient(
             vm_profile=VM_EXECUTION_MODE,
             storage_home=constants.STORAGE_HOME,
+            submission_filename=None,
         )
-        try:
-            from xian.matrict import persisted_profile
-
-            persisted_profile(self.client.raw_driver, self.genesis)
-            validate_persisted_account_policy(
-                self.client.raw_driver, genesis_accounts, constants.LATEST_BLOCK_KEY
-            )
-        except ValueError:
-            self.client.close()
-            raise
-        self._validate_client_evidence_policy()
+        self._initialize_client_state(genesis_accounts)
         latest = reconcile_latest_block(
             self.client.raw_driver,
             constants.STORAGE_HOME,
@@ -303,10 +294,23 @@ class Xian:
             ).warning("No local state patch bundle directory found")
             self.state_patch_manager.loaded = True
 
-    def _validate_client_evidence_policy(self):
+    def _initialize_client_state(self, genesis_accounts):
+        from xian.matrict import persisted_profile
+
+        driver = self.client.raw_driver
         try:
-            validate_committed_evidence_policy(self.client.raw_driver)
-        except ValueError:
+            persisted_profile(driver, self.genesis)
+            validate_persisted_account_policy(
+                driver, genesis_accounts, self.constants.LATEST_BLOCK_KEY
+            )
+            validate_committed_evidence_policy(driver)
+            # A local helper is only for pre-InitChain use. Never let a restart
+            # install it over committed state before checking the state root.
+            if driver.value_from_disk(self.constants.LATEST_BLOCK_KEY) is not None:
+                malachite_application.validate_checkpoint_submission(driver.value_from_disk)
+            elif self.client.submission_contract is None:
+                self.client.set_submission_contract(filename=BUILTIN_SUBMISSION_SOURCE_PATH)
+        except Exception:
             self.client.close()
             raise
 
