@@ -402,11 +402,10 @@ class MetricsService:
             self.last_bds_status = await self.app.bds.get_monitoring_status(
                 current_block_height=committed["height"], current_block_nanos=committed["nanos"]
             )
+            self.last_bds_refresh_at_unix = time()
             self.last_bds_refresh_success = True
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             logger.bind(**error_fields(exc)).warning("Failed to refresh BDS metrics snapshot")
             self.last_bds_refresh_success = False
-        finally:
-            self.last_bds_refresh_at_unix = time()

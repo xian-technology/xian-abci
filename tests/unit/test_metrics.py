@@ -3,7 +3,7 @@ from __future__ import annotations
 import unittest
 from dataclasses import dataclass
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from xian.metrics import MetricsConfig, MetricsService, XianMetricsCollector
 
@@ -35,6 +35,34 @@ class BdsMetricsRefreshTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(service.last_bds_status, status)
         self.assertTrue(service.last_bds_refresh_success)
+
+    async def test_failed_refresh_does_not_make_cached_bds_metrics_look_fresh(self):
+        read = AsyncMock(side_effect=[{"height_lag": 2}, TimeoutError(), {"height_lag": 0}])
+        app = SimpleNamespace(
+            chain_id="xian-local",
+            bds_enabled=True,
+            enable_tx_fee=True,
+            committed_block_meta=lambda: {"height": 10, "nanos": 123},
+            profiler=SimpleNamespace(snapshot=dict),
+            bds=SimpleNamespace(get_monitoring_status=read),
+        )
+        service = MetricsService(app, MetricsConfig())
+        sample = service.registry.get_sample_value
+
+        with patch("xian.metrics.time", return_value=100):
+            await service._refresh_bds_status_once()
+        with patch("xian.metrics.time", return_value=160):
+            await service._refresh_bds_status_once()
+            self.assertEqual(sample("xian_bds_metric", {"field": "refresh_success"}), 0)
+            self.assertEqual(sample("xian_bds_metric", {"field": "height_lag"}), 2)
+            self.assertEqual(sample("xian_bds_metric", {"field": "refresh_age_seconds"}), 60)
+            self.assertEqual(
+                sample("xian_metrics_exporter", {"field": "bds_refresh_age_seconds"}), 60
+            )
+            await service._refresh_bds_status_once()
+            self.assertEqual(sample("xian_bds_metric", {"field": "refresh_success"}), 1)
+            self.assertEqual(sample("xian_bds_metric", {"field": "height_lag"}), 0)
+            self.assertEqual(sample("xian_bds_metric", {"field": "refresh_age_seconds"}), 0)
 
 
 class BdsMetricsCollectorTests(unittest.TestCase):

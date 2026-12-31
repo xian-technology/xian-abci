@@ -13,6 +13,8 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 ### Fixed
 
+- The Prometheus BDS refresh age now tracks the last successful status
+  read. A failed refresh previously reset the age of the cached metrics.
 - Offline snapshot imports check the selected genesis, validator key type,
   account policy, fee settings and chi rate before replacing local state.
   Previously an incompatible archive could replace a working checkpoint
