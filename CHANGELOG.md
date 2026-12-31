@@ -19,6 +19,9 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
   without mistaking them for pagination options.
 - BDS reports malformed block metadata in leftover spool files without
   losing the status page. Compaction leaves those files untouched.
+- BDS rejects zero or negative `catchup_poll_seconds` values at startup to
+  prevent continuous polling. Use `catchup_enabled = false` to disable idle
+  polling and keep a positive interval for publication retries.
 - An initialized node with a missing LMDB commit marker or an empty
   application hash refuses to restart. Restore matching stores or use
   certified recovery.

@@ -44,6 +44,13 @@ class BdsConfig:
     spool_warn_bytes: int = 536_870_912
     disk_free_warn_bytes: int = 2_147_483_648
 
+    def __post_init__(self) -> None:
+        # Publication retries use this interval even when idle polling is off.
+        poll = finite_float(self.catchup_poll_seconds, name="bds.catchup_poll_seconds")
+        if poll <= 0:
+            raise ValueError("bds.catchup_poll_seconds must be positive")
+        object.__setattr__(self, "catchup_poll_seconds", poll)
+
     def read_password(self) -> str:
         """The password from ``password_file``; trailing newlines are not part
         of it (as for Postgres' POSTGRES_PASSWORD_FILE)."""
@@ -77,8 +84,4 @@ class BdsConfig:
             if name != "queue_max_size" and value not in ("", None)
         }
         validate_dsn(given.get("dsn"))
-        if "catchup_poll_seconds" in given:
-            given["catchup_poll_seconds"] = finite_float(
-                given["catchup_poll_seconds"], name="bds.catchup_poll_seconds"
-            )
         return cls(**given)

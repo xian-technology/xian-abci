@@ -86,6 +86,14 @@ def test_a_whole_number_of_seconds_is_a_number():
     assert config.catchup_poll_seconds == 2.0
 
 
+@pytest.mark.parametrize("poll", [0, -0.5])
+@pytest.mark.parametrize("enabled", [True, False])
+def test_bds_publication_retries_always_need_a_positive_interval(poll, enabled):
+    settings = {"catchup_enabled": enabled, "catchup_poll_seconds": poll}
+    with pytest.raises(ValueError, match=r"bds\.catchup_poll_seconds must be positive"):
+        validate_node_config({"bds": settings})
+
+
 def test_a_wrong_log_setting_is_named_before_the_log_opens(tmp_path):
     with pytest.raises(ValueError, match="^app_log_rotation_hours must be an integer$"):
         configure_logging(Constants(tmp_path / "node"), {"app_log_rotation_hours": "often"})
