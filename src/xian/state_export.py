@@ -208,7 +208,13 @@ def import_state(
     exported_state: dict[str, Any],
     storage_home: Path | None = None,
 ) -> dict[str, Any]:
-    prepared = prepare_state_import(exported_state)
+    return _commit_prepared_state(prepare_state_import(exported_state), storage_home)
+
+
+def _commit_prepared_state(
+    prepared: PreparedStateImport, storage_home: Path | None
+) -> dict[str, Any]:
+    """Install validated writes and check the destination root before committing."""
     resolved_storage_home = Path(storage_home) if storage_home else None
     # Existing state must be current state (never rewrite another format).
     persisted_schedule(resolved_storage_home or contracting_constants.STORAGE_HOME)

@@ -20,8 +20,8 @@ from xian.log_safety import error_fields
 from xian.matrict import validate_checkpoint_identity
 from xian.services.snapshot_limits import SnapshotArchiveReader, SnapshotLimits
 from xian.state_export import (
+    _commit_prepared_state,
     export_state,
-    import_state,
     load_exported_state,
     prepare_state_import,
 )
@@ -439,10 +439,7 @@ class StateSnapshotManager:
 
         # Artifact publication and staging cleanup finish before the durable
         # state replacement. A valid catalog entry is safe if the commit fails.
-        result = import_state(
-            exported_state=exported_state,
-            storage_home=self.storage_home,
-        )
+        result = _commit_prepared_state(prepared, self.storage_home)
         try:
             self._cleanup_existing_height(
                 height=imported_height,
