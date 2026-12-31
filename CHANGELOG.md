@@ -13,6 +13,8 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 ### Fixed
 
+- BDS startup checks for an existing index without counting every block
+  twice. The full history continuity check still runs.
 - Malachite rechecks older pending transactions even while new submissions
   arrive after every block. Previously a steady stream could leave an
   invalid transaction in the queue until it expired.

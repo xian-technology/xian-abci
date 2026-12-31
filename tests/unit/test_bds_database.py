@@ -29,27 +29,24 @@ class _FakePool:
 class BdsDatabaseTests(unittest.IsolatedAsyncioTestCase):
     async def test_has_entries_queries_allowlisted_table(self):
         db = DB(BdsConfig())
-        db.fetch = AsyncMock(return_value=[{"count": 1}])
+        db.fetchval = AsyncMock(side_effect=[False, True])
 
-        result = await db.has_entries("blocks")
-
-        self.assertTrue(result)
-        db.fetch.assert_awaited_once_with(
-            'SELECT COUNT(*) AS count FROM "blocks"'
-        )
+        self.assertFalse(await db.has_entries("blocks"))
+        db.fetchval.assert_awaited_once_with('SELECT EXISTS (SELECT 1 FROM "blocks")')
+        self.assertTrue(await db.has_entries("blocks"))
 
     async def test_has_entries_rejects_disallowed_table(self):
         db = DB(BdsConfig())
-        db.fetch = AsyncMock()
+        db.fetchval = AsyncMock()
 
         with self.assertRaisesRegex(ValueError, "disallowed table name"):
             await db.has_entries("blocks; drop table blocks")
 
-        db.fetch.assert_not_awaited()
+        db.fetchval.assert_not_awaited()
 
     async def test_has_entries_propagates_database_errors(self):
         db = DB(BdsConfig())
-        db.fetch = AsyncMock(side_effect=RuntimeError("db unavailable"))
+        db.fetchval = AsyncMock(side_effect=RuntimeError("db unavailable"))
 
         with self.assertRaisesRegex(RuntimeError, "db unavailable"):
             await db.has_entries("transactions")

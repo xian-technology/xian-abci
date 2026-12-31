@@ -156,5 +156,4 @@ class DB:
         """
         if table_name not in self._HAS_ENTRIES_ALLOWED_TABLES:
             raise ValueError(f"has_entries() called with disallowed table name: {table_name!r}")
-        result = await self.fetch(f'SELECT COUNT(*) AS count FROM "{table_name}"')
-        return result[0]["count"] > 0
+        return await self.fetchval(f'SELECT EXISTS (SELECT 1 FROM "{table_name}")')
