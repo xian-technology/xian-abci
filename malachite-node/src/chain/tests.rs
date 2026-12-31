@@ -369,9 +369,9 @@ async fn import_archived_decision(
         let state = imported.unwrap();
         assert_eq!(state.app_hash, decision.app_hash);
         assert_eq!(state.hash, Some(decision.hash));
-        let (indexed, position) = store.transaction(&hash).unwrap().unwrap();
-        assert_eq!(position, 0);
-        assert_eq!(indexed.response, decision.response);
+        let indexed = store.transaction(&hash).unwrap().unwrap();
+        assert_eq!(indexed.index, 0);
+        assert_eq!(indexed.decision.response, decision.response);
     }
     drop(app);
     timeout(Duration::from_secs(5), server)
@@ -470,12 +470,12 @@ async fn recover_with_pending(already_committed: bool, expected_error: Option<&s
         assert_eq!(persisted.hash, Some(decision.hash));
         assert_eq!(persisted.app_hash, recovered.app_hash);
         assert!(store.pending().unwrap().is_none());
-        let (indexed, position) = store
+        let indexed = store
             .transaction(&tx_hash(b"xian transaction"))
             .unwrap()
             .unwrap();
-        assert_eq!(indexed.response, decision.response);
-        assert_eq!(position, 0);
+        assert_eq!(indexed.decision.response, decision.response);
+        assert_eq!(indexed.index, 0);
     }
 
     let calls = timeout(Duration::from_secs(5), server)

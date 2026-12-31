@@ -20,7 +20,6 @@ use crate::gossip::RelayTx;
 use crate::mempool::{Insert, NonceSlot, Pool};
 use crate::rpc::{
     Block, BlockHeader, ExecutionResult, NodeStatus, RpcBackend, RpcError, SubmissionPermit, Tx,
-    TxReceipt,
 };
 use crate::rpc::{project_block_meta, project_header};
 use crate::store::{ChainState, Decision, Reader, Store, TransactionIndex, tx_hash};
@@ -354,10 +353,6 @@ impl Backend {
         Reader::Rpc.observe(store.block(height))
     }
 
-    fn indexed_decision(&self, hash: &[u8; 32]) -> Result<Option<(Decision, usize)>> {
-        Reader::Rpc.observe(self.0.store.transaction(hash))
-    }
-
     fn validator_view(validator: &Validator) -> Value {
         json!({
             "address": hex::encode_upper(validator.address.0),
@@ -582,33 +577,14 @@ impl RpcBackend for Backend {
 
     async fn transaction(&self, hash: [u8; 32]) -> Result<Option<Tx>, RpcError> {
         tokio::task::block_in_place(|| -> Result<_> {
-            let Some((decision, index)) = self.indexed_decision(&hash)? else {
+            let Some(tx) = Reader::Rpc.observe(self.0.store.transaction(&hash))? else {
                 return Ok(None);
             };
-            let bytes = BlockValue::decode(&decision.value)?
-                .txs
-                .into_iter()
-                .nth(index)
-                .filter(|bytes| tx_hash(bytes) == hash)
-                .context("transaction index is inconsistent with block")?;
             Ok(Some(Tx {
-                height: decision.height,
-                index,
-                bytes,
-                result: indexed_result(decision.response, index)?,
-            }))
-        })
-        .map_err(internal)
-    }
-
-    async fn transaction_result(&self, hash: [u8; 32]) -> Result<Option<TxReceipt>, RpcError> {
-        tokio::task::block_in_place(|| -> Result<_> {
-            let Some((decision, index)) = self.indexed_decision(&hash)? else {
-                return Ok(None);
-            };
-            Ok(Some(TxReceipt {
-                height: decision.height,
-                result: indexed_result(decision.response, index)?,
+                height: tx.decision.height,
+                index: tx.index,
+                bytes: tx.bytes,
+                result: indexed_result(tx.decision.response, tx.index)?,
             }))
         })
         .map_err(internal)
@@ -1075,17 +1051,26 @@ pub(crate) mod tests {
         let (store, validators) = (&backend.0.store, backend.0.genesis.validators.clone());
         let genesis = genesis_state(&validators);
         store.init(&genesis).unwrap();
-        let txs = [b"tx".to_vec()];
+        let txs = [b"tx".to_vec(), b"second".to_vec()];
         let mut block = crate::store::decided(1, 20, None, txs.to_vec(), validators);
         block.response = wire::ResponseFinalizeBlock {
-            tx_results: vec![wire::ExecTxResult::default()],
+            tx_results: vec![wire::ExecTxResult::default(); 2],
             ..Default::default()
         }
         .encode_to_vec();
-        store.stage(&block, &txs).unwrap();
+        // The second index row points at a real receipt for the wrong transaction.
+        // Neither the certified block nor its checksum is damaged.
+        let first = txs[0].clone();
+        let other = b"unrelated".to_vec();
+        let wrong_hash = tx_hash(&other);
+        store.stage(&block, &[first, other]).unwrap();
         store.complete(&genesis, &block, &[]).unwrap();
         let hash = tx_hash(&txs[0]);
         assert!(backend.transaction(hash).await.unwrap().is_some());
+
+        assert!(backend.transaction_result(hash).await.unwrap().is_some());
+        assert!(backend.transaction(wrong_hash).await.is_err());
+        assert!(backend.transaction_result(wrong_hash).await.is_err());
 
         let failures = Reader::Rpc.failures();
         let mut row = crate::store::sealed(&block);

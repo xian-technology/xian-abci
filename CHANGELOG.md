@@ -97,6 +97,9 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
   deleted during cleanup.
 - Offline application imports reject fractional heights, unsupported format
   versions and incorrectly typed chain or schedule metadata before publishing.
+- A transaction lookup checks the stored index entry against the block it
+  points to. A damaged entry now returns an error instead of another
+  transaction's result.
 
 ## 0.14.0 - 2026-12-28
 

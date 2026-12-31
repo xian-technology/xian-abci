@@ -77,7 +77,7 @@ fn assert_consistent(store: &Store, state: &ChainState) {
     for height in 1..=state.height {
         let found = store.transaction(&tx_hash(&[height as u8])).unwrap();
         assert_eq!(
-            found.map(|(block, _)| block.height),
+            found.map(|tx| tx.decision.height),
             (height >= floor).then_some(height)
         );
     }

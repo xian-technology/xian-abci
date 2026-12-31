@@ -19,7 +19,7 @@ POOL = "con_native_shielded_pool"
 FLAG = "__runtime_features.matrict"
 ID = Constants.MATRICT_POOL_ID_KEY
 SUITE = "xian-matrict-n50-v1"
-CURRENCY_HASH = "04fd67846b306bec28026f4ab8ee04d11189acdac0bfaa3a7980ec30ccdc5639"
+CURRENCY_HASH = "ad08626626ab964a65def6346f05ee61c1beea39e1c6535bbaf93b34a96dd984"
 SOURCE_HASH = "f92ab974221bff95d152f559791b0854d307bc82a6a157f994e7368e127f5bc0"
 
 POOL_METADATA = {

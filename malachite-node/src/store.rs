@@ -110,6 +110,13 @@ impl PendingBlock {
     }
 }
 
+/// A committed transaction whose index entry agrees with the certified block.
+pub struct IndexedTransaction {
+    pub decision: Decision,
+    pub index: usize,
+    pub bytes: Vec<u8>,
+}
+
 /// Index in storage key order. Preserve the earliest position for duplicate
 /// bytes and reuse these keys to recognize delayed relay frames after commit.
 #[derive(Default)]
@@ -442,7 +449,7 @@ impl Store {
             .collect()
     }
 
-    pub fn transaction(&self, hash: &[u8; 32]) -> Result<Option<(Decision, usize)>> {
+    pub fn transaction(&self, hash: &[u8; 32]) -> Result<Option<IndexedTransaction>> {
         let read = self.0.begin_read()?;
         let index = read.open_table(TXS)?;
         let blocks = read.open_table(BLOCKS)?;
@@ -454,10 +461,7 @@ impl Store {
             return Ok(None);
         }
         let data = blocks.get(height)?.context("missing indexed block")?;
-        Ok(Some((
-            decode_decision(data.value(), height)?,
-            offset as usize,
-        )))
+        integrity::decode_transaction(data.value(), height, offset as usize, hash).map(Some)
     }
 
     /// Replaces the draft of an earlier slot, which this node can't sign any more.
@@ -870,7 +874,7 @@ pub(crate) mod tests {
                 .transaction(&tx_hash(&[4]))
                 .unwrap()
                 .unwrap()
-                .0
+                .decision
                 .height,
             4
         );
@@ -987,7 +991,7 @@ pub(crate) mod tests {
 
         store.put_block_row(2, &honest);
         assert_eq!(store.range(1..=3, 3).unwrap().len(), 3);
-        assert_eq!(store.transaction(&tx_hash(&[2])).unwrap().unwrap().1, 0);
+        assert_eq!(store.transaction(&tx_hash(&[2])).unwrap().unwrap().index, 0);
     }
 
     #[test]
@@ -1045,11 +1049,11 @@ pub(crate) mod tests {
     #[test]
     fn pending_record_survives_reopen_without_exposing_a_block() {
         let path = tempfile::tempdir().unwrap();
-        let decision = sample_decision();
+        let txs = [b"first".to_vec()];
+        let decision = decided(1, 20, None, txs.to_vec());
         let store = Store::open(path.path()).unwrap();
         let before_commit = store.committed_heights();
         store.init(&genesis()).unwrap();
-        let txs = [b"first".to_vec()];
         let hash = tx_hash(&txs[0]);
         store.stage(&decision, &txs).unwrap();
         {
@@ -1084,8 +1088,10 @@ pub(crate) mod tests {
 
         let store = Store::open(path.path()).unwrap();
         let head = store.state().unwrap().unwrap();
-        let (block, offset) = store.transaction(&hash).unwrap().unwrap();
-        assert_eq!(offset, 0);
+        let indexed = store.transaction(&hash).unwrap().unwrap();
+        assert_eq!(indexed.index, 0);
+        assert_eq!(indexed.bytes, txs[0]);
+        let block = indexed.decision;
         assert!(store.pending().unwrap().is_none());
         assert_eq!(head.height, block.height);
         assert_eq!(head.app_hash, block.app_hash);

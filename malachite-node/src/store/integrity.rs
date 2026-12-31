@@ -10,7 +10,7 @@ use bytes::Bytes;
 use malachitebft_app_channel::app::types::codec::Codec;
 use sha2::{Digest, Sha256};
 
-use super::Decision;
+use super::{Decision, IndexedTransaction, tx_hash};
 use crate::chain::{Certificate, ExtendedCertificate};
 use crate::consensus::{BlockId, BlockValue, XianCodec};
 
@@ -59,17 +59,45 @@ impl std::error::Error for IntegrityFailure {}
 /// The block row stored at `height`, refused (and logged) unless it matches
 /// its checksum and binds itself. Reads only: two hashes linear in the row.
 pub(super) fn decode_decision(row: &[u8], height: u64) -> Result<Decision> {
+    decode_row(row, height).map(|(decision, _)| decision)
+}
+
+/// The transaction index lives outside the sealed row. Verify its position
+/// against the transaction bytes already decoded during the integrity check.
+pub(super) fn decode_transaction(
+    row: &[u8],
+    height: u64,
+    index: usize,
+    hash: &[u8; 32],
+) -> Result<IndexedTransaction> {
+    let (decision, transactions) = decode_row(row, height)?;
+    let bytes = transactions
+        .into_iter()
+        .nth(index)
+        .filter(|bytes| tx_hash(bytes) == *hash)
+        .context("transaction index is inconsistent with block")
+        .map_err(|error| integrity_failure(height, error))?;
+    Ok(IndexedTransaction {
+        decision,
+        index,
+        bytes,
+    })
+}
+
+fn decode_row(row: &[u8], height: u64) -> Result<(Decision, Vec<Vec<u8>>)> {
     unsealed(row)
         .and_then(|body| postcard::from_bytes(body).context("undecodable block row"))
         .and_then(|decision| verified(decision, height))
-        .map_err(|error| {
-            tracing::error!(
-                height,
-                error = format!("{error:#}"),
-                "stored block failed its integrity check; refusing to serve it"
-            );
-            error.context(IntegrityFailure(height))
-        })
+        .map_err(|error| integrity_failure(height, error))
+}
+
+fn integrity_failure(height: u64, error: anyhow::Error) -> anyhow::Error {
+    tracing::error!(
+        height,
+        error = format!("{error:#}"),
+        "stored block failed its integrity check; refusing to serve it"
+    );
+    error.context(IntegrityFailure(height))
 }
 
 fn unsealed(row: &[u8]) -> Result<&[u8]> {
@@ -137,7 +165,7 @@ pub fn integrity_metrics() -> String {
 
 /// Covers the row's height, time, hash, parent hash, value and certificate
 /// against the certified block; the checksum covers the rest.
-fn verified(decision: Decision, height: u64) -> Result<Decision> {
+fn verified(decision: Decision, height: u64) -> Result<(Decision, Vec<Vec<u8>>)> {
     let id = BlockId::from_block_bytes(&decision.value);
     ensure!(decision.height == height, "row height differs from its key");
     ensure!(decision.hash == id.0, "block hash does not match its value");
@@ -160,7 +188,7 @@ fn verified(decision: Decision, height: u64) -> Result<Decision> {
         parent == decision.previous_hash.map(|hash| (Some(height), hash)),
         "parent hash does not match the block's parent commit"
     );
-    Ok(decision)
+    Ok((decision, value.txs))
 }
 
 /// A block that binds itself as a decided one does: its value hashes to its
