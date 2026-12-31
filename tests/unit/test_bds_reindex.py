@@ -241,6 +241,77 @@ class BdsReindexerTests(unittest.IsolatedAsyncioTestCase):
                     with self.assertRaisesRegex(ValueError, "height"):
                         await read_finalized_checkpoint(source, 1, "local")
 
+    async def test_reindex_and_checkpoint_require_the_same_block_hash(self):
+        source = _FakeBlockSource()
+        source.blocks[1] = {
+            "block_id": {"hash": "ab"},
+            "block": {"header": {"height": 1, "time": "2026-01-01T00:00:01Z"}},
+        }
+        source.block_results_map[1] = {}
+        reader = BdsReindexer(
+            bds=_FakeBds(),
+            block_source=source,
+            state_patch_manager=_FakeStatePatchManager(),
+        )
+        self.assertEqual(
+            await reader.index_block(1), await read_finalized_checkpoint(source, 1, None)
+        )
+        for value in (None, "", 42, False):
+            with self.subTest(value=value):
+                source.blocks[1]["block_id"]["hash"] = value
+                with self.assertRaisesRegex(ValueError, "block hash"):
+                    await reader.index_block(1)
+                with self.assertRaisesRegex(ValueError, "block hash"):
+                    await read_finalized_checkpoint(source, 1, None)
+
+    async def test_reindex_rejects_invalid_receipts_before_writing(self):
+        source = _FakeBlockSource()
+        tx = {"payload": {"sender": "alice", "nonce": 0}, "metadata": {"signature": "sig"}}
+        source.blocks[1] = {
+            "block_id": {"hash": "AB"},
+            "block": {
+                "header": {"height": 1, "time": "2026-01-01T00:00:01Z"},
+                "data": {"txs": [_tx_b64(tx)]},
+            },
+        }
+        receipt = {"status": 1, "state": [], "chi_used": 7}
+        result = {"code": "1", "gas_used": "0", "data": _tx_result_b64(receipt)}
+        source.block_results_map[1] = {"txs_results": [result]}
+        bds = _FakeBds()
+        bds.persist_block = mock.AsyncMock(return_value=True)
+        reader = BdsReindexer(
+            bds=bds, block_source=source, state_patch_manager=_FakeStatePatchManager()
+        )
+        await reader.index_block(1)
+        recorded = bds.persist_block.await_args.args[0].transactions[0].tx_result
+        self.assertEqual((recorded["status"], recorded["chi_used"]), (1, 7))
+        bds.persist_block.reset_mock()
+        for field, value in (
+            ("code", True),
+            ("code", 1.5),
+            ("gas_used", False),
+            ("gas_used", 0.1),
+            ("status", 0),
+            ("status", True),
+            ("chi_used", False),
+            ("chi_used", -1),
+        ):
+            change = {field: value}
+            if field in receipt:
+                change = {"data": _tx_result_b64({**receipt, **change})}
+            with self.subTest(field=field, value=value), mock.patch.dict(result, change):
+                with self.assertRaisesRegex(ValueError, field):
+                    await reader.index_block(1)
+        bds.persist_block.assert_not_awaited()
+
+    def test_trusted_receipt_comparison_does_not_round_rpc_numbers(self):
+        receipt = {"code": 0, "data": "AQI=", "gas_used": "1"}
+        valid = {"app_hash": base64.b64encode(bytes(32)).decode(), "txs_results": [receipt]}
+        for field, value in (("code", False), ("code", 0.1), ("gas_used", 1.5), ("gas_used", True)):
+            invalid = {**valid, "txs_results": [{**receipt, field: value}]}
+            with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, field):
+                BdsReindexer._verify_finalized_results(1, valid, invalid)
+
     async def test_build_payload_rejects_noncanonical_block_transaction(self):
         tx = {
             "payload": {
@@ -358,6 +429,13 @@ class BdsReindexerTests(unittest.IsolatedAsyncioTestCase):
         payload = await reindexer.build_payload(4)
 
         self.assertEqual(payload.transactions, [])
+        result = source.block_results_map[4]["txs_results"][0]
+        for change in ({"code": 0}, {"data": _tx_result_b64({})}):
+            with (
+                mock.patch.dict(result, change),
+                self.assertRaisesRegex(ValueError, "missing execution receipt"),
+            ):
+                await reindexer.build_payload(4)
 
     async def test_the_system_receipt_of_a_block_reaches_the_index(self):
         stake = {"__fixed__": "9007199254740993.5"}
@@ -807,9 +885,7 @@ class RunBdsReindexTests(unittest.IsolatedAsyncioTestCase):
                 "xian.services.bds.reindex.load_genesis_data",
                 return_value={
                     "abci_genesis": {
-                        "genesis": [
-                            {"key": "__execution_policy", "value": genesis_schedule()}
-                        ]
+                        "genesis": [{"key": "__execution_policy", "value": genesis_schedule()}]
                     }
                 },
             ),
@@ -867,9 +943,7 @@ class RunBdsReindexTests(unittest.IsolatedAsyncioTestCase):
                 "xian.services.bds.reindex.load_genesis_data",
                 return_value={
                     "abci_genesis": {
-                        "genesis": [
-                            {"key": "__execution_policy", "value": genesis_schedule()}
-                        ]
+                        "genesis": [{"key": "__execution_policy", "value": genesis_schedule()}]
                     }
                 },
             ),

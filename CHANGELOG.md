@@ -13,6 +13,10 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 ### Fixed
 
+- BDS rejects missing, empty or non-text block hashes, malformed receipt
+  numbers and mismatched transaction status codes before indexing a block.
+  Previously a failed transaction could appear successful in the index.
+  Schedule queries also require an integer success code.
 - BDS rejects malformed RPC heights in status, block headers and receipts
   before using them to index or verify a checkpoint. Previously a fractional
   height could be rounded down and a boolean could pass as 0 or 1.

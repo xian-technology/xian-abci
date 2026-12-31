@@ -58,13 +58,13 @@ async def _validate_source_policies(
         await trusted_block_source.execution_schedule()
 
 
-def _rpc_height(value: object) -> int:
+def _rpc_uint(value: object, field: str) -> int:
     # int() alone silently truncates fractional JSON numbers and accepts booleans.
     if type(value) is int and value >= 0:
         return value
     if isinstance(value, str) and value.isdecimal():
         return int(value)
-    raise ValueError("RPC height must be a nonnegative integer")
+    raise ValueError(f"RPC {field} must be a nonnegative integer")
 
 
 def _rpc_timestamp(value: str) -> Timestamp:
@@ -111,7 +111,8 @@ class MalachiteRpcClient:
         """The node's committed execution schedule, as its stored text."""
         result = await self._get("abci_query", {"path": '"/execution_schedule"'})
         response = result.get("response")
-        if not isinstance(response, dict) or response.get("code") != 0:
+        code = response.get("code") if isinstance(response, dict) else None
+        if type(code) is not int or code != 0:
             raise ValueError("RPC execution schedule query failed")
         value = response.get("value")
         if not isinstance(value, str) or not value:
@@ -122,11 +123,11 @@ class MalachiteRpcClient:
 
     async def latest_height(self) -> int:
         status = await self._get("status")
-        return _rpc_height(status["sync_info"]["latest_block_height"])
+        return _rpc_uint(status["sync_info"]["latest_block_height"], "height")
 
     async def earliest_height(self) -> int:
         status = await self._get("status")
-        return _rpc_height(status["sync_info"]["earliest_block_height"])
+        return _rpc_uint(status["sync_info"]["earliest_block_height"], "height")
 
     async def block(self, height: int) -> dict[str, Any]:
         return await self._get("block", {"height": str(height)})
@@ -180,11 +181,16 @@ def finalized_app_hash(block_results: dict[str, Any]) -> str:
     return digest.hex().upper()
 
 
+def _receipt_fields(receipt: dict[str, Any]) -> tuple[int, str | None, int]:
+    return (
+        _rpc_uint(receipt["code"], "code"),
+        receipt.get("data") or None,
+        _rpc_uint(receipt.get("gas_used", 0), "gas_used"),
+    )
+
+
 def _indexed_receipt_fields(block_results: dict[str, Any]) -> list[tuple[int, str | None, int]]:
-    return [
-        (int(receipt["code"]), receipt.get("data") or None, int(receipt.get("gas_used", 0)))
-        for receipt in block_results.get("txs_results") or []
-    ]
+    return [_receipt_fields(receipt) for receipt in block_results.get("txs_results") or []]
 
 
 def _system_receipt(block_results: dict[str, Any]) -> dict[str, Any] | None:
@@ -196,16 +202,20 @@ def _system_receipt(block_results: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
+def _rpc_block_hash(block: dict[str, Any], height: int) -> str:
+    block_hash = block["block_id"]["hash"]
+    if not isinstance(block_hash, str) or not block_hash:
+        raise ValueError(f"RPC returned no block hash for BDS block {height}")
+    return block_hash.upper()
+
+
 async def read_finalized_checkpoint(
     source: RpcBlockSource, height: int, chain_id: str | None
 ) -> tuple[str, str]:
     block, results = await asyncio.gather(source.block(height), source.block_results(height))
     header = block["block"]["header"]
     _validate_block_coordinates(header, results, height, chain_id)
-    block_hash = block["block_id"]["hash"]
-    if not isinstance(block_hash, str) or not block_hash:
-        raise ValueError(f"RPC returned no block hash for BDS checkpoint {height}")
-    return block_hash.upper(), finalized_app_hash(results)
+    return _rpc_block_hash(block, height), finalized_app_hash(results)
 
 
 def _parent_identity(header: dict) -> dict[str, str]:
@@ -218,7 +228,10 @@ def _parent_identity(header: dict) -> dict[str, str]:
 def _validate_block_coordinates(
     header: dict, results: dict, height: int, chain_id: str | None
 ) -> None:
-    if _rpc_height(header["height"]) != height or _rpc_height(results["height"]) != height:
+    if (
+        _rpc_uint(header["height"], "height") != height
+        or _rpc_uint(results["height"], "height") != height
+    ):
         raise ValueError(f"RPC returned the wrong height for BDS block {height}")
     if chain_id is not None and header.get("chain_id") != chain_id:
         raise ValueError(f"RPC returned a different chain for BDS block {height}")
@@ -411,7 +424,7 @@ class BdsReindexer:
         return BdsBlockPayload(
             block_meta={
                 "height": height,
-                "hash": str(block_response["block_id"]["hash"]).upper(),
+                "hash": _rpc_block_hash(block_response, height),
                 "nanos": timestamp.ToNanoseconds(),
                 "parent": _parent_identity(header),
             },
@@ -441,8 +454,8 @@ class BdsReindexer:
             return
 
         trusted_block = await self.trusted_block_source.block(height)
-        source_block_hash = str(block_response["block_id"]["hash"]).upper()
-        trusted_block_hash = str(trusted_block["block_id"]["hash"]).upper()
+        source_block_hash = _rpc_block_hash(block_response, height)
+        trusted_block_hash = _rpc_block_hash(trusted_block, height)
         if source_block_hash != trusted_block_hash:
             raise ValueError(
                 f"block {height} hash mismatch: "
@@ -506,29 +519,27 @@ class BdsReindexer:
         tx_index: int,
         tx_result_rpc: dict[str, Any],
     ) -> BdsTransactionPayload | None:
-        decoded_result = self._decode_tx_result_data(tx_result_rpc.get("data"))
+        code, data, _ = _receipt_fields(tx_result_rpc)
+        decoded_result = self._decode_tx_result_data(data)
         if not self._is_indexable_tx_result(decoded_result):
             # FinalizeBlock returns a simple error object for a rejection
             # before execution. Its raw bytes may not even be a transaction.
-            if (
-                int(tx_result_rpc["code"]) != 0
-                and isinstance(decoded_result, dict)
-                and "error" in decoded_result
-            ):
+            if code != 0 and isinstance(decoded_result, dict) and "error" in decoded_result:
                 return None
             raise ValueError(f"missing execution receipt at transaction {tx_index}")
 
+        tx_result = dict(decoded_result)
+        if _rpc_uint(tx_result["status"], "status") != code:
+            raise ValueError(f"receipt status disagrees with RPC code at transaction {tx_index}")
+        tx_result["status"] = code
+        tx_result["chi_used"] = _rpc_uint(tx_result["chi_used"], "chi_used")
         raw_tx = base64.b64decode(tx_b64, validate=True)
         if raw_tx.startswith(COMPACT_PREFIXES):
             envelope = xian_vm_core.decode_account_candidate(raw_tx, chain_id)
         else:
             envelope, _ = decode_transaction_bytes(raw_tx)
         tx_hash = hash_bytes(raw_tx).upper()
-        tx_result = dict(decoded_result)
         tx_result["hash"] = tx_hash
-        tx_result["status"] = int(tx_result.get("status", tx_result_rpc["code"]))
-        tx_result["chi_used"] = int(tx_result.get("chi_used", tx_result_rpc.get("gas_used", 0)))
-        tx_result.setdefault("state", [])
         tx_result.setdefault("events", [])
         tx_result.setdefault("rewards", {})
         return BdsTransactionPayload(

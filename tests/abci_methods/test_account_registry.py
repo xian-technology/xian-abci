@@ -824,11 +824,16 @@ def transfer(to: str, amount: int):
     def index(self, raw, response):
         """What the index service stores for ``raw``, read back from the block."""
         reindexer = BdsReindexer(bds=None, block_source=None, state_patch_manager=None)
+        result = response.tx_results[0]
         return reindexer._build_transaction_payload(
             tx_index=0,
             chain_id=self.app.chain_id,
             tx_b64=base64.b64encode(raw),
-            tx_result_rpc={"code": 0, "data": base64.b64encode(response.tx_results[0].data)},
+            tx_result_rpc={
+                "code": result.code,
+                "data": base64.b64encode(result.data),
+                "gas_used": str(result.gas_used),
+            },
         )
 
     async def test_strict_chain_uses_key_commitment_for_new_accounts(self):
@@ -841,7 +846,6 @@ def transfer(to: str, amount: int):
         self.driver.set(POLICY_KEY, {"version": 2, "transition_chi": 4096})
         self.driver.commit()
         self.app.state_root_cache.rebuild_from_driver(self.driver)
-        old_sender = self.sender
         self.assertEqual((await self.app.check_tx(wire(self.legacy()))).code, 1)
         self.assertEqual((await self.app.check_tx(wire(self.transition()))).code, 1)
         self.sender = hybrid.account_address(self.current)

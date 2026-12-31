@@ -379,9 +379,7 @@ def test_reindex_reset_rejects_a_legacy_rpc_before_storage_initialization():
     source.execution_schedule.side_effect = ValueError("invalid execution schedule")
     bds = AsyncMock()
     genesis = {
-        "abci_genesis": {
-            "genesis": [{"key": "__execution_policy", "value": genesis_schedule()}]
-        }
+        "abci_genesis": {"genesis": [{"key": "__execution_policy", "value": genesis_schedule()}]}
     }
     with (
         patch("xian.services.bds.reindex.load_genesis_data", return_value=genesis),
@@ -447,4 +445,16 @@ def test_rpc_schedule_fails_closed_on_absent_invalid_or_failed_response(response
     client = MalachiteRpcClient("http://127.0.0.1:26657")
     client._get = AsyncMock(return_value=response)
     with pytest.raises((ValueError, TypeError)):
+        asyncio.run(client.execution_schedule())
+
+
+@pytest.mark.parametrize("code", [False, 0.0, 1])
+def test_rpc_schedule_requires_an_integer_success_code(code):
+    from xian.services.bds.reindex import MalachiteRpcClient
+
+    client = MalachiteRpcClient("http://127.0.0.1:26657")
+    response = _rpc_response(_sorted(genesis_schedule_text()))
+    response["response"]["code"] = code
+    client._get = AsyncMock(return_value=response)
+    with pytest.raises(ValueError, match="execution schedule query failed"):
         asyncio.run(client.execution_schedule())
