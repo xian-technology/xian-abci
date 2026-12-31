@@ -450,13 +450,21 @@ class Xian:
         with self.profiler.scope("check_tx"), self.profiler.scope(metric):
             return await check_tx.check_tx(self, raw_tx)
 
+    async def _recheck_code(self, tx):
+        try:
+            return (await self._check_tx(tx, recheck=True)).code
+        except check_tx.AdmissionUnavailable:
+            # Zero keeps the already admitted entry until the next rotation.
+            # Only a definitive refusal may evict it from the node's queue.
+            return 0
+
     async def recheck_decided_batch(self, request) -> malachite_wire.RecheckResult:
         if len(request.transactions) > malachite_application.MAX_RECHECK_TRANSACTIONS:
             raise ValueError("Malachite recheck batch exceeds the transaction limit")
         async with self._state_transition_lock:
             malachite_application.check_parent(self.client.raw_driver, request.checkpoint)
             return malachite_wire.RecheckResult(
-                codes=[(await self._check_tx(tx, recheck=True)).code for tx in request.transactions]
+                codes=[await self._recheck_code(tx) for tx in request.transactions]
             )
 
     async def finalize_block(self, req):

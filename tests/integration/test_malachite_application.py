@@ -15,12 +15,15 @@ from xian_vm_core import LmdbStorageError
 
 from abci.malachite.v1 import application_pb2 as native
 from abci.malachite.v1.types_pb2 import (
+    CheckTxType,
+    RequestCheckTx,
     RequestFinalizeBlock,
     RequestInfo,
     RequestProcessProposal,
     RequestQuery,
     ResponseProcessProposal,
 )
+from abci.malachite_server import _ADMISSION_METHODS, MalachiteApplicationServer
 from abci.utils import read_message, write_message
 from xian.constants import Constants
 from xian.genesis_builder import build_local_network_genesis, write_genesis_block
@@ -282,6 +285,52 @@ def test_failed_commit_hides_the_finalized_transfer_until_retry(tmp_path, monkey
             assert after.code == 0 and after.height == 1 and after.value != before.value
             assert app.client.raw_driver.value_from_disk(f"currency.balances:{recipient}") == 1
             assert app.nonce_storage.get_nonce(FOUNDER.public_key) == 0
+        finally:
+            await app.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("read", ["nonce", "currency", "chi_cost"])
+def test_failed_admission_read_cannot_release_a_pending_nonce(tmp_path, monkeypatch, read):
+    genesis = make_genesis(tmp_path)
+
+    async def run():
+        app = await Xian.create(Constants(tmp_path))
+        try:
+            init = init_request(genesis)
+            parent = await app.init_chain(init)
+            recipient = Ed25519Account("22" * 32).public_key
+            request = transfer_block(init, parent, recipient)
+            tx = request.block.txs[0]
+            assert (await app.check_tx(tx)).code == 0
+            batch = native.RecheckBatch(checkpoint=request.parent, transactions=[tx, b"bad"])
+            # Exercise the fallback after the native read could not decide.
+            with monkeypatch.context() as patch:
+                patch.setattr(app, "transaction_admission_cache", None)
+                get_var = app.client.get_var
+
+                def fail_read(*args, **kwargs):
+                    if read == "nonce" or kwargs["contract"] == read:
+                        raise LmdbStorageError("private storage details")
+                    return get_var(*args, **kwargs)
+
+                if read == "nonce":
+                    patch.setattr(app.nonce_storage, "get_nonce", fail_read)
+                else:
+                    patch.setattr(app.client, "get_var", fail_read)
+                # A nonzero transaction verdict would let a competitor take this slot.
+                assert (await app.recheck_decided_batch(batch)).codes == [0, 1]
+                server = MalachiteApplicationServer(app, None)
+                for kind in (CheckTxType.NEW, CheckTxType.RECHECK):
+                    check = native.Request(check_tx=RequestCheckTx(tx=tx, type=kind))
+                    reply = await server._dispatch(check, _ADMISSION_METHODS, "admission")
+                    assert reply.error == "Transaction admission temporarily unavailable"
+                assert app.check_tx_rejections == {"TransactionException": 1}
+
+            assert (await app.check_tx(tx, recheck=True)).code == 0
+            await assert_transfer_replays_once(app, request, recipient)
+            assert (await app.check_tx(tx, recheck=True)).code == 1
         finally:
             await app.close()
 

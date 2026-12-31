@@ -98,20 +98,16 @@ def validate_transaction_after_static(
         if not fee_policy.require_chi_balance:
             return
 
-    # Get the senders balance and the current chi rate
-    try:
-        balance = client.get_var(
-            contract="currency",
-            variable="balances",
-            arguments=[payload["sender"]],
-        )
-    except Exception as e:
-        raise TransactionException(f"Failed to retrieve 'currency' balance for sender: {e}")
-
+    # A failed storage read says nothing about the sender's ability to pay.
+    balance = client.get_var(
+        contract="currency",
+        variable="balances",
+        arguments=[payload["sender"]],
+    )
     try:
         chi_rate = chain_chi_rate(client)
-    except Exception as e:
-        raise TransactionException(f"Failed to get chi cost: {e}")
+    except ValueError as e:
+        raise TransactionException(f"Failed to get chi cost: {e}") from e
 
     chi_supplied = payload["chi_supplied"]
     check_enough_chi(

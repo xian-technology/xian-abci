@@ -13,6 +13,9 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 ### Fixed
 
+- A failed LMDB read in the Python application no longer rejects a valid
+  submission or frees a pending nonce. Affected queue entries wait for the
+  next recheck. Invalid transactions in the same batch still leave the queue.
 - A failed BDS archive write preserves the previous snapshot. Export
   also respects files created by another exporter unless you pass `--force`.
 - BDS startup checks for an existing index without counting every block

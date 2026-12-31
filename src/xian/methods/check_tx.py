@@ -1,5 +1,5 @@
 from loguru import logger
-from xian_vm_core import charged_bytes, decode_account_candidate
+from xian_vm_core import LmdbStorageError, charged_bytes, decode_account_candidate
 
 from abci.malachite.v1.types_pb2 import ResponseCheckTx
 from xian.account_registry import (
@@ -18,6 +18,10 @@ from xian.utils.tx import (
     validate_raw_tx_size,
     validate_transaction_after_static,
 )
+
+
+class AdmissionUnavailable(ValueError):
+    """No transaction verdict. The private transport reports a request error."""
 
 
 def _rejected_check_tx(self, *, error: Exception, raw_tx: bytes) -> ResponseCheckTx:
@@ -120,6 +124,8 @@ def check_executing_parent(self, raw_tx, storage):
     try:
         if _check_compact(self, raw_tx, cache, storage, committed_only=True):
             return _admitted(self, raw_tx)
+    except LmdbStorageError:
+        return None  # Retry under the transition lock.
     except Exception as error:
         if isinstance(error, ValueError):
             error = TransactionException(str(error))
@@ -169,5 +175,8 @@ async def check_tx(self, raw_tx) -> ResponseCheckTx:
         if tx is not None:
             _validate_live(self, tx, raw_tx)
         return _admitted(self, raw_tx, tx)
+    except LmdbStorageError as error:
+        logger.warning("CheckTx could not read committed state")
+        raise AdmissionUnavailable("Transaction admission temporarily unavailable") from error
     except Exception as e:
         return _rejected_check_tx(self, error=e, raw_tx=raw_tx)

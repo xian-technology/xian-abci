@@ -9,6 +9,7 @@ import pytest
 from test_account_registry import proof, record, wire
 from xian_accounts import hybrid
 from xian_runtime_types.decimal import ContractingDecimal
+from xian_vm_core import LmdbStorageError
 
 from abci.malachite.v1.types_pb2 import (
     RequestFinalizeBlock,
@@ -289,6 +290,16 @@ class TestAccountOpening(unittest.IsolatedAsyncioTestCase):
         # The keys of a known account are there: its signature is checked first.
         await self.finalize(account.opening())
         self.assertIn("signature", await self.check(account.spend(0, role="opening")))
+
+    async def test_parent_read_fault_waits_for_an_ordinary_check(self):
+        raw = self.account.opening()
+        storage = self.driver.committed_storage()
+        with patch(
+            "xian.account_registry.AccountRegistry._record",
+            side_effect=LmdbStorageError("transient read failure"),
+        ):
+            self.assertIsNone(check_executing_parent(self.app, raw, storage))
+        self.assertEqual((await self.app.check_tx(raw)).code, 0)
 
     async def test_a_check_against_the_parent_leaves_the_rest_for_later(self):
         storage = self.driver.committed_storage()

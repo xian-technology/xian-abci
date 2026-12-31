@@ -87,6 +87,12 @@ votes in decided blocks and apply the configured evidence penalties. The
 [Malachite node guide](https://github.com/xian-technology/xian-abci/blob/main/malachite-node/README.md) covers proof collection and
 clock rules.
 
+### Transaction admission during a storage fault
+
+If the Python application cannot read committed state, the node reports a
+temporary request failure. Retry with the same signed bytes. A pending
+transaction keeps its nonce until it expires, commits or fails a later check.
+
 ### Matching VM build
 
 Use the VM build paired with this node. At startup the application checks the
