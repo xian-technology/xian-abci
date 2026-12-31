@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 import tarfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -143,6 +142,8 @@ class StateSnapshotManager:
         limits: SnapshotLimits | None = None,
         reference_genesis: dict | None = None,
     ) -> None:
+        if type(chunk_size) is not int or chunk_size <= 0:
+            raise ValueError("chunk_size must be a positive integer")
         self.storage_home = Path(storage_home)
         self.chain_id = chain_id
         self.reference_genesis = reference_genesis
@@ -217,7 +218,7 @@ class StateSnapshotManager:
         exported_state: dict,
     ) -> SnapshotRecord:
         archive_size = staged_archive.stat().st_size
-        chunks = max(1, math.ceil(archive_size / self.chunk_size))
+        chunks = (archive_size + self.chunk_size - 1) // self.chunk_size
         metadata_bytes = self._build_manifest_metadata(
             height=height,
             app_hash_hex=app_hash_hex,

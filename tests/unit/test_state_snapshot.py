@@ -84,13 +84,14 @@ class StateSnapshotTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as source_dir:
             home = Path(source_dir)
             self._seed_state(home)
-            manager = StateSnapshotManager(storage_home=home, chain_id="xian-test-1")
+            manager = StateSnapshotManager(storage_home=home, chain_id="xian-test-1", chunk_size=1)
             exported = manager.export_snapshot()
             result = manager.import_snapshot_archive(Path(exported["output_path"]))
             self.assertEqual(result["height"], 42)
             records = manager.list_snapshot_records()
             self.assertEqual(len(records), 1)
             self.assertTrue(records[0].path.is_file())
+            self.assertEqual(records[0].chunks, records[0].path.stat().st_size)
 
     def test_export_requires_force_before_replacing_existing_snapshot(self):
         with tempfile.TemporaryDirectory() as source_dir:
@@ -104,6 +105,15 @@ class StateSnapshotTests(unittest.TestCase):
                 manager.export_snapshot(output_path=path)
             self.assertEqual(path.read_bytes(), original)
             self.assertEqual(len(manager.list_snapshot_records()), 1)
+
+    def test_invalid_chunk_sizes_never_reach_the_catalog(self):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self._seed_state(home)
+        for size in (0, -1, True, 1.5):
+            with self.subTest(size=size), self.assertRaisesRegex(ValueError, "chunk_size"):
+                manager = StateSnapshotManager(storage_home=home, chain_id="local", chunk_size=size)
+                manager.export_snapshot(output_path=home / f"{size}.tar.gz")
+        self.assertEqual(list(home.glob("*.tar.gz*")), [])
 
     def test_failed_forced_export_preserves_existing_snapshot(self):
         with tempfile.TemporaryDirectory() as source_dir:
@@ -353,6 +363,9 @@ class StateSnapshotTests(unittest.TestCase):
 
             self.assertEqual(result["height"], 42)
             self.assertEqual(result["chunks"], (snapshot_path.stat().st_size + 63) // 64)
+            catalog = json.loads(source_manager._manifest_path(snapshot_path).read_bytes())
+            self.assertEqual(list(catalog), sorted(catalog))
+            self.assertEqual(catalog["chunks"], result["chunks"])
             self.assertEqual(result["protocol"], 1)
             with tarfile.open(snapshot_path, "r:gz") as archive:
                 metadata = json.load(archive.extractfile("metadata.json"))

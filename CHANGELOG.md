@@ -29,6 +29,8 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
   a fractional height would give the correct height.
 - Offline application snapshot imports and exports check the configured
   metadata limit before publishing a catalog entry or replacing state.
+- The application snapshot manager rejects invalid chunk sizes before
+  writing an archive or recording an incorrect chunk count.
 - Offline application snapshot imports avoid a second scan of the same
   source state. The destination root is checked independently before commit.
 
