@@ -16,10 +16,11 @@ from pathlib import Path
 import pytest
 import xian_vm_core
 from abci_node import AbciNode, local_genesis, node_constants
-from test_native_accounts import legacy
 from test_native_genesis import compare_rows
 from test_native_read_stream import read, stream
+from test_native_rejected import transfer
 from test_native_replay import BINARY, NATIVE_ENV, init_home
+from test_native_simulation import payment, simulate
 
 from abci.malachite.v1 import application_pb2 as wire
 from abci.malachite.v1.types_pb2 import (
@@ -107,8 +108,8 @@ class Chain:
         self.call = call
         self.height = 1
 
-    async def query(self, path):
-        request = RequestQuery(path=path)
+    async def query(self, path, data=b""):
+        request = RequestQuery(path=path, data=data)
         expected = await self.node.app.query(request)
         actual = await read(self.server, self.home / "replay.sock", query=request)
         assert actual == wire.Response(query=expected), (path, actual, expected)
@@ -322,6 +323,17 @@ def test_both_stop_after_the_last_height_before_an_unsupported_protocol(tmp_path
     asyncio.run(run())
 
 
+async def transfer_chi(both, nonce):
+    # The receipt includes half of unused chi, which can hide a one-chi change.
+    quote = await simulate(both, dict(payment(), nonce=nonce))
+    assert quote["status"] == 0
+    result = (await both.block([transfer(nonce, chi=quote["chi_used"])])).tx_results[0]
+    assert result.code == 0
+    charged = json.loads(result.data)["chi_used"]
+    assert charged == quote["chi_used"]
+    return charged
+
+
 @pytest.mark.skipif(
     2 not in build_protocols(), reason="needs test-protocols builds of vm-core and xian-replay"
 )
@@ -334,11 +346,8 @@ def test_protocol_two_charges_one_more_base_chi_from_its_height(tmp_path):
         async with chain(tmp_path, genesis) as both:
             while both.height < activation - 1:
                 await both.block()
-            before = (await both.block([legacy(0)])).tx_results[0]
-            after = (await both.block([legacy(1)])).tx_results[0]
-            assert (before.code, after.code) == (0, 0)
-            assert after.gas_used == before.gas_used + 1
-            fee = lambda result: json.loads(result.data)["chi_used"]  # noqa: E731
-            assert fee(after) == fee(before) + 1
+            before = await transfer_chi(both, 0)
+            after = await transfer_chi(both, 1)
+            assert after == before + 1
 
     asyncio.run(run())
