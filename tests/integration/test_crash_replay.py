@@ -23,6 +23,7 @@ from abci_node import (
 from xian_accounts import Ed25519Account
 
 from abci.malachite.v1.types_pb2 import ResponseProcessProposal
+from xian.services.state_snapshot import StateSnapshotManager
 
 pytest.importorskip("xian_vm_core")
 pytestmark = pytest.mark.usefixtures("quiet_node_logs")
@@ -112,7 +113,9 @@ def test_a_node_killed_after_init_chain_runs_init_chain_again(tmp_path, referenc
     assert asyncio.run(_init_chain_twice(tmp_path)) == reference
 
 
-@pytest.mark.parametrize("damage", ["missing", "empty_hash", "missing_hash"])
+@pytest.mark.parametrize(
+    "damage", ["missing", "empty_hash", "blank_hash", "hash", "height", "nanos"]
+)
 def test_restart_refuses_damaged_marker_in_initialized_state(tmp_path, damage):
     async def run():
         node = await AbciNode(node_constants(tmp_path, local_genesis())).start()
@@ -126,10 +129,10 @@ def test_restart_refuses_damaged_marker_in_initialized_state(tmp_path, damage):
             assert marker["height"] == 1
             if damage == "missing":
                 marker = None
-            elif damage == "empty_hash":
-                marker["hash"] = ""
+            elif damage in {"empty_hash", "blank_hash"}:
+                marker["hash"] = "" if damage == "empty_hash" else "  "
             else:
-                del marker["hash"]
+                del marker[damage]
             driver.set(key, marker)
             driver.commit()
             await node.stop()
@@ -137,6 +140,12 @@ def test_restart_refuses_damaged_marker_in_initialized_state(tmp_path, damage):
             # even if the compatibility JSON still has the right checkpoint.
             with pytest.raises(ValueError, match="committed Malachite block marker"):
                 await node.start()
+            snapshots = StateSnapshotManager(
+                storage_home=node.constants.STORAGE_HOME, chain_id="local"
+            )
+            with pytest.raises(ValueError, match="committed Malachite block marker"):
+                snapshots.export_snapshot()
+            assert list(snapshots.snapshot_dir.iterdir()) == []
         finally:
             if node.app is not None:
                 await node.stop()

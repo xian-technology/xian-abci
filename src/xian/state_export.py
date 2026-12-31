@@ -12,9 +12,11 @@ from xian_vm_core import schedule_check_genesis
 
 from xian.constants import Constants
 from xian.evidence_policy import (
+    EVIDENCE_POLICY_KEY,
     evidence_checkpoint_height,
     evidence_checkpoint_nanos,
     validate_genesis_evidence_policy,
+    validated_checkpoint_policy,
 )
 from xian.execution_policy import (
     EXECUTION_POLICY_KEY,
@@ -25,6 +27,7 @@ from xian.execution_policy import (
     stop_message,
     validate_genesis_execution_policy,
 )
+from xian.fee_policy import FEE_POLICY_KEY
 from xian.genesis_builder import hash_state_changes
 from xian.state_root import (
     compute_driver_state_root,
@@ -143,7 +146,11 @@ def export_state(
 ) -> Path:
     output_dir.mkdir(parents=True, exist_ok=True)
     contract_state, run_state = fetch_filebased_state(storage_home=storage_home)
-    latest_block = run_state.get(Constants.LATEST_BLOCK_KEY, LATEST_BLOCK_DEFAULT)
+    latest_block = run_state.get(Constants.LATEST_BLOCK_KEY)
+    if run_state.get(FEE_POLICY_KEY) is not None:
+        validated_checkpoint_policy(run_state.get(EVIDENCE_POLICY_KEY), latest_block)
+    elif latest_block is None:
+        latest_block = LATEST_BLOCK_DEFAULT
     exported_state = build_exported_state(
         founder_private_key=founder_private_key,
         contract_state=contract_state,

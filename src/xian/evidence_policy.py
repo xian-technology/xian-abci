@@ -306,22 +306,37 @@ def validate_init_evidence_request(req, policy: EvidencePolicy, *, nanos: int, h
             raise ValueError("InitChain evidence parameters disagree with __evidence_policy")
 
 
+def committed_marker_height(marker: object) -> int:
+    height = marker.get("height") if isinstance(marker, Mapping) else None
+    return _integer(height, "block height in committed Malachite block marker", minimum=0)
+
+
+def validated_checkpoint_policy(value: object, marker: object) -> EvidencePolicy:
+    """Validate the evidence record and marker from the same committed revision."""
+    if value is None:
+        raise ValueError("committed state is missing its evidence policy (__evidence_policy)")
+    if (
+        not isinstance(marker, Mapping)
+        or "nanos" not in marker
+        or not isinstance(marker.get("hash"), str)
+        or not marker["hash"].strip()
+    ):
+        raise ValueError("initialized state requires a committed Malachite block marker")
+    policy = EvidencePolicy.from_state(value)
+    policy.effective_limits(nanos=marker["nanos"], height=committed_marker_height(marker))
+    return policy
+
+
 def validate_committed_evidence_policy(driver) -> None:
     from xian.constants import Constants
     from xian.fee_policy import FEE_POLICY_KEY
 
-    value = driver.value_from_disk(EVIDENCE_POLICY_KEY)
     marker = driver.value_from_disk(Constants.LATEST_BLOCK_KEY)
     # InitChain installs the fee policy and the marker atomically. Never let
     # a missing marker or root make initialized state look ready for InitChain.
     if marker is None and driver.value_from_disk(FEE_POLICY_KEY) is None:
         return
-    if value is None:
-        raise ValueError("committed state is missing its evidence policy (__evidence_policy)")
-    if not isinstance(marker, Mapping) or not marker.get("hash"):
-        raise ValueError("initialized state requires a committed Malachite block marker")
-    policy = EvidencePolicy.from_state(value)
-    policy.effective_limits(nanos=marker["nanos"], height=marker["height"])
+    policy = validated_checkpoint_policy(driver.value_from_disk(EVIDENCE_POLICY_KEY), marker)
     days = driver.value_from_disk(UNBONDING_PERIOD_KEY)
     if days is not None and required_evidence_duration(days) > policy.target_max_age_duration:
         raise ValueError("committed evidence policy target does not cover unbonding_period_days")

@@ -23,6 +23,8 @@ from contracting.storage.lmdb_environment import (
 from loguru import logger
 from xian_runtime_types.encoding import decode, encode
 
+from xian.evidence_policy import committed_marker_height
+
 VM_EXECUTION_MODE = "xian_vm_v2"
 # The node <-> VM interface (vm-core `XIAN_VM_HOST_API_REVISION`): what this
 # node calls in xian_vm_core. The VM bumps it whenever any of that changes
@@ -247,7 +249,11 @@ def persisted_schedule(storage_home: Path) -> tuple[str, int] | None:
     except UnicodeDecodeError as exc:
         raise ValueError("invalid persisted execution schedule") from exc
     xian_vm_core.schedule_check_genesis(text, checkpoint=True)
-    height = 0 if marker is None else decode(marker, vm_profile=VM_EXECUTION_MODE)["height"]
+    height = (
+        0
+        if marker is None
+        else committed_marker_height(decode(marker, vm_profile=VM_EXECUTION_MODE))
+    )
     return text, height
 
 

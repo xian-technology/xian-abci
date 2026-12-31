@@ -22,9 +22,9 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 - BDS rejects zero or negative `catchup_poll_seconds` values at startup to
   prevent continuous polling. Use `catchup_enabled = false` to disable idle
   polling and keep a positive interval for publication retries.
-- An initialized node with a missing LMDB commit marker or an empty
-  application hash refuses to restart. Restore matching stores or use
-  certified recovery.
+- An initialized node refuses to restart or export state when its LMDB
+  commit marker is missing a height, timestamp or application hash.
+  Restore matching stores or use certified recovery.
 - Restart and Info repair malformed latest-block JSON even when rounding
   a fractional height would give the correct height.
 - Offline application snapshot imports and exports check the configured

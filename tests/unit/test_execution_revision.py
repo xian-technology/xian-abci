@@ -178,6 +178,18 @@ def test_fresh_bootstrap_accepts_existing_empty_database(tmp_path):
     assert policy.validate_persisted_execution_policy(tmp_path)
 
 
+@pytest.mark.parametrize(
+    "marker", ["invalid", {}, {"height": True}, {"height": -1}, {"height": 2**63}]
+)
+def test_schedule_preflight_rejects_malformed_block_height(tmp_path, marker):
+    with Driver(vm_profile="xian_vm_v2", storage_home=tmp_path) as driver:
+        policy.write_schedule(driver, P1_TEXT)
+        driver.set(policy.LATEST_BLOCK_KEY, marker)
+        driver.commit()
+    with pytest.raises(ValueError, match="committed Malachite block marker"):
+        policy.persisted_schedule(tmp_path)
+
+
 def committed_upgrade_home(tmp_path, height):
     from xian.utils.block import stage_latest_block
 
