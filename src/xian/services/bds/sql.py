@@ -301,6 +301,8 @@ def insert_block():
 
 
 def insert_transaction():
+    # A replay of the same block is resolved before projection. A duplicate
+    # transaction hash here belongs to another position and must abort the block.
     return """
     INSERT INTO transactions(
         hash, block_height, block_hash, block_time, tx_index, sender, nonce,
@@ -311,8 +313,7 @@ def insert_transaction():
         $1, $2, $3, $4, $5, $6, $7,
         $8, $9, $10, $11, $12, $13, $14,
         $15, $16
-    )
-    ON CONFLICT (hash) DO NOTHING;
+    );
     """
 
 

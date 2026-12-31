@@ -20,6 +20,9 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 - Application snapshot imports and restarts check the stored submission
   contract. A restart can no longer install a local copy into damaged
   committed state before reporting the failure.
+- BDS rolls back the block if a transaction hash is reused at a different
+  position. Replaying a block already indexed still succeeds without
+  duplicating its events or state changes.
 - Manual BDS reindexing checks the stored block and application hashes
   before reporting that the index has reached the RPC tip. An index
   ahead of the selected source now reports an error.

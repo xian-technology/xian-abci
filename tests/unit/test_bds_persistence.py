@@ -7,9 +7,9 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 import asyncpg
+from schedule_support import genesis_schedule
 from xian_runtime_types.time import Datetime
 
-from schedule_support import genesis_schedule
 from xian.services.bds import sql
 from xian.services.bds.bds import BDS
 from xian.services.bds.config import BdsConfig
@@ -228,6 +228,17 @@ class BdsConcurrentPersistenceTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(tuple(state), (patch, "PATCH-12", "true"))
         sync_writers = False
+
+        # Replaying block 12 is harmless. Attaching its transaction to a new
+        # block would leave state changes pointing to the wrong receipt.
+        reused = replace(ahead, state_patches=[], state_patch_hash=None)
+        self.assertFalse(await bds.persist_block(reused))
+        self.assertIsNone(await bds.get_block(13))
+        self.assertEqual(await bds.db.fetchval("SELECT COUNT(*) FROM state_changes"), 4)
+        self.assertEqual(
+            await bds.db.fetchval("SELECT tx_count FROM addresses WHERE address = 'alice'"), 1
+        )
+
         self.assertTrue(
             await bds.persist_block(
                 replace(
@@ -399,7 +410,9 @@ class BdsPersistenceTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
         [events] = [rows for query, rows in connection.batches if query == sql.insert_event()]
-        self.assertEqual([row[1:6] for row in events], [("SYSTEM_12", 2, 0, "currency", "Transfer")])
+        self.assertEqual(
+            [row[1:6] for row in events], [("SYSTEM_12", 2, 0, "currency", "Transfer")]
+        )
 
     def test_xsc001_detection_accepts_formatted_standard_surface(self):
         bds = BDS(BdsConfig())
