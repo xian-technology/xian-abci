@@ -48,6 +48,17 @@ application hash to `StateSnapshotManager.import_snapshot_archive`. Before
 restarting a node, ensure its consensus history matches the restored application
 checkpoint.
 
+Offline imports compare the JSON types and values of the archive format,
+chain ID, height, application hash and execution schedule with the expected
+checkpoint. For example, a fractional height fails even if rounding it down
+would yield the expected height.
+
+The local catalog pairs each `*.tar.gz` in the application's `snapshots`
+directory with its adjacent `.manifest.json` file. Keep the original file
+names together. A sidecar naming a different archive is ignored. A new
+catalog entry replaces earlier copies for the same height and format.
+Exporting a separate copy outside the catalog preserves the local entry.
+
 Offline application exports retain their separate default limits: 256 MiB
 archive, 256 MiB exported-state JSON, 64 KiB metadata and 16 MiB disk reserve.
 The top-level `snapshot_max_state_bytes`, `snapshot_max_archive_bytes`,

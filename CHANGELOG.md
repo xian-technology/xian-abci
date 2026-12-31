@@ -35,6 +35,11 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
   writing an archive or recording an incorrect chunk count.
 - Offline application snapshot imports avoid a second scan of the same
   source state. The destination root is checked independently before commit.
+- Exporting an application snapshot outside the local catalog preserves
+  the catalog copy. A renamed manifest cannot cause another archive to be
+  deleted during cleanup.
+- Offline application imports reject fractional heights, unsupported format
+  versions and incorrectly typed chain or schedule metadata before publishing.
 
 ## 0.14.0 - 2026-12-28
 

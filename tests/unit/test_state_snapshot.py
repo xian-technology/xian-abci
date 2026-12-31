@@ -198,6 +198,71 @@ class StateSnapshotTests(unittest.TestCase):
                 {first.name, old_format.name, replacement.name},
             )
 
+    def test_exporting_a_copy_keeps_the_local_snapshot_available(self):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self._seed_state(home)
+        manager = StateSnapshotManager(storage_home=home, chain_id="local")
+        manager.export_snapshot()
+        (local,) = manager.list_snapshot_records()
+        original = local.path.read_bytes()
+        for copy in (home / "backup.tar.gz", manager.snapshot_dir / "backup.tgz"):
+            with self.subTest(copy=copy):
+                manager.export_snapshot(output_path=copy)
+                self.assertTrue(copy.is_file())
+                self.assertEqual(manager.list_snapshot_records(), [local])
+                self.assertEqual(local.path.read_bytes(), original)
+
+    def test_renamed_manifest_cannot_prune_another_archive(self):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self._seed_state(home)
+        manager = StateSnapshotManager(storage_home=home, chain_id="local")
+        manager.export_snapshot(output_path=manager.snapshot_dir / "backup.tar.gz")
+        (record,) = manager.list_snapshot_records()
+        # A renamed copy of the sidecar still names the previous archive.
+        renamed = manager.snapshot_dir / "renamed.tar.gz"
+        record.path.rename(renamed)
+        record.manifest_path.rename(manager._manifest_path(renamed))
+        record.path.write_bytes(b"separate backup")
+        replacement = manager.snapshot_dir / "replacement.tar.gz"
+        manager.export_snapshot(output_path=replacement)
+        self.assertTrue(record.path.exists())
+        self.assertEqual(record.path.read_bytes(), b"separate backup")
+        self.assertTrue(renamed.exists())
+        self.assertTrue(manager._manifest_path(renamed).exists())
+        self.assertEqual([r.path for r in manager.list_snapshot_records()], [replacement])
+
+    def test_import_never_coerces_mismatched_metadata_into_a_valid_checkpoint(self):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self._seed_state(home)
+        source = StateSnapshotManager(storage_home=home, chain_id="42")
+        original = Path(source.export_snapshot()["output_path"])
+        extracted = home / "extracted"
+        with tarfile.open(original) as archive:
+            archive.extractall(extracted, filter="data")
+        metadata_path = extracted / "metadata.json"
+        metadata = json.loads(metadata_path.read_text())
+        schedule = dict(metadata["execution_schedule"], version=True)
+        for key, value in (
+            ("document", []),
+            ("height", 42.8),
+            ("snapshot_format_version", SNAPSHOT_FORMAT_VERSION + 0.1),
+            ("chain_id", 42),
+            ("execution_schedule", schedule),
+            ("app_hash", "00" * 32),
+        ):
+            with self.subTest(key=key):
+                document = value if key == "document" else {**metadata, key: value}
+                metadata_path.write_text(json.dumps(document))
+                changed = home / "changed.tar.gz"
+                with tarfile.open(changed, "w:gz") as archive:
+                    archive.add(metadata_path, arcname="metadata.json")
+                    archive.add(extracted / "exported_state.json", arcname="exported_state.json")
+                target = StateSnapshotManager(storage_home=home / key, chain_id="42")
+                with self.assertRaises(ValueError):
+                    target.import_snapshot_archive(changed)
+                self.assertEqual(list(target.snapshot_dir.iterdir()), [])
+                self.assertFalse((target.storage_home / "lmdb").exists())
+
     def test_snapshot_publication_failure_preserves_original_durable_state(self):
         from xian.utils.block import get_committed_latest_block
 

@@ -30,9 +30,11 @@ DEFAULT_CHUNK_SIZE = 4 * 1024 * 1024
 SNAPSHOT_METADATA_FILENAME = "metadata.json"
 SNAPSHOT_STATE_FILENAME = "exported_state.json"
 SNAPSHOT_ARCHIVE_FILES = frozenset({SNAPSHOT_METADATA_FILENAME, SNAPSHOT_STATE_FILENAME})
+CATALOG_ARCHIVE_PATTERN = "*.tar.gz"
+MANIFEST_SUFFIX = ".manifest.json"
 
 
-def _json_bytes(payload: dict[str, Any]) -> bytes:
+def _json_bytes(payload: Any) -> bytes:
     return json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
@@ -93,17 +95,23 @@ def _snapshot_protocol(exported_state: dict) -> int:
     )
 
 
-def _validate_archive_metadata(metadata: dict, exported_state: dict, chain_id: str) -> None:
-    if metadata.get("execution_schedule") != _snapshot_schedule(exported_state):
-        raise ValueError("snapshot execution schedule metadata mismatch")
-    if int(metadata["snapshot_format_version"]) != SNAPSHOT_FORMAT_VERSION:
-        raise ValueError("unsupported snapshot format version")
-    if str(metadata["chain_id"]) != chain_id:
-        raise ValueError("snapshot chain_id mismatch")
-    if int(metadata["height"]) != int(exported_state["number"]):
-        raise ValueError("snapshot height metadata mismatch")
-    if str(metadata["app_hash"]) != str(exported_state["hash"]):
-        raise ValueError("snapshot app hash metadata mismatch")
+def _checkpoint_metadata(exported_state: dict, chain_id: str) -> dict:
+    return {
+        "snapshot_format_version": SNAPSHOT_FORMAT_VERSION,
+        "execution_schedule": _snapshot_schedule(exported_state),
+        "chain_id": chain_id,
+        "height": int(exported_state["number"]),
+        "app_hash": exported_state["hash"],
+    }
+
+
+def _validate_archive_metadata(metadata: object, exported_state: dict, chain_id: str) -> None:
+    if not isinstance(metadata, dict):
+        raise ValueError("snapshot metadata must be an object")
+    for field, expected in _checkpoint_metadata(exported_state, chain_id).items():
+        # Compare JSON types too, including nested schedule fields (true != 1).
+        if _json_bytes(metadata.get(field)) != _json_bytes(expected):
+            raise ValueError(f"snapshot {field} metadata mismatch")
 
 
 def default_snapshot_output_path(
@@ -164,11 +172,16 @@ class StateSnapshotManager:
         )
 
     def _manifest_path(self, archive_path: Path) -> Path:
-        return archive_path.parent / f"{archive_path.name}.manifest.json"
+        return archive_path.parent / f"{archive_path.name}{MANIFEST_SUFFIX}"
 
     def _cleanup_existing_height(
         self, *, height: int, format_version: int, keep_path: Path
     ) -> None:
+        # A standalone export cannot replace a record in the local catalog.
+        if keep_path.parent.resolve() != self.snapshot_dir.resolve() or not keep_path.match(
+            CATALOG_ARCHIVE_PATTERN
+        ):
+            return
         for record in self.list_snapshot_records():
             if record.height != height or record.format != format_version:
                 continue
@@ -186,20 +199,14 @@ class StateSnapshotManager:
     def _build_manifest_metadata(
         self,
         *,
-        height: int,
-        app_hash_hex: str,
         exported_state_sha256: str,
         archive_sha256: str,
         exported_state: dict,
     ) -> bytes:
         return _json_bytes(
             {
-                "snapshot_format_version": SNAPSHOT_FORMAT_VERSION,
-                "execution_schedule": _snapshot_schedule(exported_state),
+                **_checkpoint_metadata(exported_state, self.chain_id),
                 "protocol": _snapshot_protocol(exported_state),
-                "chain_id": self.chain_id,
-                "height": height,
-                "app_hash": app_hash_hex,
                 "chunk_size": self.chunk_size,
                 "archive_sha256": archive_sha256,
                 "exported_state_sha256": exported_state_sha256,
@@ -220,8 +227,6 @@ class StateSnapshotManager:
         archive_size = staged_archive.stat().st_size
         chunks = (archive_size + self.chunk_size - 1) // self.chunk_size
         metadata_bytes = self._build_manifest_metadata(
-            height=height,
-            app_hash_hex=app_hash_hex,
             exported_state_sha256=exported_state_sha256,
             archive_sha256=archive_sha256,
             exported_state=exported_state,
@@ -263,7 +268,7 @@ class StateSnapshotManager:
     def list_snapshot_records(self) -> list[SnapshotRecord]:
         records: list[SnapshotRecord] = []
         for manifest_path in sorted(
-            self.snapshot_dir.glob("*.tar.gz.manifest.json"),
+            self.snapshot_dir.glob(CATALOG_ARCHIVE_PATTERN + MANIFEST_SUFFIX),
             reverse=True,
         ):
             payload = json.loads(
@@ -271,10 +276,10 @@ class StateSnapshotManager:
                     manifest_path, maximum=self.limits.max_metadata_bytes, label="manifest"
                 )
             )
-            archive_path = manifest_path.with_name(payload["archive_name"])
-            if not archive_path.exists():
+            archive_path = manifest_path.with_name(manifest_path.name.removesuffix(MANIFEST_SUFFIX))
+            if payload.get("archive_name") != archive_path.name or not archive_path.is_file():
                 logger.warning(
-                    "Ignoring snapshot manifest without archive: {}",
+                    "Ignoring snapshot manifest without a matching archive: {}",
                     manifest_path,
                 )
                 continue
@@ -333,11 +338,7 @@ class StateSnapshotManager:
             metadata_path.write_bytes(
                 _json_bytes(
                     {
-                        "snapshot_format_version": SNAPSHOT_FORMAT_VERSION,
-                        "execution_schedule": _snapshot_schedule(exported_state),
-                        "chain_id": self.chain_id,
-                        "height": height,
-                        "app_hash": app_hash_hex,
+                        **_checkpoint_metadata(exported_state, self.chain_id),
                         "created_at": datetime.now(UTC).isoformat(),
                     }
                 )
