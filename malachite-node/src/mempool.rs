@@ -49,6 +49,7 @@ pub struct Pool {
     senders: HashMap<String, Held>,
     next_position: u64,
     rechecked_through: Option<u64>,
+    recheck_end: u64,
     bytes: usize,
     max_count: usize,
     max_bytes: usize,
@@ -66,6 +67,7 @@ impl Pool {
             senders: HashMap::new(),
             next_position: 0,
             rechecked_through: None,
+            recheck_end: 0,
             bytes: 0,
             max_count,
             recent: Default::default(),
@@ -233,16 +235,26 @@ impl Pool {
             .collect()
     }
 
-    /// Walk past previously selected entries and wrap once. The sequence
-    /// cursor survives removal of an entry and keeps proposal order intact.
+    /// Walk past previously selected entries and wrap once. Remember where
+    /// each rotation ends so steady arrivals cannot postpone older entries
+    /// forever. Finish the batch even if it runs past that position.
     pub fn recheck_candidates(&mut self, limit: usize) -> Vec<Bytes> {
         let limit = limit.min(self.len());
         let start = self.rechecked_through.map_or(Unbounded, Excluded);
         let ordered = self.ordered.range((start, Unbounded)).chain(&self.ordered);
         let mut selected = Vec::with_capacity(limit);
         for (&position, pending) in ordered.take(limit) {
+            if self.rechecked_through.is_none_or(|last| position <= last) {
+                self.recheck_end = self.next_position;
+            }
             selected.push(pending.tx.clone());
             self.rechecked_through = Some(position);
+        }
+        if self
+            .rechecked_through
+            .is_some_and(|last| last + 1 >= self.recheck_end)
+        {
+            self.rechecked_through = None;
         }
         selected
     }
@@ -680,6 +692,53 @@ mod tests {
             ]
         );
         assert_eq!(pool.candidates(4), txs);
+    }
+
+    #[test]
+    fn arrivals_after_a_complete_recheck_wait_for_the_older_pending_entries() {
+        let now = Instant::now();
+        let mut pool = Pool::new(4, 4, TTL);
+        let [a, b, c] = [b"a", b"b", b"c"].map(|tx| Bytes::from_static(tx));
+        for tx in [&a, &b] {
+            assert_eq!(pool.insert(tx.clone(), None, now), Insert::Accepted);
+        }
+        assert_eq!(pool.recheck_candidates(2), [a.clone(), b.clone()]);
+        assert_eq!(pool.insert(c, None, now), Insert::Accepted);
+        assert_eq!(pool.recheck_candidates(2), [a, b]);
+    }
+
+    #[test]
+    fn steady_commits_and_refills_cannot_starve_an_older_transaction_of_rechecks() {
+        let now = Instant::now();
+        let mut pool = Pool::new(17, 1024, TTL);
+        let old = Bytes::from_static(b"older");
+        assert_eq!(
+            pool.insert(old.clone(), slot("a", 3), now),
+            Insert::Accepted
+        );
+        let mut checked = 0;
+        // Every block consumes and replaces a full recheck batch. A different
+        // transaction may have spent a's nonce since the previous recheck.
+        for block in 0..8 {
+            let mut committed = Vec::new();
+            for sender in 0..16 {
+                let tx = vec![block, sender];
+                let slot = slot(&format!("other-{sender}"), u64::from(block));
+                assert_eq!(
+                    pool.insert(Bytes::copy_from_slice(&tx), slot, now),
+                    Insert::Accepted
+                );
+                committed.push(tx);
+            }
+            let batch = pool.recheck_candidates(16);
+            assert_eq!(batch.len(), 16);
+            checked += usize::from(batch.contains(&old));
+            finish(&mut pool, &committed);
+        }
+        assert!(
+            checked > 1,
+            "the older transaction was checked only on entry"
+        );
     }
 
     #[test]

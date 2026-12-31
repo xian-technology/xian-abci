@@ -316,6 +316,11 @@ still be in transit. A transaction that would overtake such a nonce stays
 pending for a later block instead. After the grace period, a sender's
 lowest pending nonce may skip a nonce that never arrived.
 
+After each commit the node rechecks up to 16 pending transactions against
+the new state. Each pass covers the queue that existed when it began.
+New arrivals can fill out the last batch, but they cannot keep older
+transactions from being checked again.
+
 A round-zero proposal of at least 16 KiB can carry an ordered transaction
 ID list when it saves space. The signature still covers the canonical
 block ID. A receiver can request missing bodies on inbound relay sessions

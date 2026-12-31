@@ -13,6 +13,9 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 ### Fixed
 
+- Malachite rechecks older pending transactions even while new submissions
+  arrive after every block. Previously a steady stream could leave an
+  invalid transaction in the queue until it expired.
 - Malachite reuses the pending nonce order when preparing a proposal.
   Previously it sorted the whole queue even when the first few
   transactions filled the candidate budget.
