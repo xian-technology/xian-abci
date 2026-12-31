@@ -11,6 +11,11 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 - Validators and replicas can set `retention.max_history_gb` to prune old
   block and receipt history by size while preserving required history.
 
+### Fixed
+
+- Indexed state and history queries use the full key or prefix when it
+  contains slashes. Previously they looked up only the part before the first slash.
+
 ## 0.14.0 - 2026-12-28
 
 ### Added

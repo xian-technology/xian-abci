@@ -99,10 +99,22 @@ class QueryContractFailure(ValueError):
 
 
 def _query_path_parts(path: str) -> list[str]:
-    # /get takes a single opaque storage key, which can itself contain slashes.
+    # Storage keys can contain slashes, including empty segments.
     path = path.lstrip("/")
-    if path.startswith("get/"):
+    if path.startswith(("get/", "state_previous/")):
         return path.split("/", 1)
+    if path.startswith(("state/", "state_history/")):
+        route, key = path.split("/", 1)
+        # Only the last two segments can be pagination options. Supplying
+        # both disambiguates keys that themselves end with /limit= or /offset=.
+        page = []
+        for _ in range(2):
+            prefix, slash, option = key.rpartition("/")
+            if not slash or not option.startswith(("limit=", "offset=")):
+                break
+            page.append(option)
+            key = prefix
+        return [route, key, *reversed(page)]
     return [part for part in path.split("/") if part]
 
 

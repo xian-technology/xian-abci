@@ -1366,6 +1366,39 @@ def fallback(value: list[int]):
         self.assertEqual(response.code, self.constants.OkCode)
         self.assertEqual(json.loads(response.value)[0]["block_height"], 12)
 
+    async def test_indexed_state_reads_preserve_keys_with_slashes(self):
+        self.app.bds_enabled = True
+        bds = self.app.bds = _FakeBDS()
+        key = "con_docs.notes:folder//notes/2026/"
+        for route, suffix in (
+            ("state_previous", "/limit=3"),
+            ("state_history", ""),
+            ("state", ""),
+        ):
+            with self.subTest(route=route):
+                full_key = key + suffix
+                response = await self.app.query(RequestQuery(path=f"/{route}/{full_key}"))
+                self.assertEqual(response.code, self.constants.OkCode)
+                self.assertEqual(response.key, full_key.encode())
+                result = json.loads(response.value)
+                row = result if route == "state_previous" else result[0]
+                self.assertTrue(row["key"].startswith(full_key))
+
+        for route, suffix, page in (
+            ("state", "/limit=2/offset=3", (2, 3)),
+            ("state_history", "/offset=3/limit=2", (2, 3)),
+            ("state", "/offset=3", (100, 3)),
+            ("state_history", "/limit=2", (2, 0)),
+        ):
+            with self.subTest(route=route, suffix=suffix):
+                fetch = AsyncMock(return_value=[])
+                setattr(bds, f"get_{route}", fetch)
+                full_key = key + "limit=8/offset=9" if page == (2, 3) else key
+                path = f"/{route}/{full_key}{suffix}"
+                response = await self.app.query(RequestQuery(path=path))
+                self.assertEqual(response.code, self.constants.OkCode)
+                fetch.assert_awaited_once_with(full_key, *page)
+
     async def test_event_cursor_takes_precedence_over_offset(self):
         self.app.bds_enabled = True
         self.app.bds = _FakeBDS()

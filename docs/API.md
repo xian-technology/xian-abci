@@ -196,6 +196,11 @@ Indexed state and token queries:
 - `/state_for_tx/<hash>`
 - `/state_for_block/<height-or-hash>`
 
+The prefix in `/state` and the keys in `/state_previous` and `/state_history`
+can contain slashes. For `/state` and `/state_history`, append both
+`/limit=100/offset=0` options when the key itself ends in a segment that
+looks like a pagination option.
+
 Changes the chain makes itself (penalties, epoch rebalances, time records,
 patch and protocol-change records) have `origin_type` `system` and the hash
 `SYSTEM_<height>`.
