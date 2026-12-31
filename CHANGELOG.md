@@ -13,6 +13,9 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 ### Fixed
 
+- BDS rejects malformed RPC heights in status, block headers and receipts
+  before using them to index or verify a checkpoint. Previously a fractional
+  height could be rounded down and a boolean could pass as 0 or 1.
 - `/keys` scans the full prefix, including any slashes, on both the Python
   and native applications. Previously a slash could widen the scan.
 - Indexed state and history queries use the full key or prefix when it

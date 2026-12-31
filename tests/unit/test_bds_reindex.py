@@ -18,8 +18,9 @@ from xian.services.bds.reindex import (
     BdsReindexer,
     MalachiteRpcClient,
     ReindexPlan,
-    _verified_archive_height,
     _rpc_timestamp,
+    _verified_archive_height,
+    read_finalized_checkpoint,
     resolve_rpc_url,
     run_bds_reindex,
 )
@@ -228,6 +229,18 @@ class BdsReindexerTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "different chain"):
             await reader.build_payload(4)
 
+    async def test_checkpoint_rejects_truncated_or_boolean_rpc_heights(self):
+        source = _FakeBlockSource()
+        header = {"height": "1", "chain_id": "local"}
+        source.blocks[1] = {"block_id": {"hash": "AB"}, "block": {"header": header}}
+        source.block_results_map[1] = {"height": 1}
+        await read_finalized_checkpoint(source, 1, "local")
+        for field in (header, source.block_results_map[1]):
+            for value in (1.9, True):
+                with self.subTest(field=field, value=value), mock.patch.dict(field, height=value):
+                    with self.assertRaisesRegex(ValueError, "height"):
+                        await read_finalized_checkpoint(source, 1, "local")
+
     async def test_build_payload_rejects_noncanonical_block_transaction(self):
         tx = {
             "payload": {
@@ -435,7 +448,10 @@ class BdsReindexerTests(unittest.IsolatedAsyncioTestCase):
             )
 
     async def test_verify_checks_finalized_receipts_even_when_block_header_matches(self):
-        block = {"block_id": {"hash": "BLOCK-6"}, "block": {"header": {"app_hash": "PREVIOUS"}}}
+        block = {
+            "block_id": {"hash": "BLOCK-6"},
+            "block": {"header": {"app_hash": "PREVIOUS", "height": 6}},
+        }
         trusted = _FakeBlockSource()
         trusted.blocks[6] = block
         results = {
@@ -455,6 +471,17 @@ class BdsReindexerTests(unittest.IsolatedAsyncioTestCase):
             block_response=block,
             block_results=results,
         )
+        trusted_header = {**block["block"]["header"], "height": 6.0}
+        malformed = {**block, "block": {"header": trusted_header}}
+        for blocks, receipts in ((malformed, results), (block, {**results, "height": 6.5})):
+            with (
+                mock.patch.dict(trusted.blocks, {6: blocks}),
+                mock.patch.dict(trusted.block_results_map, {6: receipts}),
+                self.assertRaisesRegex(ValueError, "height"),
+            ):
+                await reindexer._verify_block_against_trusted_source(
+                    height=6, block_response=block, block_results=results
+                )
         with self.assertRaisesRegex(ValueError, "finalized app hash mismatch"):
             await reindexer._verify_block_against_trusted_source(
                 height=6,
@@ -538,6 +565,20 @@ class RpcTimestampTests(unittest.TestCase):
 
 
 class MalachiteRpcClientTests(unittest.IsolatedAsyncioTestCase):
+    async def test_status_heights_are_nonnegative_integers_or_decimal_strings(self):
+        client = MalachiteRpcClient("http://127.0.0.1:26657")
+        invalid = ((value, None) for value in (False, 0.2, -1, "-1", None))
+        for value, expected in (*invalid, (0, 0), ("0", 0), ("12", 12), (12, 12)):
+            sync = {"latest_block_height": value, "earliest_block_height": value}
+            with mock.patch.object(client, "_get", return_value={"sync_info": sync}):
+                for get in (client.latest_height, client.earliest_height):
+                    with self.subTest(value=value, method=get.__name__):
+                        if expected is None:
+                            with self.assertRaisesRegex(ValueError, "height"):
+                                await get()
+                        else:
+                            self.assertEqual(await get(), expected)
+
     async def test_native_block_reader_gets_block_and_receipts_from_one_published_page(self):
         client = MalachiteRpcClient("http://127.0.0.1:26657")
         block = {"block_id": {"hash": "aa"}, "block": {"header": {"height": "7"}}}

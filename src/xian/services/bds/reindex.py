@@ -58,6 +58,15 @@ async def _validate_source_policies(
         await trusted_block_source.execution_schedule()
 
 
+def _rpc_height(value: object) -> int:
+    # int() alone silently truncates fractional JSON numbers and accepts booleans.
+    if type(value) is int and value >= 0:
+        return value
+    if isinstance(value, str) and value.isdecimal():
+        return int(value)
+    raise ValueError("RPC height must be a nonnegative integer")
+
+
 def _rpc_timestamp(value: str) -> Timestamp:
     timestamp = Timestamp()
     timestamp.FromJsonString(value)
@@ -113,11 +122,11 @@ class MalachiteRpcClient:
 
     async def latest_height(self) -> int:
         status = await self._get("status")
-        return int(status["sync_info"]["latest_block_height"])
+        return _rpc_height(status["sync_info"]["latest_block_height"])
 
     async def earliest_height(self) -> int:
         status = await self._get("status")
-        return int(status["sync_info"]["earliest_block_height"])
+        return _rpc_height(status["sync_info"]["earliest_block_height"])
 
     async def block(self, height: int) -> dict[str, Any]:
         return await self._get("block", {"height": str(height)})
@@ -209,7 +218,7 @@ def _parent_identity(header: dict) -> dict[str, str]:
 def _validate_block_coordinates(
     header: dict, results: dict, height: int, chain_id: str | None
 ) -> None:
-    if int(header["height"]) != height or int(results["height"]) != height:
+    if _rpc_height(header["height"]) != height or _rpc_height(results["height"]) != height:
         raise ValueError(f"RPC returned the wrong height for BDS block {height}")
     if chain_id is not None and header.get("chain_id") != chain_id:
         raise ValueError(f"RPC returned a different chain for BDS block {height}")
@@ -401,7 +410,7 @@ class BdsReindexer:
         )
         return BdsBlockPayload(
             block_meta={
-                "height": int(header["height"]),
+                "height": height,
                 "hash": str(block_response["block_id"]["hash"]).upper(),
                 "nanos": timestamp.ToNanoseconds(),
                 "parent": _parent_identity(header),
@@ -459,12 +468,11 @@ class BdsReindexer:
         ):
             raise ValueError(f"block {height} transaction data mismatch")
         trusted_results = await self.trusted_block_source.block_results(height)
+        _validate_block_coordinates(trusted_header, trusted_results, height, self.chain_id)
         self._verify_finalized_results(height, block_results, trusted_results)
 
     @staticmethod
     def _verify_finalized_results(height: int, block_results: dict, trusted_results: dict) -> None:
-        if int(trusted_results["height"]) != height:
-            raise ValueError(f"Trusted RPC returned the wrong result height for block {height}")
         if finalized_app_hash(block_results) != finalized_app_hash(trusted_results):
             raise ValueError(f"block {height} finalized app hash mismatch")
         if _indexed_receipt_fields(block_results) != _indexed_receipt_fields(trusted_results):
