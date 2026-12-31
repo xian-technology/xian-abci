@@ -302,9 +302,12 @@ pending transactions in ascending nonce order. So a sender's lowest
 pending nonce is always listed before its later ones, even when the later
 ones arrived first. It uses the sender and nonce the application reported
 when it admitted each transaction, so it never parses transactions. The
+node maintains this nonce order as transactions arrive and leave. It can
+stop reading the queue as soon as the candidate budget is full. The
 application remains responsible for the final selection. Transactions
-outside the bounded candidate list can still be skipped. This preference leaves the FIFO mempool, relay snapshots and
-validation of incoming blocks unchanged.
+outside the bounded candidate list can still be skipped. This preference
+leaves the FIFO mempool, relay snapshots and validation of incoming blocks
+unchanged.
 
 The node also tells the application which candidates may not skip a
 nonce. A candidate waits while a lower nonce from its sender is pending

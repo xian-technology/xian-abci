@@ -13,6 +13,9 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 ### Fixed
 
+- Malachite reuses the pending nonce order when preparing a proposal.
+  Previously it sorted the whole queue even when the first few
+  transactions filled the candidate budget.
 - A candle query with `limit=1` keeps its cursor to older fills when
   the newest window contains only swaps without a price.
 - Token balance and developer reward queries preserve slashes in account
