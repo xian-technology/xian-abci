@@ -40,9 +40,14 @@ a rebuild reads committed LMDB bytes in Rust with the GIL released and does not
 decode values. Exported state is hashed by encoding each value as the node
 stores it.
 
-The offline CLI compares the selected genesis pool capability and pool ID with
-the validated application archive before publishing it to the catalog or
-replacing LMDB, nonces and the committed block marker. For standalone archival
+Before publishing an archive to the catalog or replacing LMDB, nonces and the
+committed block marker, the offline CLI checks the pool capability and ID,
+validator key type and account policy against the selected genesis. It also
+checks the fee settings and chi rate in the archive. They may have changed
+since genesis. A height-zero checkpoint must match the genesis application
+hash and timestamp.
+
+For standalone archival
 work without a configured genesis, supply an independently obtained height and
 application hash to `StateSnapshotManager.import_snapshot_archive`. Before
 restarting a node, ensure its consensus history matches the restored application

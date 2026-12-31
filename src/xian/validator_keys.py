@@ -116,6 +116,11 @@ def state_suite(read) -> ValidatorSuite:
     return ValidatorSuite.from_name("ed25519" if configured is None else configured)
 
 
+def validate_persisted_validator_suite(read, suite: ValidatorSuite) -> None:
+    if read("validators.active_validators") is not None and state_suite(read) is not suite:
+        raise ValueError("persisted validator key type disagrees with genesis")
+
+
 def validate_genesis_validator_keys(genesis):
     suite = ValidatorSuite.from_genesis(genesis)
     block = genesis["abci_genesis"]

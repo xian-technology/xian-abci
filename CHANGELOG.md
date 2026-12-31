@@ -13,6 +13,11 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 ### Fixed
 
+- Offline snapshot imports check the selected genesis, validator key type,
+  account policy, fee settings and chi rate before replacing local state.
+  Previously an incompatible archive could replace a working checkpoint
+  and prevent the application from restarting. An expected checkpoint
+  height must also be an integer.
 - BDS rejects missing, empty or non-text block hashes, malformed receipt
   numbers and mismatched transaction status codes before indexing a block.
   Previously a failed transaction could appear successful in the index.

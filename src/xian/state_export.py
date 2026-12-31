@@ -10,6 +10,7 @@ from xian_accounts import Ed25519Account
 from xian_runtime_types.encoding import decode, encode
 from xian_vm_core import schedule_check_genesis
 
+from xian.account_registry import RegistryPolicy, validate_policy_change
 from xian.constants import Constants
 from xian.evidence_policy import (
     EVIDENCE_POLICY_KEY,
@@ -27,8 +28,16 @@ from xian.execution_policy import (
     stop_message,
     validate_genesis_execution_policy,
 )
-from xian.fee_policy import FEE_POLICY_KEY
+from xian.fee_policy import (
+    CHI_MINIMUMS_KEY,
+    CHI_RATE_KEY,
+    FEE_POLICY_KEY,
+    TxFeePolicy,
+    validated_chi_rate,
+)
 from xian.genesis_builder import hash_state_changes
+from xian.malachite_application import validate_genesis_checkpoint
+from xian.matrict import validate_checkpoint_identity
 from xian.state_root import (
     compute_driver_state_root,
     compute_exported_state_root,
@@ -43,6 +52,7 @@ from xian.utils.block import (
     stage_latest_block,
     try_write_latest_block,
 )
+from xian.validator_keys import ValidatorSuite, validate_persisted_validator_suite
 
 
 def fetch_filebased_state(
@@ -189,9 +199,27 @@ class PreparedStateImport:
     nanos: int
 
 
-def prepare_state_import(exported_state: dict[str, Any]) -> PreparedStateImport:
+def _validate_node_snapshot(
+    prepared: PreparedStateImport, accounts: RegistryPolicy | None, genesis: dict
+) -> None:
+    """Apply the node's startup checks before publishing or replacing anything."""
+    read = prepared.writes.get
+    validate_checkpoint_identity(read, genesis)
+    if prepared.height == 0:
+        validate_genesis_checkpoint(prepared.state_root, prepared.nanos, genesis)
+    initial = validate_genesis_execution_policy(genesis)
+    validate_policy_change(initial, accounts, read("__runtime_features.zk"))
+    validate_persisted_validator_suite(read, ValidatorSuite.from_genesis(genesis))
+    # Fees can change under governance. Check the effective records together.
+    TxFeePolicy.from_chain_state(read(FEE_POLICY_KEY), read(CHI_MINIMUMS_KEY))
+    validated_chi_rate(read(CHI_RATE_KEY))
+
+
+def prepare_state_import(
+    exported_state: dict[str, Any], *, reference_genesis: dict | None = None
+) -> PreparedStateImport:
     """Validate source state without opening or modifying destination storage."""
-    validate_genesis_execution_policy(exported_state, checkpoint=True)
+    accounts = validate_genesis_execution_policy(exported_state, checkpoint=True)
     height = evidence_checkpoint_height(exported_state)
     # The restored node must be able to run the height after the checkpoint.
     stop = stop_message(genesis_schedule_text(exported_state), height)
@@ -202,12 +230,15 @@ def prepare_state_import(exported_state: dict[str, Any]) -> PreparedStateImport:
     advertised_hash = bytes.fromhex(exported_state.get("hash", ""))
     if advertised_hash != state_root:
         raise ValueError("exported state root mismatch")
-    return PreparedStateImport(
+    prepared = PreparedStateImport(
         state_root=state_root,
         writes=_import_state_writes(exported_state),
         height=height,
         nanos=evidence_checkpoint_nanos(exported_state, evidence_policy),
     )
+    if reference_genesis is not None:
+        _validate_node_snapshot(prepared, accounts, reference_genesis)
+    return prepared
 
 
 def import_state(

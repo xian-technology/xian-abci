@@ -490,7 +490,11 @@ class StateSnapshotTests(unittest.TestCase):
             source.export_snapshot()
             record = source.list_snapshot_records()[0]
             target = StateSnapshotManager(storage_home=target_home, chain_id="xian-test-1")
-            for checkpoint in ({"expected_height": 43}, {"expected_app_hash_hex": "cd" * 32}):
+            for checkpoint in (
+                {"expected_height": 43},
+                {"expected_height": 42.0},
+                {"expected_app_hash_hex": "cd" * 32},
+            ):
                 with (
                     self.subTest(checkpoint=checkpoint),
                     self.assertRaisesRegex(ValueError, "does not match expected checkpoint"),

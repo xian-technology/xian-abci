@@ -1,0 +1,112 @@
+"""Offline restore must check the selected node before replacing its durable state."""
+
+import asyncio
+
+import pytest
+from abci_node import AbciNode, local_genesis, node_constants
+from contracting.storage.driver import Driver
+from test_native_accounts import FOUNDER_ID, VALIDATOR_ID, genesis, record
+
+from xian.cli.state_snapshot import main
+from xian.fee_policy import CHI_MINIMUMS_KEY, CHI_RATE_KEY, FEE_POLICY_KEY
+from xian.services.state_snapshot import StateSnapshotManager
+from xian.state_root import compute_driver_state_root
+from xian.utils.block import get_committed_latest_block, stage_latest_block
+
+
+@pytest.fixture(scope="module")
+def initial():
+    return local_genesis()
+
+
+def archive(root, initial, changes, *, height=1, nanos_offset=0):
+    source = root / "source"
+    block = initial["abci_genesis"]
+    with Driver(vm_profile="xian_vm_v2", storage_home=source) as driver:
+        driver.apply_writes({row["key"]: row["value"] for row in block["genesis"]})
+        driver.apply_writes(changes)
+        stage_latest_block(
+            driver,
+            block_hash=compute_driver_state_root(driver),
+            height=height,
+            nanos=block["nanos"] + height + nanos_offset,
+        )
+        driver.commit()
+    manager = StateSnapshotManager(storage_home=source, chain_id=initial["chain_id"])
+    return manager.export_snapshot()["output_path"]
+
+
+def restore(root, initial, path):
+    constants = node_constants(root, initial)
+    home = constants.STORAGE_HOME
+    with Driver(vm_profile="xian_vm_v2", storage_home=home) as driver:
+        driver.apply_writes(
+            {row["key"]: row["value"] for row in initial["abci_genesis"]["genesis"]}
+        )
+        driver.set("local.previous", "preserve on failure")
+        stage_latest_block(
+            driver,
+            block_hash=compute_driver_state_root(driver),
+            height=5,
+            nanos=initial["abci_genesis"]["nanos"] + 5,
+        )
+        driver.commit()
+    return constants, ["--home", str(constants.NODE_HOME), "import", "--input-path", str(path)]
+
+
+@pytest.mark.parametrize(
+    ("changes", "height", "offset", "reason"),
+    [
+        ({"currency.balances:other": 1}, 0, 0, "genesis"),
+        ({}, 0, 1, "genesis"),
+        ({"validators.consensus_key_type": "ml_dsa_65"}, 1, 0, "validator key type"),
+        ({FEE_POLICY_KEY: None}, 1, 0, "fee policy"),
+        ({CHI_MINIMUMS_KEY: None}, 1, 0, "chi"),
+        ({CHI_MINIMUMS_KEY: {"min_tx_chi": 300000, "bytes_per_chi": 16}}, 1, 0, "chi"),
+        ({CHI_RATE_KEY: 0}, 1, 0, "chi rate"),
+    ],
+)
+def test_offline_import_preserves_state_and_catalog_on_incompatible_snapshot(
+    tmp_path, initial, changes, height, offset, reason
+):
+    path = archive(tmp_path, initial, changes, height=height, nanos_offset=offset)
+    constants, args = restore(tmp_path, initial, path)
+    with pytest.raises(ValueError, match=reason):
+        main(args)
+    with Driver(vm_profile="xian_vm_v2", storage_home=constants.STORAGE_HOME) as driver:
+        assert driver.get("local.previous") == "preserve on failure"
+        marker = get_committed_latest_block(driver)
+        assert marker["height"] == 5
+        assert bytes.fromhex(marker["hash"]) == compute_driver_state_root(driver)
+    assert not list((constants.STORAGE_HOME / "snapshots").iterdir())
+
+
+def test_strict_home_rejects_snapshot_without_account_authorization(tmp_path):
+    initial = genesis({account: record()[0].to_dict() for account in (FOUNDER_ID, VALIDATOR_ID)})
+    changes = {f"_accounts.records:{account}": None for account in (FOUNDER_ID, VALIDATOR_ID)}
+    changes["_accounts.policy"] = None
+    path = archive(tmp_path, initial, changes)
+    _, args = restore(tmp_path, initial, path)
+    with pytest.raises(ValueError, match="strict account registry"):
+        main(args)
+
+
+@pytest.mark.parametrize("height", [0, 1])
+def test_restored_application_restarts_with_its_active_fee_settings(tmp_path, initial, height):
+    changes = {CHI_RATE_KEY: 900, CHI_MINIMUMS_KEY: {"min_tx_chi": 400, "bytes_per_chi": 20}}
+    path = archive(tmp_path, initial, changes if height else {}, height=height)
+    constants, args = restore(tmp_path, initial, path)
+    assert main(args) == 0
+
+    async def restart():
+        node = await AbciNode(constants).start()
+        try:
+            assert (await node.info()).last_block_height == height
+            assert node.app.client.raw_driver.get("local.previous") is None
+            if height:
+                assert node.app.tx_fee_policy.minimums.to_state() == changes[CHI_MINIMUMS_KEY]
+                assert node.app.client.raw_driver.get(CHI_RATE_KEY) == 900
+        finally:
+            await node.stop()
+
+    asyncio.run(restart())

@@ -10,8 +10,8 @@ from xian.validator_keys import (
     MAX_TOTAL_VOTING_POWER,
     ValidatorSuite,
     is_malachite_ed25519_key,
-    state_suite,
     validate_genesis_validator_keys,
+    validate_persisted_validator_suite,
 )
 
 
@@ -24,12 +24,7 @@ class ValidatorHandler:
         self.suite = ValidatorSuite.from_genesis(genesis)
         if "abci_genesis" in genesis:
             validate_genesis_validator_keys(genesis)
-            read = self.client.raw_driver.value_from_disk
-            if (
-                read("validators.active_validators") is not None
-                and state_suite(read) is not self.suite
-            ):
-                raise ValueError("persisted validator key type disagrees with genesis")
+            validate_persisted_validator_suite(self.client.raw_driver.value_from_disk, self.suite)
 
     def get_validators_from_state(self, *, committed: bool = False) -> dict[str, int] | None:
         read = self.client.raw_driver.value_from_disk if committed else self.client.raw_driver.get

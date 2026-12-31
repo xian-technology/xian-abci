@@ -80,9 +80,13 @@ def validate_committed_state(latest: dict, root: bytes, genesis: dict) -> None:
         return
     if bytes.fromhex(latest["hash"]) != root:
         raise ValueError("committed Malachite state root disagrees with the application marker")
-    if latest["height"] == 0 and (
-        latest["nanos"] != genesis_time_nanos(genesis["genesis_time"])
-        or root != bytes.fromhex(genesis["abci_genesis"]["hash"])
+    if latest["height"] == 0:
+        validate_genesis_checkpoint(root, latest["nanos"], genesis)
+
+
+def validate_genesis_checkpoint(root: bytes, nanos: int, genesis: dict) -> None:
+    if nanos != genesis_time_nanos(genesis["genesis_time"]) or root != bytes.fromhex(
+        genesis["abci_genesis"]["hash"]
     ):
         raise ValueError("committed Malachite genesis disagrees with the genesis file")
 

@@ -16,7 +16,6 @@ from xian_vm_core import schedule_protocol_at
 
 from xian.execution_policy import genesis_schedule_text
 from xian.log_safety import error_fields
-from xian.matrict import validate_checkpoint_identity
 from xian.services.snapshot_limits import SnapshotArchiveReader, SnapshotLimits
 from xian.state_export import (
     _commit_prepared_state,
@@ -77,7 +76,7 @@ def _validate_expected_checkpoint(
     height: int | None,
     app_hash_hex: str | None,
 ) -> None:
-    if height is not None and int(exported_state["number"]) != height:
+    if height is not None and (type(height) is not int or int(exported_state["number"]) != height):
         raise ValueError("snapshot height does not match expected checkpoint")
     if app_hash_hex is not None and exported_state["hash"] != app_hash_hex:
         raise ValueError("snapshot app hash does not match expected checkpoint")
@@ -415,9 +414,9 @@ class StateSnapshotManager:
             _validate_expected_checkpoint(
                 exported_state, height=expected_height, app_hash_hex=expected_app_hash_hex
             )
-            prepared = prepare_state_import(exported_state)
-            if self.reference_genesis is not None:
-                validate_checkpoint_identity(prepared.writes.get, self.reference_genesis)
+            prepared = prepare_state_import(
+                exported_state, reference_genesis=self.reference_genesis
+            )
             state_root_hex = prepared.state_root.hex()
             if state_root_hex != str(exported_state["hash"]):
                 raise ValueError("snapshot state root mismatch")
