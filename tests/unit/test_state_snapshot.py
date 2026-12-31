@@ -10,12 +10,14 @@ from unittest.mock import patch
 from contracting import constants as contracting_constants
 from contracting.compilation.compiler import ContractingCompiler
 from contracting.storage.driver import Driver
+from schedule_support import genesis_schedule
 from xian_runtime_types.collections import ContractingFrozenSet, ContractingSet
 from xian_runtime_types.decimal import ContractingDecimal
 from xian_runtime_types.encoding import encode
 
 from xian.evidence_policy import EVIDENCE_POLICY_KEY, EvidencePolicy
 from xian.execution_policy import EXECUTION_POLICY_KEY
+from xian.services.snapshot_limits import SnapshotLimits
 from xian.services.state_snapshot import (
     SNAPSHOT_FORMAT_VERSION,
     StateSnapshotManager,
@@ -26,10 +28,9 @@ from xian.state_root import compute_driver_state_root
 from xian.utils.block import (
     get_latest_block_hash,
     get_latest_block_height,
-    write_latest_block,
     stage_latest_block,
+    write_latest_block,
 )
-from schedule_support import genesis_schedule
 
 CONTRACT_SOURCE = """
 value = Variable()
@@ -120,6 +121,47 @@ class StateSnapshotTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), original)
             self.assertEqual(len(manager.list_snapshot_records()), 1)
 
+    def test_metadata_limit_applies_before_export_replaces_an_archive(self):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self._seed_state(home)
+        path = home / "backup.tar.gz"
+        manager = StateSnapshotManager(storage_home=home, chain_id="local")
+        manager.export_snapshot(output_path=path)
+        original = path.read_bytes()
+        manifest = manager._manifest_path(path)
+        previous = manifest.read_bytes()
+        with tarfile.open(path) as archive:
+            metadata_size = archive.getmember("metadata.json").size
+
+        for limit, label in ((1, "metadata.json"), (metadata_size + 1, "manifest")):
+            with self.subTest(limit=limit):
+                limited = StateSnapshotManager(
+                    storage_home=home,
+                    chain_id="local",
+                    limits=SnapshotLimits(max_metadata_bytes=limit),
+                )
+                with self.assertRaisesRegex(ValueError, f"{label}.*limit"):
+                    limited.export_snapshot(output_path=path, force=True)
+                self.assertEqual(path.read_bytes(), original)
+                self.assertEqual(manifest.read_bytes(), previous)
+
+    def test_import_never_publishes_a_manifest_the_node_cannot_read(self):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self._seed_state(home)
+        source = StateSnapshotManager(storage_home=home, chain_id="local")
+        path = Path(source.export_snapshot()["output_path"])
+        with tarfile.open(path) as archive:
+            metadata_size = archive.getmember("metadata.json").size
+        target = StateSnapshotManager(
+            storage_home=home / "target",
+            chain_id="local",
+            limits=SnapshotLimits(max_metadata_bytes=metadata_size),
+        )
+        with self.assertRaisesRegex(ValueError, "manifest.*limit"):
+            target.import_snapshot_archive(path)
+        self.assertEqual(list(target.snapshot_dir.iterdir()), [])
+        self.assertFalse((target.storage_home / "lmdb").exists())
+
     def test_snapshot_cleanup_preserves_other_heights_and_formats(self):
         with tempfile.TemporaryDirectory() as source_dir:
             home = Path(source_dir)
@@ -149,7 +191,7 @@ class StateSnapshotTests(unittest.TestCase):
     def test_snapshot_publication_failure_preserves_original_durable_state(self):
         from xian.utils.block import get_committed_latest_block
 
-        for failure in ("SnapshotLimits.stage_archive", "StateSnapshotManager._write_manifest"):
+        for failure in ("SnapshotLimits.stage_archive", "StateSnapshotManager._publish_snapshot"):
             with (
                 self.subTest(failure=failure),
                 tempfile.TemporaryDirectory() as source_dir,
@@ -310,7 +352,7 @@ class StateSnapshotTests(unittest.TestCase):
             result = source_manager.export_snapshot(output_path=snapshot_path)
 
             self.assertEqual(result["height"], 42)
-            self.assertGreaterEqual(result["chunks"], 1)
+            self.assertEqual(result["chunks"], (snapshot_path.stat().st_size + 63) // 64)
             self.assertEqual(result["protocol"], 1)
             with tarfile.open(snapshot_path, "r:gz") as archive:
                 metadata = json.load(archive.extractfile("metadata.json"))
@@ -476,7 +518,9 @@ class StateSnapshotTests(unittest.TestCase):
         )
         stage_latest_block(driver, block_hash=compute_driver_state_root(driver), height=42, nanos=0)
         driver.commit()
-        write_latest_block({"hash": compute_driver_state_root(driver).hex(), "height": 42}, storage_home)
+        write_latest_block(
+            {"hash": compute_driver_state_root(driver).hex(), "height": 42}, storage_home
+        )
         driver.close()
 
 

@@ -205,9 +205,10 @@ class StateSnapshotManager:
             }
         )
 
-    def _write_manifest(
+    def _publish_snapshot(
         self,
         *,
+        staged_archive: Path,
         archive_path: Path,
         height: int,
         app_hash_hex: str,
@@ -215,7 +216,7 @@ class StateSnapshotManager:
         exported_state_sha256: str,
         exported_state: dict,
     ) -> SnapshotRecord:
-        archive_size = archive_path.stat().st_size
+        archive_size = staged_archive.stat().st_size
         chunks = max(1, math.ceil(archive_size / self.chunk_size))
         metadata_bytes = self._build_manifest_metadata(
             height=height,
@@ -237,13 +238,14 @@ class StateSnapshotManager:
             "created_at": created_at,
         }
         manifest_path = self._manifest_path(archive_path)
-        with TemporaryDirectory(dir=manifest_path.parent) as manifest_dir:
-            staged_manifest = Path(manifest_dir) / manifest_path.name
-            staged_manifest.write_text(
-                json.dumps(manifest_payload, sort_keys=True, indent=2) + "\n",
-                encoding="utf-8",
-            )
-            staged_manifest.replace(manifest_path)
+        # Both callers stage beside the destination. Check the exact catalog
+        # bytes before replacing an archive or committing imported state.
+        staged_manifest = self._manifest_path(staged_archive)
+        manifest = (json.dumps(manifest_payload, sort_keys=True, indent=2) + "\n").encode()
+        self.limits.check_size(len(manifest), self.limits.max_metadata_bytes, "manifest")
+        staged_manifest.write_bytes(manifest)
+        staged_archive.replace(archive_path)
+        staged_manifest.replace(manifest_path)
         return SnapshotRecord(
             path=archive_path,
             manifest_path=manifest_path,
@@ -299,10 +301,6 @@ class StateSnapshotManager:
         force: bool = False,
         founder_private_key: str | None = None,
     ) -> dict[str, Any]:
-        archive_path: Path | None = None
-        exported_state_sha256: str | None = None
-        height: int | None = None
-        app_hash_hex: str | None = None
         with TemporaryDirectory(dir=self.snapshot_dir) as temp_dir:
             temp_root = Path(temp_dir)
             exported_state_path = export_state(
@@ -344,6 +342,9 @@ class StateSnapshotManager:
                 )
             )
 
+            self.limits.validate_member_size(
+                SNAPSHOT_METADATA_FILENAME, metadata_path.stat().st_size
+            )
             archive_path.parent.mkdir(parents=True, exist_ok=True)
             with TemporaryDirectory(dir=archive_path.parent) as archive_dir:
                 staged_archive = Path(archive_dir) / archive_path.name
@@ -353,21 +354,15 @@ class StateSnapshotManager:
                 self.limits.check_size(
                     staged_archive.stat().st_size, self.limits.max_archive_bytes, "archive"
                 )
-                staged_archive.replace(archive_path)
-
-        assert archive_path is not None
-        assert exported_state_sha256 is not None
-        assert height is not None
-        assert app_hash_hex is not None
-        archive_sha256 = _sha256_file(archive_path)
-        record = self._write_manifest(
-            archive_path=archive_path,
-            height=height,
-            app_hash_hex=app_hash_hex,
-            archive_sha256=archive_sha256,
-            exported_state_sha256=exported_state_sha256,
-            exported_state=exported_state,
-        )
+                record = self._publish_snapshot(
+                    staged_archive=staged_archive,
+                    archive_path=archive_path,
+                    height=height,
+                    app_hash_hex=app_hash_hex,
+                    archive_sha256=_sha256_file(staged_archive),
+                    exported_state_sha256=exported_state_sha256,
+                    exported_state=exported_state,
+                )
         self._cleanup_existing_height(
             height=height, format_version=SNAPSHOT_FORMAT_VERSION, keep_path=record.path
         )
@@ -432,8 +427,8 @@ class StateSnapshotManager:
             stored_snapshot_path = self.snapshot_dir / (
                 f"xian-state-snapshot-h{imported_height}-{archive_sha256}.tar.gz"
             )
-            staged_archive.replace(stored_snapshot_path)
-            self._write_manifest(
+            self._publish_snapshot(
+                staged_archive=staged_archive,
                 archive_path=stored_snapshot_path,
                 height=imported_height,
                 app_hash_hex=imported_app_hash,

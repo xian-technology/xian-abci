@@ -52,7 +52,9 @@ Offline application exports retain their separate default limits: 256 MiB
 archive, 256 MiB exported-state JSON, 64 KiB metadata and 16 MiB disk reserve.
 The top-level `snapshot_max_state_bytes`, `snapshot_max_archive_bytes`,
 `snapshot_max_metadata_bytes` and `snapshot_min_free_disk_bytes` values in
-`config/xian.toml` configure these limits. The CLI additionally accepts
+`config/xian.toml` configure these limits. The metadata limit applies separately
+to `metadata.json` in the archive and the local catalog manifest. Allow room for
+the larger manifest when importing or exporting. The CLI additionally accepts
 `--max-state-bytes` and `--max-archive-bytes`. Import materializes the JSON in
 memory, so choose memory and byte limits together. No automatic periodic
 application export is currently scheduled.
