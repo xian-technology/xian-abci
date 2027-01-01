@@ -198,12 +198,15 @@ class TestAccountRegistry(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(response.app_hash, before)
         # Finalize stages the record; mempool queries still see committed state.
         self.assertIsNone(self.driver.get(RECORD_PREFIX + self.sender))
+        pending = wire(self.legacy(5))
+        self.assertEqual((await self.app.check_tx(pending)).code, 0)
         await self.app.commit()
         self.height += 1
         for key, value in self.initial.items():
             self.assertEqual(self.driver.get(key), 4 if key.startswith("__n.") else value)
         self.assertEqual(self.driver.get(RECORD_PREFIX + self.sender), self.current.to_dict())
-        self.assertEqual((await self.app.check_tx(wire(self.legacy(5)))).code, 1)
+        self.assertEqual((await self.app.check_tx(pending, recheck=True)).code, 1)
+        self.assertEqual((await self.app.check_tx(pending)).code, 1)
         self.assertEqual((await self.app.check_tx(wire(self.hybrid_tx()))).code, 0)
         self.assertEqual(compute_driver_state_root(self.driver), response.app_hash)
         self.assertIsNone(self.driver.get(RECORD_PREFIX + self.sender.swapcase()))
@@ -349,6 +352,18 @@ class TestAccountRegistry(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.tx_results[0].code, 0)
         self.assertEqual(self.driver.get(f"currency.balances:{self.sender}"), 50000)
         self.assertEqual((await self.app.check_tx(wire(self.hybrid_tx()))).code, 0)
+
+    async def test_cached_enrollment_distinguishes_a_missing_record_from_empty_bytes(self):
+        raw = wire(self.transition())
+        self.assertEqual((await self.app.check_tx(raw)).code, 0)
+        environment, _ = self.driver.committed_storage()
+        key = (RECORD_PREFIX + self.sender).encode()
+        environment.write([(key, b"")])
+        self.assertNotEqual((await self.app.check_tx(raw, recheck=True)).code, 0)
+        proposal = RequestProcessProposal(txs=[raw])
+        self.assertEqual((await self.app._process_proposal(proposal)).status, 2)
+        environment.write([(key, None)])
+        self.assertEqual((await self.app.check_tx(raw)).code, 0)
 
     async def test_missing_policy_or_corrupt_record_cannot_restore_legacy_authority(self):
         await self.enroll()

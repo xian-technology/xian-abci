@@ -276,7 +276,9 @@ class AccountRegistry:
         if sender not in self._records:
             # A proposal may contain many spends by the same sender.
             record = self.environment.get((RECORD_PREFIX + sender).encode())
-            self._records[sender] = record, sha256(record or b"").digest()
+            # Missing authority permits enrollment. An empty record is corrupt.
+            digest = None if record is None else sha256(record).digest()
+            self._records[sender] = record, digest
         return self._records[sender]
 
     def _listed(self, sender):

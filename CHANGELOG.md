@@ -28,6 +28,8 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 - Compact transfers report the verified sender and nonce even when the
   admission cache is too small to keep the transaction.
+- A cached enrollment check now distinguishes a missing account record
+  from an invalid empty record.
 - Nodes can continue checking transfers while they journal a decided block.
 - Finalization reuses validated wire values for receipt hashes and builds
   events directly in the response.
