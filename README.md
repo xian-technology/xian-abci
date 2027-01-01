@@ -62,7 +62,7 @@ processes and creates a fresh genesis.
 | `xian-abci` | run the application process for a Malachite node |
 | `xian-dashboard` | run the optional dashboard |
 | `xian-export-state` | export committed state |
-| `xian-state-snapshot` | list, export or import offline state snapshots |
+| `xian-state-snapshot` | list, export, verify or import offline state snapshots |
 | `xian-bds-reindex` | backfill the local BDS index from a node RPC |
 | `xian-bds-snapshot` | export and import BDS snapshots |
 | `xian-bds-spool` | drain or compact the queue of blocks that wait for indexing |

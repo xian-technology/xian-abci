@@ -14,6 +14,9 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 ### Added
 
+- `xian-state-snapshot verify` checks an offline application backup without
+  installing it. Verification and import accept `--expected-sha256` and
+  check both checksums in an accompanying manifest.
 - Python and Rust simulations now quote the estimated execution fee in XIAN,
   the fee mode, the chi rate and the chain’s per-transaction chi cap.
 - Validators and replicas can set `retention.max_history_gb` to prune old
@@ -21,6 +24,9 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 ### Fixed
 
+- Offline application backups sync immutable versions before atomically
+  switching the active archive link. Listing warns and skips invalid
+  manifests without reading every archive.
 - On archives with only contract source, the native application now lists
   all exported arguments and storage declared after functions. It omits
   nested functions from the list of callable methods.
@@ -52,8 +58,6 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
   `team`.
 - An interrupted or failed application startup releases the LMDB store
   even if a supervisor retains the exception.
-- If installing an export's manifest fails, the previous snapshot archive
-  stays paired with its manifest. A new export leaves no orphan archive.
 - Application snapshot imports and restarts check the stored submission
   contract. A restart can no longer install a local copy into damaged
   committed state before reporting the failure.

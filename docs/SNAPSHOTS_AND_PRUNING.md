@@ -10,13 +10,14 @@ context. See the [Malachite node guide](../malachite-node/README.md#certified-sn
 ## Offline Application Exports
 
 `xian.services.state_snapshot.StateSnapshotManager` and `xian-state-snapshot`
-list, export, and import trusted application state offline. Format-2 archives
+list, export, verify and import trusted application state offline. Format-2 archives
 contain only `metadata.json` and `exported_state.json`. To transfer consensus
 history and application state together, use a certified Malachite snapshot.
 
 ```bash
 uv run xian-state-snapshot --home /path/to/node/app list
 uv run xian-state-snapshot --home /path/to/node/app export --output-path ./application.tar.gz
+uv run xian-state-snapshot --home /path/to/node/app verify --input-path ./application.tar.gz
 uv run xian-state-snapshot --home /path/to/node/app import --input-path ./application.tar.gz
 ```
 
@@ -65,13 +66,49 @@ chain ID, height, application hash, block ID and execution schedule with the exp
 checkpoint. For example, a fractional height fails even if rounding it down
 would yield the expected height.
 
-The local catalog pairs each `*.tar.gz` in the application's `snapshots`
-directory with its adjacent `.manifest.json` file. Keep the original file
-names together. A sidecar naming a different archive is ignored. A new
-catalog entry replaces earlier copies for the same height and format.
-Exporting a separate copy outside the catalog preserves the local entry.
+### Publishing and copying a backup
 
-Offline application exports retain their separate default limits: 256 MiB
+Export writes a version under `.xian-snapshot-<id>/` beside the requested
+output. It syncs the archive, its `.manifest.json` file and their directories
+before switching the output to the pair with a single atomic operation. It
+then syncs the output directory again. The output path is a relative symbolic
+link, so opening it reads an ordinary format-2 tar archive. Use `--force` to
+replace an existing reference. If power fails during publication, the active
+name can point to either complete version. Verify it before retrying.
+
+Use local POSIX storage with symbolic links, atomic rename, directory locking
+and file and directory sync. For a volume without those features, export
+locally and copy the two regular files named by `version_path` and
+`manifest_path` together. Keep their original names. To copy an entire
+catalog include hidden directories and preserve symbolic links.
+
+The local catalog lists active `*.tar.gz` references under the application's
+`snapshots` directory and accepts earlier regular files with adjacent
+manifests. Listing checks the manifest and archive size only. It warns and
+skips invalid records. A successful local publication retires older managed
+references at the same height and format. An export elsewhere leaves them
+alone. Immutable versions remain available by their paths, including a
+previous regular file pair replaced with `--force`. Allow space for them.
+An interrupted export may leave unlisted staging files. Before removing
+anything, stop publishers, check every reference and verify the backups
+you plan to keep.
+
+### Verification and import
+
+`verify` and `import` check the manifest's archive and exported-state SHA-256
+digests, checkpoint, state root and selected genesis. Verification leaves
+application state and the catalog unchanged. A digest beside an archive
+cannot establish who published it. Pass `--expected-sha256` to either command
+with the lowercase archive digest from an independent source. A detached
+tar file is readable on its own. Without a manifest or a supplied digest
+the tool warns that it can check contents and the state root only. A
+managed version requires its manifest.
+
+Stop the node and BDS writers before import. Keep matching consensus history
+and recover the index separately. Offline application backups do not publish
+to the certified Malachite snapshot catalog.
+
+Offline application exports retain their separate default limits of 256 MiB
 archive, 256 MiB exported-state JSON, 64 KiB metadata and 16 MiB disk reserve.
 The top-level `snapshot_max_state_bytes`, `snapshot_max_archive_bytes`,
 `snapshot_max_metadata_bytes` and `snapshot_min_free_disk_bytes` values in

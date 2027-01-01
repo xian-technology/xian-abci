@@ -26,9 +26,17 @@ class _StateSnapshotManager:
 
     def export_snapshot(self, *, output_path=None, force=False):
         self.export_calls.append({"output_path": output_path, "force": force})
-        return {"output_path": str(output_path), "height": 42, "chunks": 3}
+        return {
+            "output_path": str(output_path),
+            "height": 42,
+            "chunks": 3,
+            "version_path": "version/state.tar.gz",
+            "manifest_path": "version/state.tar.gz.manifest.json",
+            "archive_sha256": "aa" * 32,
+        }
 
-    def import_snapshot_archive(self, snapshot_path: Path):
+    def import_snapshot_archive(self, snapshot_path: Path, *, expected_sha256):
+        assert expected_sha256 is None
         self.import_calls.append(snapshot_path)
         return {
             "snapshot_path": str(snapshot_path),

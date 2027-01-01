@@ -200,3 +200,27 @@ def test_bad_consensus_block_id_is_rejected(initial, height, value):
     state = dict(initial["abci_genesis"], number=height, consensus_block_id=value)
     with pytest.raises(ValueError, match="block ID"):
         prepare_state_import(state)
+
+
+def test_offline_verify_uses_current_genesis_and_never_installs_the_archive(
+    tmp_path, initial, capsys
+):
+    import hashlib
+    from pathlib import Path
+
+    path = Path(archive(tmp_path, initial, {}))
+    constants, _ = restore(tmp_path, initial, path)
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    args = ["--home", str(constants.NODE_HOME), "verify", "--input-path", str(path)]
+    assert main(args + ["--expected-sha256", digest]) == 0
+    report = capsys.readouterr().out
+    assert "height=1" in report and digest in report
+    with pytest.raises(ValueError, match="SHA-256"):
+        main(args + ["--expected-sha256", "00" * 32])
+    bad_archive = archive(tmp_path / "incompatible", initial, {FEE_POLICY_KEY: None})
+    with pytest.raises(ValueError, match="fee policy"):
+        main(args[:-1] + [bad_archive])
+    assert not list((constants.STORAGE_HOME / "snapshots").iterdir())
+    with Driver(vm_profile="xian_vm_v2", storage_home=constants.STORAGE_HOME) as driver:
+        assert driver.get("local.previous") == "preserve on failure"
+        assert get_committed_latest_block(driver)["height"] == 5

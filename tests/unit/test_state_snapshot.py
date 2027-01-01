@@ -223,6 +223,7 @@ class StateSnapshotTests(unittest.TestCase):
             shutil.copy2(second, old_format)
             manifest = json.loads(manager._manifest_path(second).read_text())
             manifest.update(archive_name=old_format.name, format=SNAPSHOT_FORMAT_VERSION - 1)
+            manifest["metadata"]["snapshot_format_version"] = manifest["format"]
             manager._manifest_path(old_format).write_text(json.dumps(manifest))
             replacement = home / "snapshots" / "replacement.tar.gz"
             manager.export_snapshot(output_path=replacement)
@@ -255,8 +256,9 @@ class StateSnapshotTests(unittest.TestCase):
         (record,) = manager.list_snapshot_records()
         # A renamed copy of the sidecar still names the previous archive.
         renamed = manager.snapshot_dir / "renamed.tar.gz"
-        record.path.rename(renamed)
-        record.manifest_path.rename(manager._manifest_path(renamed))
+        shutil.copy2(record.path, renamed)
+        shutil.copy2(record.manifest_path, manager._manifest_path(renamed))
+        record.path.unlink()
         record.path.write_bytes(b"separate backup")
         replacement = manager.snapshot_dir / "replacement.tar.gz"
         manager.export_snapshot(output_path=replacement)
