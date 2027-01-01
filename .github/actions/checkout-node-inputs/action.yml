@@ -7,26 +7,26 @@ runs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
         repository: xian-technology/xian-contracting
-        ref: 72f037bc5a2a04ba1ffd384711338a58db20c1d4
+        ref: 50228ff29f308652ac781cff24d4a57caa0698d0
         path: xian-contracting
 
     - name: Check out xian-configs
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
         repository: xian-technology/xian-configs
-        ref: 71973f1082e6595a5b44784bd5085295561ad821
+        ref: 7cac4f57f60e677d7f994d005cde1248109be8ac
         path: xian-configs
 
     - name: Check out xian-contracts
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
         repository: xian-technology/xian-contracts
-        ref: e78fef53fab34f3e26036d41daeeed683fee311b
+        ref: ac73f397cc06dc2b3667bbef195c3f5e6df7f18e
         path: xian-contracts
 
     - name: Check out xian-stack
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
         repository: xian-technology/xian-stack
-        ref: 07fe69dded7f05141a93435e4257c5ea3143c006
+        ref: 58751f796a2e48294206ab1a9feb20f1c5691e85
         path: xian-stack
