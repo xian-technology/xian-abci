@@ -6,6 +6,8 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 ## Unreleased
 
+## 0.15.0 - 2027-01-01
+
 ### Breaking
 
 - Upgrade the VM and node together to `xvm-host-api-3`. Rebuild native
