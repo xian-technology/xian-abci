@@ -12,7 +12,7 @@ from xian.matrict import POOL
 from xian.utils.encoding import canonical_json_text
 
 
-def pool_genesis():
+def pool_genesis(*, private_fees=False, chain_id=CHAIN, pool_id=POOL_ID):
     keys = record()
     validator = {
         "account_public_key": VALIDATOR_ID,
@@ -20,23 +20,24 @@ def pool_genesis():
         "validator_public_key_hex": ml_dsa_65.generate_keypair()[0].hex(),
     }
     genesis = build_local_network_genesis(
-        chain_id=CHAIN,
+        chain_id=chain_id,
         founder_private_key=FOUNDER.private_key,
         validators=[validator],
         genesis_time=GENESIS_TIME,
         network="local-matrict",
         runtime_features={"zk": False, "matrict": True},
-        matrict_pool_id=POOL_ID,
+        matrict_pool_id=pool_id,
+        private_fees=private_fees,
         account_policy={"version": 2, "transition_chi": 4096},
         account_records={FOUNDER_ID: keys[0].to_dict(), VALIDATOR_ID: record()[0].to_dict()},
     )
     return genesis, keys
 
 
-def signed(keys, nonce, contract, function, kwargs, *, chi=50_000):
+def signed(keys, nonce, contract, function, kwargs, *, chi=50_000, chain_id=CHAIN):
     payload = dict(
         sender=FOUNDER_ID,
-        chain_id=CHAIN,
+        chain_id=chain_id,
         nonce=nonce,
         contract=contract,
         function=function,

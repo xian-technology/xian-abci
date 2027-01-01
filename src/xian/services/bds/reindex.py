@@ -22,6 +22,7 @@ from xian.execution_policy import (
     canonical_schedule_text,
     validate_genesis_execution_policy,
 )
+from xian.methods import private_fee
 from xian.node_defaults import DEFAULT_RPC_URL
 from xian.perf import NoopPerfTracker
 from xian.services.bds.bds import BDS, initial_block_height
@@ -561,7 +562,9 @@ class BdsReindexer:
         tx_result["status"] = code
         tx_result["chi_used"] = _rpc_uint(tx_result["chi_used"], "chi_used")
         raw_tx = base64.b64decode(tx_b64, validate=True)
-        if raw_tx.startswith(COMPACT_PREFIXES):
+        if raw_tx.startswith(private_fee.PREFIX):
+            envelope = private_fee.describe(raw_tx, chain_id)
+        elif raw_tx.startswith(COMPACT_PREFIXES):
             envelope = xian_vm_core.decode_account_candidate(raw_tx, chain_id)
         else:
             envelope, _ = decode_transaction_bytes(raw_tx)

@@ -12,6 +12,7 @@ from xian.app_logging import build_log_fields
 from xian.constants import Constants as c
 from xian.exceptions import TransactionException
 from xian.log_safety import error_fields
+from xian.methods import private_fee
 from xian.utils.tx import (
     admission_cache_for_chain,
     decode_and_validate_transaction_static_bytes,
@@ -148,6 +149,9 @@ def _check_legacy(self, raw_tx, cache, storage):
 
 
 def _admit(self, raw_tx):
+    if raw_tx.startswith(private_fee.PREFIX):
+        tx, _ = private_fee.check(self, raw_tx, max_bytes=self.max_tx_bytes)
+        return _admitted(tx)
     account = raw_tx.startswith(ACCOUNT_PREFIXES)
     if self.strict_accounts and not account:
         raise TransactionException("Hybrid authorization required")

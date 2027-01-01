@@ -4,6 +4,7 @@ import xian_vm_core
 
 from xian.account_registry import registry_for_app
 from xian.exceptions import TransactionException
+from xian.methods import private_fee
 from xian.utils.tx import decode_and_validate_transaction_static_bytes
 
 
@@ -17,12 +18,27 @@ class BatchAdmission:
         self._registry = registry_for_app(app)
         self._max_bytes = app.max_tx_bytes if preparing else None
         self.get_nonce = app.nonce_storage.get_nonce
-        self.accept = self._registry.accept
+        self._claims = set()
+        self._candidate = None
         self._fees = app.tx_fee_policy
         self.validate_total = self._fees.validate_block_total
         self.chi_limit = self._fees.max_block_chi if self._fees.meter_execution else None
 
+    def accept(self, tx):
+        if self._candidate is not None and self._candidate[0] is tx:
+            self._claims.update(self._candidate[1])
+            self._candidate = None
+        else:
+            self._registry.accept(tx)
+
     def decode(self, raw, remaining):
+        self._candidate = None
+        if raw.startswith(private_fee.PREFIX):
+            tx, claims = private_fee.check(self._app, raw, max_bytes=self._max_bytes)
+            if not self._claims.isdisjoint(claims):
+                raise TransactionException("Conflicting private fee spends")
+            self._candidate = (tx, claims)
+            return tx
         return decode_and_validate_transaction_static_bytes(
             raw,
             chain_id=self._app.chain_id,

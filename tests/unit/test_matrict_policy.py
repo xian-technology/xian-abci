@@ -138,3 +138,14 @@ def test_strict_simulation_charges_exact_physical_compact_bytes(operation, tag, 
     assert _estimated_transaction_size(
         payload, chain_id="local", nonce=12, chi_supplied=80000, envelope=_SpendEnvelope.COMPACT
     ) == (len(wire), len(wire))
+
+
+def test_private_fees_are_an_explicit_immutable_genesis_choice(tmp_path):
+    from xian.matrict import validate_checkpoint_identity
+    from xian.utils.state_patches import _validate_patch_key
+
+    key = "con_native_shielded_pool.private_fees_v1"
+    with pytest.raises(ValueError, match="immutable"):
+        _validate_patch_key(tmp_path / "proposal.json", key)
+    with pytest.raises(ValueError, match="identity"):
+        validate_checkpoint_identity({key: True}.get, {"genesis": []})
