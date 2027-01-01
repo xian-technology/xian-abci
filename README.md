@@ -95,10 +95,11 @@ transaction keeps its nonce until it expires, commits or fails a later check.
 
 ### Matching VM build
 
-Use the VM build paired with this node. At startup the application checks the
-native interfaces, even when the execution and admission revisions match. If it
-reports a missing operation, install the matching build before restarting. In a
-source checkout, rebuild the binding from the sibling repo:
+This node requires `xvm-host-api-3`. At startup the application checks the
+native interfaces, even when the execution and admission revisions match.
+Install the matching VM and rebuild native replay tools before restarting.
+The LMDB format is unchanged. In a source checkout, rebuild the binding
+from the sibling repo:
 
 ```bash
 uv sync --locked --reinstall-package xian-tech-vm-core

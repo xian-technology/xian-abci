@@ -18,7 +18,10 @@ to use `xian-abci`.
 
 Use the repository's development prerequisites, including Python 3.14,
 Rust 1.98 or newer, the sibling contract fixtures and a sibling
-`xian-contracting` with the VM's `validator` feature. From `xian-abci` run
+`xian-contracting` with the VM's `validator` feature and `xvm-host-api-3`.
+The store checks the parent marker in the same LMDB write transaction
+that persists the overlay. It finishes reading the marker before updating
+any key. From `xian-abci` run
 
 ```sh
 uv sync --locked --group dev --reinstall-package xian-tech-vm-core

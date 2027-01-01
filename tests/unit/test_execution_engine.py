@@ -204,7 +204,7 @@ def hidden():
         import xian_vm_core
 
         info = xian_vm_core.runtime_info("xian_vm_v2")
-        for revision in ("xvm-host-api-0", "", None):
+        for revision in ("xvm-host-api-2", "xvm-host-api-0", "", None):
             bindings = mock.Mock(wraps=xian_vm_core)
             bindings.runtime_info.return_value = dict(info, host_api_revision=revision)
             with (

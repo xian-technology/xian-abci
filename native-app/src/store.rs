@@ -244,7 +244,7 @@ fn check_parent(txn: &Txn<'_>, expected: Option<&[u8]>) -> Result<(), LmdbError>
 }
 
 fn write_overlay<'a>(
-    txn: &Txn<'_>,
+    txn: &mut Txn<'_>,
     writes: impl IntoIterator<Item = (&'a String, &'a Stored)>,
 ) -> Result<(), LmdbError> {
     for (key, value) in writes {
@@ -256,7 +256,10 @@ fn write_overlay<'a>(
     Ok(())
 }
 
-fn write_growing(env: &LmdbEnv, write: impl Fn(&Txn<'_>) -> Result<(), LmdbError>) -> Result<()> {
+fn write_growing(
+    env: &LmdbEnv,
+    write: impl Fn(&mut Txn<'_>) -> Result<(), LmdbError>,
+) -> Result<()> {
     while let Err(error) = env.write(&write) {
         if error != LmdbError::MapFull {
             return Err(error.into());

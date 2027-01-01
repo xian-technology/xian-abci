@@ -6,6 +6,12 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 ## Unreleased
 
+### Breaking
+
+- Upgrade the VM and node together to `xvm-host-api-3`. Rebuild native
+  replay tools against the same VM. Rust LMDB updates require exclusive
+  transaction access. Existing state directories need no conversion.
+
 ### Added
 
 - Validators and replicas can set `retention.max_history_gb` to prune old
