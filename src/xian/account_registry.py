@@ -395,7 +395,7 @@ def _compact_message(raw, start):
     """The signed JSON of a compact wire whose body starts at ``start``. The
     native decoder already verified the frame and the canonical payload."""
     body = raw[start:]
-    return hybrid.signed_payload(body) if body.startswith(hybrid.PAY_MAGIC) else body
+    return hybrid.signed_payload(body) if body.startswith(b"XMP1") else body
 
 
 def _verify_opening(raw):

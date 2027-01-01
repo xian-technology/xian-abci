@@ -22,7 +22,7 @@ LEGACY_POLICY = {
     "bytecode_version": "xvm-2",
     "set_codec": "xian-set-1",
     "compiler_admission_revision": "xian-admission-11",
-    "tx_admission_revision": "xian-fastpath-admission-7",
+    "tx_admission_revision": "xian-fastpath-admission-8",
     "account_authorization_revision": "xian-account-authorization-4",
 }
 P1_TEXT = (
@@ -30,7 +30,7 @@ P1_TEXT = (
     '"protocol":1,"components":{"execution_revision":"xvm-execution-23","gas_schedule":'
     '"xvm-gas-8","bytecode_version":"xvm-2","set_codec":"xian-set-1",'
     '"compiler_admission_revision":"xian-admission-11","tx_admission_revision":'
-    '"xian-fastpath-admission-7","account_authorization_revision":'
+    '"xian-fastpath-admission-8","account_authorization_revision":'
     '"xian-account-authorization-4","state_root":"xian-state-root-v4"}}]}'
 )
 STOP_AT_40 = (

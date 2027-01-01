@@ -90,7 +90,20 @@ def test_ledger_pages_have_one_committed_anchor_and_never_query_wallet_identifie
     assert notes["app_hash"] == spent["app_hash"] == "34" * 32
     assert notes["next"] == spent["next"] == 1
     assert page("notes", {"start": "1"})["notes"] == []
+    from base64 import b64decode
+
+    from xian.state_root import StateRootCache
+
+    app.state_root_cache = StateRootCache()
+    with pytest.raises(ValueError):
+        page("status", {"proof": "1"})
+    state["__latest_block"]["hash"] = app.state_root_cache.rebuild(state.items()).hex()
+    for kind, size in (("status", 4), ("notes", 2), ("serials", 1)):
+        proofs = page(kind, {"proof": "1"})["proofs"]
+        assert len(proofs) == size
+        assert all(len(b64decode(path, validate=True)) % 32 == 0 for path in proofs)
     for params in (
+        {"proof": "0"},
         {"start": "2"},
         {"start": "01"},
         {"limit": "0"},
@@ -101,7 +114,10 @@ def test_ledger_pages_have_one_committed_anchor_and_never_query_wallet_identifie
             page("notes", params)
 
 
-def test_strict_simulation_charges_exact_physical_compact_bytes():
+@pytest.mark.parametrize(
+    "operation,tag,size", [("deposit", 1, 20281), ("pay", 2, 97241), ("withdraw", 3, 97742)]
+)
+def test_strict_simulation_charges_exact_physical_compact_bytes(operation, tag, size):
     from base64 import b64encode
 
     from xian_accounts.hybrid import AUTH_BYTES, COMPACT_TAG
@@ -109,21 +125,16 @@ def test_strict_simulation_charges_exact_physical_compact_bytes():
     from xian.simulator import _estimated_transaction_size, _SpendEnvelope
     from xian.utils.encoding import canonical_json_text
 
+    record = b"XMP1" + bytes([tag]) + bytes(size - 5)
     payload = {
         "contract": "con_native_shielded_pool",
         "sender": "ab" * 32,
-        "function": "pay",
-        "kwargs": {"record": b64encode(b"XMP1\x02" + bytes(97236)).decode()},
+        "function": operation,
+        "kwargs": {"record": b64encode(record).decode()},
     }
     signed_payload = {**payload, "chain_id": "local", "nonce": 12, "chi_supplied": 80000}
     header = dict(signed_payload, kwargs={"record": ""})
-    wire = (
-        COMPACT_TAG
-        + bytes(AUTH_BYTES)
-        + b"XMP1\x02"
-        + bytes(97236)
-        + canonical_json_text(header).encode()
-    )
+    wire = COMPACT_TAG + bytes(AUTH_BYTES) + record + canonical_json_text(header).encode()
     assert _estimated_transaction_size(
         payload, chain_id="local", nonce=12, chi_supplied=80000, envelope=_SpendEnvelope.COMPACT
     ) == (len(wire), len(wire))

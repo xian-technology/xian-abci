@@ -144,6 +144,17 @@ fn payment(function: &str, kwargs: Value) -> Result<(usize, usize), String> {
 
 #[test]
 fn binary_payment_charges_decoded_record_instead_of_base64() {
+    for (name, tag, size) in [("deposit", 1, 20281), ("withdraw", 3, 97742)] {
+        let mut raw = b"XMP1".to_vec();
+        raw.push(tag);
+        raw.resize(size, 0);
+        let wire = 3544 + name.len() + size;
+        assert_eq!(
+            payment(name, json!({"record":STANDARD.encode(&raw)})).unwrap(),
+            (wire, wire)
+        );
+        assert!(payment("pay", json!({"record":STANDARD.encode(&raw)})).is_err());
+    }
     let mut record = compact::PAY_MAGIC.to_vec();
     record.resize(compact::PAY_BYTES, b'Q');
     assert_eq!(

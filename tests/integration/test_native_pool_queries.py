@@ -27,6 +27,10 @@ def test_native_pool_ledger_follows_commit(tmp_path):
             await chain.commit()
             status = await value(chain, "/matrict/status")
             assert status["note_count"] == 2 and status["serial_count"] == 0
+            for kind, count in (("status", 4), ("notes", 4), ("serials", 0)):
+                proven = await value(chain, f"/matrict/{kind}/proof=1")
+                assert len(proven.pop("proofs")) == count
+                assert proven == await value(chain, f"/matrict/{kind}")
             page = await value(chain, "/matrict/notes")
             assert page["app_hash"] == status["app_hash"] and page["next"] == 2
             assert [row["output_index"] for row in page["notes"]] == [0, 1]

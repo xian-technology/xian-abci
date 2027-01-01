@@ -6,6 +6,10 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 ## Unreleased
 
+### Breaking
+
+- Match VM admission revision 8 for binary deposits and withdrawals. Simulation charges the submitted bytes. Both node hosts serve V4 pool inclusion paths with `/proof=1`.
+
 ## 0.15.0 - 2027-01-01
 
 ### Breaking

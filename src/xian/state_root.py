@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from base64 import b64encode
 from collections.abc import Iterable
 from typing import Any
 
@@ -82,6 +83,12 @@ class StateRootCache:
     @property
     def root_hash(self) -> bytes:
         return self._tree.root_hash
+
+    def inclusion_proof(self, key: str, committed: bytes) -> str:
+        proof = self._tree.inclusion_proof(key, committed)
+        if proof is None or self._staged_old_leaf_hashes:
+            raise ValueError("committed state proof unavailable")
+        return b64encode(proof).decode("ascii")
 
     @property
     def leaf_count(self) -> int:

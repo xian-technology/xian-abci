@@ -499,3 +499,10 @@ A fourth capture covers that a deployment reads the contracts it imports, to
 refuse an import cycle. The one recorded deployment with an import costs 3 chi
 more. Fees, rewards, balances and hashes follow from that. Every status, event,
 error and other write is unchanged.
+
+## Binary native pool records
+
+Admission revision 8 requires binary deposits and withdrawals in strict
+envelopes. The new genesis execution policy changes the root in nine system
+blocks. Each serialized response differs only in that root. The other
+recorded receipts and writes stay identical.

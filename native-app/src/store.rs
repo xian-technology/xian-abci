@@ -5,6 +5,7 @@
 use std::{fs::File, os::unix::fs::MetadataExt, path::Path, sync::Arc};
 
 use anyhow::{Context, Result, anyhow, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use xian_vm_core::{
     lmdb_env::{LmdbEnv, LmdbError, OpenOptions, Txn},
     validator::{BlockState, HashedKeys, StagedRoot, StateView, Stored, storage_state_root},
@@ -122,6 +123,12 @@ impl Store {
             committed,
             pending: None,
         })
+    }
+
+    pub(crate) fn inclusion_proof(&self, key: &str) -> Option<String> {
+        self.root
+            .inclusion_proof(key, &self.committed.checkpoint.app_hash)
+            .map(|path| STANDARD.encode(path))
     }
 
     pub fn committed(&self) -> &Marker {

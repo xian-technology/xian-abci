@@ -44,11 +44,35 @@ pub(super) fn query(ctx: &Context<'_>) -> Answer {
         (text("note_count"), int(notes)),
         (text("serial_count"), int(serials)),
     ];
-    match ctx.key {
-        "status" if ctx.parts.len() == 2 => (),
-        "notes" => fields.extend(page(ctx, notes, 16, note)?),
-        "serials" => fields.extend(page(ctx, serials, 128, serial)?),
+    let prove = match ctx.params.get("proof") {
+        None => false,
+        Some(&"1") if enabled => true,
         _ => return Err(String::new()),
+    };
+    let mut keys = Vec::new();
+    match ctx.key {
+        "status" if ctx.parts.len() == 2 + usize::from(prove) => keys.extend([
+            FLAG.to_owned(),
+            ID.to_owned(),
+            format!("{POOL}.note_count"),
+            format!("{POOL}.serial_count"),
+        ]),
+        "notes" => fields.extend(page(ctx, notes, 16, note, &mut keys)?),
+        "serials" => fields.extend(page(ctx, serials, 128, serial, &mut keys)?),
+        _ => return Err(String::new()),
+    }
+    if prove {
+        let paths = keys
+            .iter()
+            .map(|key| {
+                ctx.app
+                    .store
+                    .inclusion_proof(key)
+                    .map(text)
+                    .ok_or_else(String::new)
+            })
+            .collect::<Result<_, _>>()?;
+        fields.push((text("proofs"), V::List(paths)));
     }
     Ok(V::Dict(fields))
 }
@@ -64,13 +88,14 @@ fn page(
     ctx: &Context<'_>,
     total: u64,
     default: u64,
-    row: fn(&Context<'_>, u64) -> Answer,
+    row: fn(&Context<'_>, u64, &mut Vec<String>) -> Answer,
+    keys: &mut Vec<String>,
 ) -> Result<[(V, V); 3], String> {
     if ctx.parts.len() != 2 + ctx.params.len()
         || ctx
             .params
             .keys()
-            .any(|key| !matches!(*key, "start" | "limit"))
+            .any(|key| !matches!(*key, "start" | "limit" | "proof"))
     {
         return Err(String::new());
     }
@@ -78,7 +103,7 @@ fn page(
     let limit = argument(ctx, "limit", default, 1..=default * 2)?;
     let end = (start + limit).min(total);
     let rows = (start..end)
-        .map(|i| row(ctx, i))
+        .map(|i| row(ctx, i, keys))
         .collect::<Result<_, _>>()?;
     Ok([
         (text("start"), int(start)),
@@ -103,11 +128,14 @@ fn argument(
         .ok_or_else(String::new)
 }
 
-fn note(ctx: &Context<'_>, index: u64) -> Answer {
-    let value = ctx.get(&format!("{POOL}.notes:{index}"))?;
-    let V::Dict(delivery) = ctx.get(&format!("{POOL}.deliveries:{index}"))? else {
+fn note(ctx: &Context<'_>, index: u64, keys: &mut Vec<String>) -> Answer {
+    let note = format!("{POOL}.notes:{index}");
+    let packet = format!("{POOL}.deliveries:{index}");
+    let value = ctx.get(&note)?;
+    let V::Dict(delivery) = ctx.get(&packet)? else {
         return Err(String::new());
     };
+    keys.extend([note, packet]);
     if !matches!(value, V::String(_)) {
         return Err(String::new());
     }
@@ -126,8 +154,9 @@ fn note(ctx: &Context<'_>, index: u64) -> Answer {
     ]))
 }
 
-fn serial(ctx: &Context<'_>, index: u64) -> Answer {
-    let V::String(value) = ctx.get(&format!("{POOL}.serial_index:{index}"))? else {
+fn serial(ctx: &Context<'_>, index: u64, keys: &mut Vec<String>) -> Answer {
+    let key = format!("{POOL}.serial_index:{index}");
+    let V::String(value) = ctx.get(&key)? else {
         return Err(String::new());
     };
     if value.len() != 64
@@ -137,5 +166,6 @@ fn serial(ctx: &Context<'_>, index: u64) -> Answer {
     {
         return Err(String::new());
     }
+    keys.push(key);
     Ok(text(value))
 }

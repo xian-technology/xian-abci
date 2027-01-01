@@ -227,8 +227,7 @@ def _uint_arg(params, key, default, maximum):
     return int(text)
 
 
-def ledger_page(ctx):
-    driver = ctx.app.client.raw_driver
+def _status(ctx, driver):
     get = driver.value_from_disk
     marker = get_committed_latest_block(driver)
     enabled = get(FLAG) is True
@@ -252,17 +251,35 @@ def ledger_page(ctx):
         note_count=count,
         serial_count=serial_count,
     )
+    return result
+
+
+def ledger_page(ctx):
+    driver = ctx.app.client.raw_driver
+    result = _status(ctx, driver)
+    prove = "proof" in ctx.params
+    if prove and (ctx.params["proof"] != "1" or not result["enabled"]):
+        raise ValueError("invalid native XIAN proof request")
     if ctx.key == "status":
-        if len(ctx.path_parts) != 2:
+        if len(ctx.path_parts) != 2 + int(prove):
             raise ValueError("unexpected status query parameters")
-        return result
+        keys = [FLAG, ID, POOL + ".note_count", POOL + ".serial_count"]
+    else:
+        keys = _rows(ctx, driver.value_from_disk, result)
+    if prove:
+        root = bytes.fromhex(result["app_hash"])
+        result["proofs"] = [ctx.app.state_root_cache.inclusion_proof(k, root) for k in keys]
+    return result
+
+
+def _rows(ctx, get, result):
     if (
         ctx.key not in ("notes", "serials")
-        or set(ctx.params) - {"start", "limit"}
+        or set(ctx.params) - {"start", "limit", "proof"}
         or len(ctx.path_parts) != 2 + len(ctx.params)
     ):
         raise ValueError("unknown native XIAN pool query")
-    total = count if ctx.key == "notes" else serial_count
+    total = result["note_count" if ctx.key == "notes" else "serial_count"]
     start = _uint_arg(ctx.params, "start", 0, total)
     limit = _uint_arg(
         ctx.params, "limit", 16 if ctx.key == "notes" else 128, 32 if ctx.key == "notes" else 256
@@ -270,11 +287,12 @@ def ledger_page(ctx):
     if limit == 0:
         raise ValueError("page limit must be positive")
     end = min(start + limit, total)
-    rows = []
+    rows, keys = [], []
     for index in range(start, end):
         if ctx.key == "notes":
-            note = get(f"{POOL}.notes:{index}")
-            delivery = get(f"{POOL}.deliveries:{index}")
+            note_key, delivery_key = f"{POOL}.notes:{index}", f"{POOL}.deliveries:{index}"
+            keys.extend((note_key, delivery_key))
+            note, delivery = get(note_key), get(delivery_key)
             if not isinstance(note, str) or not isinstance(delivery, dict):
                 raise ValueError("incomplete native XIAN pool note")
             rows.append(
@@ -286,8 +304,10 @@ def ledger_page(ctx):
                 )
             )
         else:
-            serial = get(f"{POOL}.serial_index:{index}")
+            keys.append(f"{POOL}.serial_index:{index}")
+            serial = get(keys[-1])
             if not isinstance(serial, str) or not re.fullmatch("[0-9a-f]{64}", serial):
                 raise ValueError("incomplete native XIAN pool spent index")
             rows.append(serial)
-    return result | {"start": start, "next": end, ctx.key: rows}
+    result.update({"start": start, "next": end, ctx.key: rows})
+    return keys

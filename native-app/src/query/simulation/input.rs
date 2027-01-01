@@ -153,10 +153,10 @@ impl Input {
         if body > compact::MAX_PAYLOAD_BYTES {
             return Err("invalid hybrid payload size/type".into());
         }
-        if self.contract == "con_native_shielded_pool" && self.function == "pay" {
+        if let Some((magic, size)) = compact::pool_record(&self.contract, &self.function) {
             // The compact encoding replaces the canonical Base64 text with
             // an empty string and sends the decoded record before the JSON.
-            body = body - payment_text_size(&self.kwargs)? + compact::PAY_BYTES;
+            body = body - payment_text_size(&self.kwargs, magic, size)? + size;
         }
         let size = compact::TAG.len() + compact::FRAME_BYTES + body;
         Ok((size, size))
@@ -173,7 +173,7 @@ fn tag_size(value: u64) -> usize {
     }
 }
 
-fn payment_text_size(kwargs: &[(String, V)]) -> Result<usize, String> {
+fn payment_text_size(kwargs: &[(String, V)], magic: &[u8], size: usize) -> Result<usize, String> {
     let [(name, value)] = kwargs else {
         return Err("unexpected or missing fields".into());
     };
@@ -189,7 +189,7 @@ fn payment_text_size(kwargs: &[(String, V)]) -> Result<usize, String> {
         base64::DecodeError::InvalidLastSymbol(..) => "noncanonical private payment",
         _ => "Incorrect padding",
     })?;
-    if raw.len() != compact::PAY_BYTES || !raw.starts_with(compact::PAY_MAGIC) {
+    if raw.len() != size || !raw.starts_with(magic) {
         return Err(invalid.into());
     }
     Ok(text.len())

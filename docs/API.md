@@ -307,6 +307,28 @@ Use a validating node you operate or explicitly trust. These latest-state routes
 | `/matrict/notes/start=0/limit=16` | `notes` contains the index, base64 native note, base64 delivery packet and output slot for each entry. Maximum page size is 32. |
 | `/matrict/serials/start=0/limit=128` | `serials` contains public spent serials in commit order, each encoded as 64 lowercase hex characters. Maximum page size is 256. |
 
+Append `/proof=1` to any of these paths for an enabled pool, for example
+`/matrict/notes/start=0/limit=32/proof=1`. This is a path option for committed
+state. Leave the generic ABCI `prove` flag unset. The `proofs` array uses
+one canonical padded Base64 string per key. Each string concatenates the
+32-byte sibling hashes from root to leaf, up to 256 siblings.
+
+| Response | Keys in proof order |
+| --- | --- |
+| Status | `__runtime_features.matrict`, `__matrict_pool_id`, then pool `note_count` and `serial_count` |
+| Notes | Pool `notes:i` followed by `deliveries:i` for each public index in order |
+| Serials | Pool `serial_index:i` for each public index in order |
+
+Prefix pool fields with `con_native_shielded_pool.`. Reconstruct the stored
+JSON with no spaces. The delivery value has `output_index` first and
+`packet` second. Use the V4 state tree's leaf and path definitions and
+fold the siblings in reverse order. Verify the starting counts and every
+requested index up to those counts. Check each distinct root against the
+selected node's committed headers. A changed root at H requires the header
+at H+1 naming H as its parent. A quiet tip may already carry the same root.
+Membership proofs depend on authentic headers. The validating RPC remains
+trusted for finality and freshness.
+
 Pages return inclusive `start` and exclusive `next`. A client can capture counts at its verified checkpoint and scan the immutable public prefixes on later heights. Pin the genesis, chain and pool throughout. The public scan requires no wallet identifier. Historical BDS note-token output and wallet queries belong to the earlier pool.
 
 The `con_native_shielded_pool` contract exports `deposit`, `pay`, and `withdraw`. Each takes one `record` in standard padded base64 and runs through the normal paid transaction path. One XIAN equals 100,000,000 pool atoms. The protocol charges a 4,000 chi verification fee for deposits or 40,000 chi for spends, plus ring lookup, execution and state costs. To simulate large records, POST a JSON-RPC `abci_query` using path `/simulate_tx` with the unsigned transaction payload JSON bytes in `data`. The hex payload path remains supported. Both accept at most 131,072 decoded payload bytes.
