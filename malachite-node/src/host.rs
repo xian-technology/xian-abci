@@ -810,9 +810,9 @@ impl Host {
         let decision = commit
             .prepare_decision(&mut app, certificate, bytes, &value, request)
             .await?;
-        // Drain the last parent-state check before the committed head changes.
-        let admission = self.backend.pause_admission().await;
-        let (next, indexed) = commit.commit_decision(&mut app, &decision, &value).await?;
+        let (next, indexed, admission) = commit
+            .commit_decision(&mut app, &decision, &value, self.backend.pause_admission())
+            .await?;
         if next.next_validators != self.state.next_validators {
             transport.enforce(&next.next_validators)?;
         }

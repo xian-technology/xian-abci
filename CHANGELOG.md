@@ -28,6 +28,7 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 - Compact transfers report the verified sender and nonce even when the
   admission cache is too small to keep the transaction.
+- Nodes can continue checking transfers while they journal a decided block.
 - Offline application backups sync immutable versions before atomically
   switching the active archive link. Listing warns and skips invalid
   manifests without reading every archive.

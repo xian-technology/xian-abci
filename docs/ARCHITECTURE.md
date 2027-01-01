@@ -122,8 +122,10 @@ before releasing the duplicate and staging the verified original.
 The consensus host checks parent votes and evidence and prepares the
 finalization request before acquiring exclusive application access.
 Finalization, durable staging, commit, publication and mempool reconciliation
-stay serialized. Before staging, the node drains the last admission check
-and holds the admission lock through publication and queue reconciliation.
+stay serialized. While the node stages the hidden journal entry, admission
+can continue against the committed parent. The node drains admission before
+the application commit and holds the lock through publication and queue
+reconciliation.
 The journal writes the decision directly into reserved
 database space and indexes the earliest position for each transaction hash.
 The relay reuses the last two committed indexes to drop late peer copies.

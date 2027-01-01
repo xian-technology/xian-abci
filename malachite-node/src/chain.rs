@@ -413,9 +413,9 @@ impl<'a> BlockCommit<'a> {
         // The entire reconstructed decision matched. Release its receipts
         // before staging the identical archived decision in redb.
         drop(decision);
-        self.commit_decision(app, archived, &value)
+        self.commit_decision(app, archived, &value, std::future::ready(()))
             .await
-            .map(|(state, _)| state)
+            .map(|(state, _, ())| state)
     }
 
     pub async fn prepare_decision(
@@ -449,20 +449,25 @@ impl<'a> BlockCommit<'a> {
         })
     }
 
-    pub async fn commit_decision(
+    pub async fn commit_decision<G>(
         &self,
         app: &mut Application,
         decision: &Decision,
         value: &BlockValue,
-    ) -> Result<(ChainState, TransactionIndex)> {
+        pause_admission: impl Future<Output = G>,
+    ) -> Result<(ChainState, TransactionIndex, G)> {
         let stage_started = Instant::now();
         let indexed = block_in_place(|| self.store.stage(decision, &value.txs))?;
         tracing::trace!(height = decision.height, elapsed = ?stage_started.elapsed(), "stage application decision");
+        // The journal is invisible to readers and CheckTx still sees the parent.
+        // Drain admission before changing that parent. The caller keeps the
+        // guard until the published block has been reconciled with the pool.
+        let admission = pause_admission.await;
         commit_application(app, decision).await?;
         let publish_started = Instant::now();
         let state = block_in_place(|| self.store.complete(self.state, decision, &value.evidence))?;
         tracing::trace!(height = decision.height, elapsed = ?publish_started.elapsed(), "publish application decision");
-        Ok((state, indexed))
+        Ok((state, indexed, admission))
     }
 }
 

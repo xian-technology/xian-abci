@@ -831,10 +831,30 @@ async fn each_height_uses_its_own_validators_through_changes_and_restarts() {
         assert_eq!(decision.upcoming_validators, set(height + 2));
         match stop {
             Stop::Nowhere => {
-                commit
-                    .commit_decision(&mut client, &decision, &value)
+                let gate = tokio::sync::Mutex::new(());
+                let pause = async {
+                    // Once admission drains, only the journal can see the new block.
+                    assert_eq!(store.pending().unwrap().unwrap().height, height);
+                    assert!(store.block(height).unwrap().is_none());
+                    assert_eq!(
+                        app.committed
+                            .lock()
+                            .unwrap()
+                            .info
+                            .as_ref()
+                            .unwrap()
+                            .last_block_height,
+                        height as i64 - 1
+                    );
+                    gate.lock().await
+                };
+                let (_, _, guard) = commit
+                    .commit_decision(&mut client, &decision, &value, pause)
                     .await
                     .unwrap();
+                assert_eq!(store.published_height(), height);
+                assert!(gate.try_lock().is_err());
+                drop(guard);
             }
             Stop::BeforeCommit => drop(store.stage(&decision, &value.txs).unwrap()),
             Stop::AfterCommit => {
