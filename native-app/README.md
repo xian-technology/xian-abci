@@ -141,6 +141,11 @@ values, key pages, next nonces, contract metadata, validator views, evidence
 and retention policy, patch inventories and MatRiCT ledger pages. Resume
 key pages with `next_after_hex` as `after_hex` for unambiguous storage keys.
 
+For `/contract_methods` and `/contract_vars`, the application prefers the
+stored IR. On source-only archives, it reads module-level exports and
+storage declarations throughout the file. Method arguments include
+keyword-only and variadic parameters in declaration order.
+
 Send one JSON call in the data of `/simulate_tx` or its hexadecimal bytes in
 `/simulate_tx/<hex>`. The decoded limit is 131,072 bytes. Each estimate pins
 one committed snapshot. Every trial starts from that snapshot and discards

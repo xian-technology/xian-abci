@@ -111,6 +111,60 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn source_methods_only_list_module_exports_with_all_callable_parameters() {
+        let source = r#"
+def helper():
+    @export
+    def inner():
+        return 0
+
+@export
+def add(base: int, *history: int, amount: int, unit: str = "USD", **extra: int):
+    return base + amount
+"#;
+        let parsed = source::parse("con_counter", source.into()).unwrap();
+        let ir = json!({"functions": [{
+            "name": "add", "visibility": "export", "parameters": [
+                {"name": "base", "annotation": "int"},
+                {"name": "history", "annotation": "int"},
+                {"name": "amount", "annotation": "int"},
+                {"name": "unit", "annotation": "str"},
+                {"name": "extra", "annotation": "int"}
+            ]
+        }]});
+        assert_eq!(parsed.value(true), from_ir(&ir, true).unwrap());
+    }
+
+    #[test]
+    fn keyword_annotations_keep_the_same_depth_limit_as_source_metadata_in_python() {
+        let nested = format!("{}int{}", "list[".repeat(16), "]".repeat(16));
+        let source =
+            format!("@export\ndef check(*, within: {nested}, beyond: list[{nested}]):\n    pass\n");
+        let parsed = source::parse("con_counter", source).unwrap();
+        let args = V::List(vec![
+            argument("within", Some(&nested)),
+            argument("beyond", None),
+        ]);
+        let method = dict([("name", text("check")), ("arguments", args)]);
+        assert_eq!(
+            parsed.value(true),
+            dict([("methods", V::List(vec![method]))])
+        );
+    }
+
+    #[test]
+    fn source_storage_includes_late_declarations_but_not_local_assignments() {
+        let source = "accounts = Hash()\n\ndef helper():\n    local = Variable()\n\n\
+            total = Variable()\nledger = Hash()\n";
+        let parsed = source::parse("con_counter", source.into()).unwrap();
+        let expected = dict([
+            ("variables", V::List(vec![text("total")])),
+            ("hashes", V::List(vec![text("accounts"), text("ledger")])),
+        ]);
+        assert_eq!(parsed.value(false), expected);
+    }
+
+    #[test]
     fn methods_are_those_a_transaction_can_call() {
         let ir = json!({"functions": [
             {"name": "seed", "visibility": "construct"},

@@ -13,6 +13,9 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 ### Fixed
 
+- On archives with only contract source, the native application now lists
+  all exported arguments and storage declared after functions. It omits
+  nested functions from the list of callable methods.
 - Dashboard search opens scalar state keys directly and requests each
   contract once. State lookups distinguish query errors from missing keys
   and keep the latest result when requests finish out of order.

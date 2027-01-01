@@ -15,9 +15,6 @@ pub(super) fn parse(name: &str, raw: String) -> Result<Metadata, String> {
     let unit = SourceUnit::new(name, raw).map_err(|_| String::new())?;
     let module = parse_to_syntax(&unit).map_err(|_| String::new())?;
     for stmt in &module.body {
-        if matches!(stmt, Stmt::FunctionDef { .. }) {
-            break;
-        }
         if let Stmt::Assign { targets, value, .. } = stmt
             && let Some(Expr::Name { id, .. }) = targets.first()
             && let Some(kind) = constructor(value)
@@ -53,39 +50,25 @@ fn is_export(decorator: &Expr) -> bool {
     matches!(target, Expr::Name { id, .. } if id == "export")
 }
 
-// ast.walk enumerates functions breadth-first.
 fn methods(output: &mut Metadata, body: &[Stmt]) {
-    let mut queue = std::collections::VecDeque::from([body]);
-    while let Some(stmts) = queue.pop_front() {
-        for stmt in stmts {
-            match stmt {
-                Stmt::FunctionDef {
-                    name,
-                    decorators,
-                    parameters,
-                    body,
-                    ..
-                } => {
-                    if decorators.iter().any(is_export) {
-                        let args = parameters
-                            .iter()
-                            .filter(|p| p.kind == SyntaxParameterKind::PositionalOrKeyword)
-                            .map(|p| {
-                                let kind = p.annotation.as_ref().and_then(|a| annotation(a, 0));
-                                argument(&p.name, kind.as_deref())
-                            });
-                        output.method(name, args);
-                    }
-                    queue.push_back(body);
-                }
-                Stmt::If { body, orelse, .. }
-                | Stmt::While { body, orelse, .. }
-                | Stmt::For { body, orelse, .. } => {
-                    queue.push_back(body);
-                    queue.push_back(orelse);
-                }
-                _ => {}
-            }
+    for stmt in body {
+        if let Stmt::FunctionDef {
+            name,
+            decorators,
+            parameters,
+            ..
+        } = stmt
+            && decorators.iter().any(is_export)
+        {
+            // Only module exports are callable. IR rejects positional-only arguments.
+            let args = parameters
+                .iter()
+                .filter(|p| p.kind != SyntaxParameterKind::PositionalOnly)
+                .map(|p| {
+                    let kind = p.annotation.as_ref().and_then(|a| annotation(a, 0));
+                    argument(&p.name, kind.as_deref())
+                });
+            output.method(name, args);
         }
     }
 }
