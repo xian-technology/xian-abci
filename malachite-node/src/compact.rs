@@ -31,16 +31,24 @@ pub fn identifier(data: &[u8]) -> BlockId {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Announcement,
+    Proposal,
+}
+
 // A reconnect may replay the pending snapshot within the duplicate window.
 // Remember which stream owns the pull without keeping its queue alive.
 struct Request {
+    source: Source,
     started: Instant,
     link: Weak<mpsc::Sender<Key>>,
 }
 
 impl Request {
-    fn new(started: Instant, link: &Pull) -> Self {
+    fn new(started: Instant, link: &Pull, source: Source) -> Self {
         Self {
+            source,
             started,
             link: Arc::downgrade(link),
         }
@@ -64,12 +72,14 @@ struct State {
 }
 
 impl State {
-    fn can_request(&mut self, key: &Key, now: Instant, retry: bool) -> bool {
+    fn can_claim(&mut self, key: &Key, now: Instant, replace_probe: bool) -> bool {
         if self.bodies.contains_key(key) {
             return false;
         }
         if let Some(request) = self.requested.get(key) {
-            return retry || !request.active(now);
+            // Reconstruction tries arbitrary peers. A retry or a real
+            // announcement supersedes a probe, never a live announcement.
+            return !request.active(now) || (replace_probe && request.source == Source::Proposal);
         }
         if self.requested.len() < MAX_KEYS {
             return true;
@@ -146,14 +156,16 @@ impl Cache {
         Some(hash)
     }
 
-    // One pull across all peers. A dropped connection cannot reserve a hash forever.
+    // Only one announcing stream owns a pull. Proposal probes can race it.
     pub fn claim(&self, hash: Key, link: &Pull) -> bool {
         let mut state = self.state.lock().unwrap();
         let now = Instant::now();
-        if !state.can_request(&hash, now, false) {
+        if !state.can_claim(&hash, now, true) {
             return false;
         }
-        state.requested.insert(hash, Request::new(now, link));
+        state
+            .requested
+            .insert(hash, Request::new(now, link, Source::Announcement));
         true
     }
 
@@ -190,8 +202,16 @@ impl Cache {
         let now = Instant::now();
         for (i, key) in keys.iter().enumerate() {
             let link = &links[(i + attempt) % links.len()];
-            if state.can_request(key, now, attempt > 0) && link.try_send(*key).is_ok() {
-                state.requested.insert(*key, Request::new(now, link));
+            if state.can_claim(key, now, attempt > 0) {
+                if link.try_send(*key).is_ok() {
+                    state
+                        .requested
+                        .insert(*key, Request::new(now, link, Source::Proposal));
+                }
+            } else if attempt > 0 && state.requested.contains_key(key) {
+                // Retry a missing body without taking ownership away from
+                // the stream that announced it.
+                let _ = link.try_send(*key);
             }
         }
         true
@@ -301,7 +321,7 @@ mod tests {
         assert_eq!(actual.unwrap(), original);
     }
     #[test]
-    fn closing_a_stream_releases_only_its_own_pulls() {
+    fn a_proposal_retry_preserves_the_announcing_streams_claim() {
         let cache = Cache::default();
         let (first, original) = cache.subscribe();
         let (second, mut current) = cache.subscribe();
@@ -311,9 +331,10 @@ mod tests {
         assert!(!cache.claim(key, &second));
         assert!(cache.request_missing(&[key], 1));
         assert_eq!(current.try_recv().unwrap(), key);
-        drop(original);
         assert!(!cache.claim(key, &third));
         drop(current);
+        assert!(!cache.claim(key, &third));
+        drop(original);
         assert!(cache.claim(key, &third));
     }
 
@@ -331,7 +352,30 @@ mod tests {
         drop(original);
         assert!(cache.request_missing(&[key], 0));
         assert_eq!(requests.try_recv().unwrap(), key);
+        // The probe may have preceded the peer acquiring the body.
+        assert!(cache.claim(key, &second));
         assert!(!cache.claim(key, &second));
+    }
+
+    #[test]
+    fn closing_the_initial_probe_does_not_evict_a_live_retry() {
+        let cache = Cache::default();
+        let (_first, mut original) = cache.subscribe();
+        let (second, mut retry) = cache.subscribe();
+        let body = Bytes::from(vec![4; MIN_BODY]);
+        let key = tx_hash(&body);
+        assert!(cache.request_missing(&[key], 0));
+        assert_eq!(original.try_recv().unwrap(), key);
+        assert!(cache.request_missing(&[key], 0));
+        assert!(original.try_recv().is_err());
+        assert!(cache.request_missing(&[key], 1));
+        assert_eq!(retry.try_recv().unwrap(), key);
+        drop(original);
+        // Fill the table and trigger a sweep while the retry is in flight.
+        for i in 0..MAX_KEYS {
+            cache.claim(tx_hash(&i.to_be_bytes()), &second);
+        }
+        assert!(cache.receive(body));
     }
 
     #[test]
@@ -340,15 +384,18 @@ mod tests {
         let (first, original) = cache.subscribe();
         let now = Instant::now();
         let mut state = State::default();
-        state
-            .requested
-            .extend((0..MAX_KEYS).map(|i| (tx_hash(&i.to_be_bytes()), Request::new(now, &first))));
+        state.requested.extend((0..MAX_KEYS).map(|i| {
+            (
+                tx_hash(&i.to_be_bytes()),
+                Request::new(now, &first, Source::Announcement),
+            )
+        }));
         let extra = [42; 32];
-        assert!(!state.can_request(&extra, now, false));
+        assert!(!state.can_claim(&extra, now, true));
         drop(original);
-        assert!(state.can_request(&tx_hash(&0usize.to_be_bytes()), now, false));
-        assert!(!state.can_request(&extra, now + Duration::from_millis(999), false));
-        assert!(state.can_request(&extra, now + Duration::from_secs(1), false));
+        assert!(state.can_claim(&tx_hash(&0usize.to_be_bytes()), now, true));
+        assert!(!state.can_claim(&extra, now + Duration::from_millis(999), true));
+        assert!(state.can_claim(&extra, now + Duration::from_secs(1), true));
     }
 
     #[test]
@@ -356,7 +403,7 @@ mod tests {
         let cache = Cache::default();
         let (link, _requests) = cache.subscribe();
         let now = Instant::now();
-        let request = Request::new(now, &link);
+        let request = Request::new(now, &link, Source::Announcement);
         assert!(request.active(now + Duration::from_millis(4999)));
         assert!(!request.active(now + Duration::from_secs(5)));
     }
@@ -412,5 +459,23 @@ mod tests {
         let mut data = wire[..HEADER].to_vec();
         data.extend_from_slice(&swapped.encode().unwrap());
         assert!(cache.expand(&data, id, 85000).await.is_none());
+    }
+
+    #[test]
+    fn an_unanswered_proposal_pull_must_not_hide_the_advertised_body() {
+        let cache = Cache::default();
+        let body = Bytes::from(vec![4; MIN_BODY]);
+        let key = tx_hash(&body);
+        let (_other, mut unconfirmed) = cache.subscribe();
+        let (source, _rx) = cache.subscribe();
+        // Reconstruction tries an arbitrary link. This peer has no body to serve.
+        assert!(cache.request_missing(&[key], 0));
+        assert_eq!(unconfirmed.try_recv().unwrap(), key);
+        // A different peer actually has the bytes and announces them once.
+        assert!(cache.claim(key, &source));
+        assert!(!cache.claim(key, &source));
+        assert!(cache.receive(body.clone()));
+        assert!(!cache.receive(body.clone()));
+        assert_eq!(cache.get(&key), Some(body));
     }
 }

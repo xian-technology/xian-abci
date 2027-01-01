@@ -6,6 +6,14 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 ## Unreleased
 
+### Fixed
+
+- Request a transaction from the peer announcing it even when compact
+  proposal reconstruction has already asked a peer that may lack it.
+  This prevents missed announcements from leaving gaps in the queue.
+- Finish admission of a fully received transaction if the relay connection
+  fails while the previous transaction is still being checked.
+
 ### Added
 
 - Overlap verification of adjacent private payments in the Unix replay host. Set `XIAN_MATRICT_VERIFY_PROCESSES=1` to run serially.

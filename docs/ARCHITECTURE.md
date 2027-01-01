@@ -138,8 +138,10 @@ The relay reuses the last two committed indexes to drop late peer copies.
 In-flight peer requests for the same hash share one admission attempt.
 The [transaction relay](../malachite-node/README.md#transaction-distribution)
 announces hashes and sends requested payment records in binary when possible.
-Pending requests track the requesting connection. Closing it permits an
-immediate retry on the next announcement, including a reconnect snapshot.
+The relay tracks which connection announced a missing body. Closing that
+connection permits an immediate retry on the next announcement. Compact
+proposal requests can target peers that lack the body, so they neither
+suppress the first announcement nor replace its connection on retry.
 Compact proposals reference ordered signed transaction IDs. The host checks
 the proposer signature and reconstructs the canonical block before normal
 validation and persistence. The transport cache does not determine validity.

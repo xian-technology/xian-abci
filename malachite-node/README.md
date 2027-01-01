@@ -285,16 +285,18 @@ Live offers skip the authenticated source. The sender can serve locally
 admitted and proposed bodies from a FIFO cache bounded by 64 MiB and
 32,768 entries. Cache hits never authorize a transaction.
 
-An outstanding body request suppresses duplicate requests while its
-connection remains open, for up to five seconds. If the connection
-closes, the next announcement can request the body immediately. A
-reconnecting peer announces its pending queue before live traffic.
+A request made in response to an announcement suppresses duplicate
+announcements for up to five seconds while that connection stays open.
+A reconnecting peer announces its pending queue before live traffic.
+Compact proposal reconstruction can ask a peer for a body before it
+announces that transaction. Such requests leave the receiver free to
+act on the first announcement, including one in a reconnect snapshot.
 Different peers can deliver bodies in different orders.
 
 The receiver can fetch one more requested body while the preceding
 transaction waits for admission. Both bodies count toward the shared
-frame limit. Admission stays ordered on each stream and a failed request
-writer allows an outstanding application exchange to finish.
+frame limit. If the request writer fails, the receiver finishes the
+current admission and submits any complete frame already read, in order.
 
 Before asking the application to prepare a new proposal, the node fills
 each sender's candidate positions, in FIFO order, with that sender's

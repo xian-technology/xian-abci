@@ -366,6 +366,19 @@ async fn receive_peer<F: Future<Output = ()>>(
     .await
 }
 
+// Keep the frame permit through admission, including on disconnect.
+async fn submit_frame<F: Future<Output = ()>>(
+    frame: InboundFrame<'_>,
+    source: Option<SocketAddr>,
+    submit: &impl Fn(RelayTx) -> F,
+) {
+    submit(RelayTx {
+        raw: frame.tx,
+        source,
+    })
+    .await;
+}
+
 async fn receive_stream<F: Future<Output = ()>>(
     reader: &mut (impl AsyncReadExt + Unpin),
     writer: &mut (impl AsyncWriteExt + Unpin),
@@ -393,14 +406,7 @@ async fn receive_stream<F: Future<Output = ()>>(
         // Keep reading announcements and make the next requested body available
         // for block reconstruction while admission is busy. Submit in stream
         // order. Both bodies count toward the shared frame budget.
-        let admit = async move {
-            let _permit = frame._permit;
-            submit(RelayTx {
-                raw: frame.tx,
-                source,
-            })
-            .await;
-        };
+        let admit = submit_frame(frame, source, submit);
         tokio::pin!(admit);
         let early = {
             let next = next_frame(
@@ -424,7 +430,12 @@ async fn receive_stream<F: Future<Output = ()>>(
             Err(next) => {
                 let written = write_while(admit, send.as_mut()).await;
                 let frame = next?;
-                written?;
+                if let Err(error) = written {
+                    // This complete frame may already be in the body cache,
+                    // so another announcement will not fetch it again.
+                    submit_frame(frame, source, submit).await;
+                    return Err(error);
+                }
                 frame
             }
         };
@@ -815,47 +826,67 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_pull_writer_behind_a_lookahead_frame_finishes_the_admission() {
+    async fn a_broken_pull_writer_still_submits_the_cached_lookahead_body_in_order() {
         let (mut client, mut reader) = duplex(1024);
         let (mut writer, mut reverse) = duplex(1);
         let budget = Semaphore::new(2);
         let cache = Cache::default();
         let resume = tokio::sync::Notify::new();
         let (progress, mut observed) = mpsc::channel(2);
-        let submit = |_: RelayTx| async {
-            progress.send("started").await.unwrap();
-            resume.notified().await;
-            progress.send("finished").await.unwrap();
+        let source = Some(SocketAddr::from(([127, 0, 0, 1], 1234)));
+        let submit = |tx: RelayTx| {
+            assert_eq!(tx.source, source);
+            let budget = &budget;
+            let progress = &progress;
+            let resume = &resume;
+            async move {
+                if tx.raw == b"first"[..] {
+                    resume.notified().await;
+                } else {
+                    assert_eq!(budget.available_permits(), 1);
+                }
+                progress.send(tx.raw).await.unwrap();
+            }
         };
         let connection = receive_stream(
             &mut reader,
             &mut writer,
-            None,
+            source,
             &cache,
             1024,
             &budget,
             &submit,
         );
+        let body = Bytes::from(vec![17; MIN_BODY]);
+        let key = tx_hash(&body);
         let exercise = async {
             write_frame(&mut client, b"first").await.unwrap();
-            assert_eq!(observed.recv().await, Some("started"));
-            offer(&mut client, &[19; MIN_BODY]).await.unwrap();
+            offer(&mut client, &body).await.unwrap();
+            let mut request = [0; 32];
+            reverse.read_exact(&mut request).await.unwrap();
+            assert_eq!(request, key);
+            // Stall a subsequent request while the first reply arrives.
+            let later = [19; MIN_BODY];
+            offer(&mut client, &later).await.unwrap();
             reverse.read_u8().await.unwrap();
-            // The next frame is read ahead while the writer still runs.
-            write_frame(&mut client, b"second").await.unwrap();
-            while budget.available_permits() != 0 {
+            write_frame(&mut client, &body).await.unwrap();
+            while cache.get(&key).is_none() {
                 tokio::task::yield_now().await;
             }
+            assert_eq!(budget.available_permits(), 0);
             drop(reverse);
-            for _ in 0..8 {
+            let (retry, _requests) = cache.subscribe();
+            while !cache.claim(tx_hash(&later), &retry) {
                 tokio::task::yield_now().await;
             }
+            assert!(observed.try_recv().is_err());
             resume.notify_one();
         };
         let run = async { tokio::join!(biased; connection, exercise) };
         let (result, _) = timeout(Duration::from_secs(2), run).await.unwrap();
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
-        assert_eq!(observed.try_recv().unwrap(), "finished");
+        assert_eq!(observed.try_recv().unwrap(), b"first"[..]);
+        assert_eq!(observed.try_recv().unwrap(), body);
         assert_eq!(budget.available_permits(), 2);
     }
 
