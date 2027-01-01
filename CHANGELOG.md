@@ -26,9 +26,9 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 ### Changed
 
-- The node and Python application now increase small Unix socket send
-  buffers to reduce delays when exchanging large blocks. Larger buffers
-  keep their existing size.
+- The node and Python application now request 256 KiB for Unix socket send
+  buffers smaller than 64 KiB to reduce delays when exchanging large blocks.
+  Buffers of 64 KiB or more keep their existing size.
 
 ### Fixed
 

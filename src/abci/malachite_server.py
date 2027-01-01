@@ -11,7 +11,7 @@ from loguru import logger
 
 from abci.malachite.v1 import application_pb2 as wire
 from abci.malachite.v1.types_pb2 import CheckTxType, ResponseFinalizeBlock
-from abci.utils import finalize_chunks, read_message, write_message
+from abci.utils import WRITE_CHUNK, finalize_chunks, read_message, write_message
 
 VERSION = 1
 MAX_READERS = 64
@@ -19,7 +19,7 @@ MAX_FRAME = 96 * 1024 * 1024
 MAX_READ_REQUEST = 11 * 1024 * 1024
 HANDSHAKE_TIMEOUT = 5
 READ_TIMEOUT = 10
-_CONSENSUS_SEND_BUFFER = 256 * 1024
+_CONSENSUS_SEND_BUFFER = 4 * WRITE_CHUNK
 
 _CONSENSUS_METHODS = {
     "info": "malachite_info",
@@ -36,12 +36,12 @@ _READ_METHODS = {"info": "malachite_info", "query": "query"}
 
 
 def _tune_consensus_socket(writer: asyncio.StreamWriter) -> None:
-    """Reduce stalls on large replies without replacing a larger send buffer."""
+    """Request four chunks only if the kernel buffer cannot hold one."""
     sock = writer.get_extra_info("socket")
     if sock is None:
         return
     with suppress(OSError):
-        if sock.getsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF) < _CONSENSUS_SEND_BUFFER:
+        if sock.getsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF) < WRITE_CHUNK:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, _CONSENSUS_SEND_BUFFER)
 
 

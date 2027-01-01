@@ -56,10 +56,10 @@ Dependency direction:
 The Rust node and application negotiate a versioned protobuf protocol over a
 private Unix socket. The node owns consensus and the transaction queue. One
 consensus session drives proposal validation, block execution and rechecks.
-On this session the Rust node and Python application each request a 256 KiB
-send buffer if the kernel reports a smaller one. This reduces stalls on
-large requests and replies. The kernel determines the actual size and
-the session can proceed if the option is unavailable.
+On this session the Rust node and Python application each check their send
+buffer once. If it is smaller than one 64 KiB reply chunk, they request
+256 KiB to reduce stalls on large requests and replies. The kernel decides
+the actual size. The session can proceed if the option is unavailable.
 A single separate CheckTx session serves new submissions and peer relays.
 An accepted CheckTx names the transaction's sender and nonce. The queue keeps
 one pending transaction per pair: a different transaction with a taken pair is

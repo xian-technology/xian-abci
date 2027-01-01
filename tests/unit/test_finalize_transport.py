@@ -49,7 +49,7 @@ async def _exchange(block, writer, sock=None):
     return server.app
 
 
-@pytest.mark.parametrize("initial", [4096, 512 * 1024])
+@pytest.mark.parametrize("initial", [4096, 32 * 1024, 64 * 1024, 104 * 1024, 512 * 1024])
 def test_consensus_reply_buffer_grows_only_when_small(initial):
     sock, peer = socket.socketpair()
     with sock, peer:
@@ -61,12 +61,12 @@ def test_consensus_reply_buffer_grows_only_when_small(initial):
         writer = MagicMock(drain=AsyncMock())
         asyncio.run(_exchange(_full_response(), writer, sock))
         after = sock.getsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF)
-        assert after == (target if before < 256 * 1024 else before)
+        assert after == (target if before < 64 * 1024 else before)
 
 
-def test_consensus_reply_buffer_at_target_is_left_alone():
+def test_consensus_reply_buffer_that_fits_one_chunk_is_left_alone():
     sock = MagicMock()
-    sock.getsockopt.return_value = 256 * 1024
+    sock.getsockopt.return_value = 64 * 1024
     asyncio.run(_exchange(_full_response(), MagicMock(drain=AsyncMock()), sock))
     sock.setsockopt.assert_not_called()
 
