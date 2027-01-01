@@ -595,6 +595,20 @@ def transfer(to: str, amount: int):
         response = check_executing_parent(self.app, spend, storage)
         self.assertEqual((response.code, response.sender, response.nonce), (0, self.sender, 7))
 
+    async def test_strict_genesis_accepts_compact_spends_and_refuses_legacy(self):
+        self.app.strict_accounts = True
+        self.driver.set(POLICY_KEY, {"version": 2, "transition_chi": 1000})
+        self.driver.set(RECORD_PREFIX + self.sender, self.current.to_dict())
+        self.driver.commit()
+        compact = self.compact_spend(7)
+        classical = wire(self.legacy())
+        for recheck in (False, True):
+            spend = await self.app.check_tx(compact, recheck=recheck)
+            self.assertEqual((spend.code, spend.sender, spend.nonce), (0, self.sender, 7))
+            legacy = await self.app.check_tx(classical, recheck=recheck)
+            self.assertNotEqual(legacy.code, 0)
+            self.assertIn("Hybrid authorization required", legacy.log)
+
     async def test_compact_admission_does_not_require_room_in_the_cache(self):
         from xian_vm_core import TransactionAdmissionCache
 
