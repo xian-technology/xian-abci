@@ -32,6 +32,12 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 - Validators and replicas can set `retention.max_history_gb` to prune old
   block and receipt history by size while preserving required history.
 
+### Changed
+
+- The node and Python application now request 256 KiB for Unix socket send
+  buffers smaller than 64 KiB to reduce delays when exchanging large blocks.
+  Buffers of 64 KiB or more keep their existing size.
+
 ### Fixed
 
 - Compact transfers report the verified sender and nonce even when the

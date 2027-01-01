@@ -12,7 +12,7 @@ from abci.malachite.v1.types_pb2 import ResponseFinalizeBlock
 
 # Maximum protobuf message length. The transport applies smaller role-specific limits.
 _MAX_FRAME_BYTES = 2**31 - 1
-_WRITE_CHUNK = 64 * 1024
+WRITE_CHUNK = 64 * 1024
 
 
 def get_logger(name: str) -> logging.Logger:
@@ -95,10 +95,10 @@ def finalize_chunks(block: ResponseFinalizeBlock) -> Iterator[bytearray]:
     for part in _finalize_parts(block):
         view = memoryview(part)
         while view:
-            space = _WRITE_CHUNK - len(pending)
+            space = WRITE_CHUNK - len(pending)
             pending.extend(view[:space])
             view = view[space:]
-            if len(pending) == _WRITE_CHUNK:
+            if len(pending) == WRITE_CHUNK:
                 yield pending
                 pending = bytearray()
     if pending:

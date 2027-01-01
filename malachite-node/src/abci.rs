@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail, ensure};
 use bytes::Bytes;
 use prost::Message;
+use rustix::net::sockopt::{set_socket_send_buffer_size, socket_send_buffer_size};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::time::{sleep, timeout};
@@ -16,6 +17,9 @@ use wire::{request, response};
 
 const VERSION: u32 = 1;
 const MAX_FRAME: usize = 96 * 1024 * 1024;
+// Match the Python application's reply chunk. Leave larger OS defaults alone.
+const REPLY_CHUNK: usize = 64 * 1024;
+const CONSENSUS_SEND_BUFFER: usize = 4 * REPLY_CHUNK;
 pub(crate) const MAX_FINALIZE_RESPONSE: usize = i32::MAX as usize;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
@@ -221,6 +225,13 @@ impl ReadApplication {
 
 impl Connection {
     async fn open(stream: UnixStream, role: wire::Role) -> Result<Self> {
+        // Large proposals can stall on small Unix send buffers. Tuning is optional.
+        if role == wire::Role::Consensus
+            && let Ok(size) = socket_send_buffer_size(&stream)
+            && size < REPLY_CHUNK
+        {
+            let _ = set_socket_send_buffer_size(&stream, CONSENSUS_SEND_BUFFER);
+        }
         let mut connection = Self {
             stream,
             failed: false,
@@ -329,6 +340,46 @@ fn closed(error: anyhow::Error) -> anyhow::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn only_small_consensus_send_buffers_grow_on_open() {
+        for (role, initial) in [
+            (wire::Role::Consensus, 4096),
+            // Linux reports twice the request, including at the threshold.
+            (wire::Role::Consensus, 32 * 1024),
+            (wire::Role::Consensus, 64 * 1024),
+            (wire::Role::Consensus, 104 * 1024),
+            (wire::Role::Consensus, 192 * 1024),
+            (wire::Role::Consensus, 512 * 1024),
+            (wire::Role::Admission, 4096),
+            (wire::Role::Read, 4096),
+        ] {
+            let (client, mut server) = UnixStream::pair().unwrap();
+            set_socket_send_buffer_size(&client, initial).unwrap();
+            let before = socket_send_buffer_size(&client).unwrap();
+            // Ask the kernel for the expected value: it may cap or double the request.
+            set_socket_send_buffer_size(&server, 256 * 1024).unwrap();
+            let target = socket_send_buffer_size(&server).unwrap();
+            let hello = wire::Open {
+                version: VERSION,
+                role: role as i32,
+            };
+            let response = wire::Response {
+                value: Some(response::Value::Open(hello)),
+            };
+            server
+                .write_all(&response.encode_length_delimited_to_vec())
+                .await
+                .unwrap();
+            let connection = Connection::open(client, role).await.unwrap();
+            let after = socket_send_buffer_size(&connection.stream).unwrap();
+            if role == wire::Role::Consensus && before < 64 * 1024 {
+                assert_eq!(after, target);
+            } else {
+                assert_eq!(after, before);
+            }
+        }
+    }
 
     /// What a slow answer leaves in the log.
     fn logged(answer: Duration) -> String {

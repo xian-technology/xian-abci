@@ -139,6 +139,7 @@ class AbciServerHandlerTests(unittest.IsolatedAsyncioTestCase):
         reader.feed_data(write_message(hello) + write_message(request))
         reader.feed_eof()
         writer = MagicMock()
+        writer.get_extra_info.return_value = None
         writer.drain = AsyncMock()
         writer.wait_closed = AsyncMock()
 
@@ -166,6 +167,7 @@ class AbciServerHandlerTests(unittest.IsolatedAsyncioTestCase):
         reader.feed_data(write_message(hello) + write_message(request))
         reader.feed_eof()
         writer = MagicMock()
+        writer.get_extra_info.return_value = None
         writer.drain = AsyncMock()
         writer.wait_closed = AsyncMock()
 
