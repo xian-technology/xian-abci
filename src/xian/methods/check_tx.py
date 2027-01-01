@@ -39,13 +39,8 @@ def _rejected_check_tx(self, *, error: Exception, raw_tx: bytes) -> ResponseChec
     return ResponseCheckTx(code=c.ErrorCode, log=f"{error_type}: {error}")
 
 
-def _admitted(self, raw_tx, tx=None) -> ResponseCheckTx:
+def _admitted(tx) -> ResponseCheckTx:
     """Accept, naming the sender and nonce for the node's one-per-pair mempool."""
-    if tx is None:
-        # Native admission retained the document it just checked.
-        cache = self.transaction_admission_cache
-        compact = raw_tx.startswith(COMPACT_PREFIXES)
-        tx = cache.account_document(raw_tx) if compact else cache.decode(raw_tx)
     payload = tx["payload"]
     return ResponseCheckTx(code=c.OkCode, sender=payload["sender"], nonce=payload["nonce"])
 
@@ -79,8 +74,10 @@ def _validate_live(self, tx, raw_tx):
         )
 
 
-def _check_compact(self, raw_tx, cache, storage, *, committed_only=False):
+def _check_compact(self, raw_tx, cache, storage, *, committed_only=False) -> ResponseCheckTx | None:
     validate_raw_tx_size(raw_tx, self.max_tx_bytes)
+
+    minimum = self.tx_fee_policy.minimum_chi(charged_bytes(raw_tx))
 
     def live(**kwargs):
         with self.profiler.scope("check_tx_compact_live"):
@@ -88,13 +85,13 @@ def _check_compact(self, raw_tx, cache, storage, *, committed_only=False):
                 raw_tx,
                 *storage,
                 max_chi=self.tx_fee_policy.max_tx_chi,
-                min_chi=self.tx_fee_policy.minimum_chi(charged_bytes(raw_tx)),
+                min_chi=minimum,
                 require_balance=self.tx_fee_policy.require_chi_balance,
                 **kwargs,
             )
 
     if live():
-        return True
+        return _admitted(cache.account_document(raw_tx))
     registry = registry_for_app(self)
     with self.profiler.scope("check_tx_static_admission"):
         tx = decode_account_candidate(raw_tx, self.chain_id)
@@ -104,16 +101,17 @@ def _check_compact(self, raw_tx, cache, storage, *, committed_only=False):
     # Anybody can make addresses for free. One without money is not worth a proof.
     if raw_tx.startswith(OPENING_PREFIX) and not live(authority=authority, proven=False):
         if committed_only:
-            return False
+            return None
         _validate_live(self, tx, raw_tx)
     with self.profiler.scope("check_tx_static_admission"):
         registry.verify(tx, raw_tx)
     if not live(authority=authority):
         if committed_only:
-            return False
+            return None
         _validate_live(self, tx, raw_tx)
         cache.remember_account(raw_tx, *authority)
-    return True
+    # A fresh document may exceed the cache budget. Use the one we verified.
+    return _admitted(tx)
 
 
 def check_executing_parent(self, raw_tx, storage):
@@ -122,59 +120,62 @@ def check_executing_parent(self, raw_tx, storage):
     if cache is None or not raw_tx.startswith(COMPACT_PREFIXES):
         return None
     try:
-        if _check_compact(self, raw_tx, cache, storage, committed_only=True):
-            return _admitted(self, raw_tx)
+        return _check_compact(self, raw_tx, cache, storage, committed_only=True)
     except LmdbStorageError:
         return None  # Retry under the transition lock.
     except Exception as error:
         if isinstance(error, ValueError):
             error = TransactionException(str(error))
         return _rejected_check_tx(self, error=error, raw_tx=raw_tx)
-    return None
 
 
-def _admit_or_decode(self, raw_tx):
-    if self.strict_accounts and not raw_tx.startswith(ACCOUNT_PREFIXES):
+def _check_legacy(self, raw_tx, cache, storage):
+    with self.profiler.scope("check_tx_native_admission"):
+        validate_raw_tx_size(raw_tx, self.max_tx_bytes)
+        tx = cache.check_live(
+            raw_tx,
+            *storage,
+            max_chi=self.tx_fee_policy.max_tx_chi,
+            min_chi=self.tx_fee_policy.minimum_chi(charged_bytes(raw_tx)),
+            require_balance=self.tx_fee_policy.require_chi_balance,
+        )
+    if tx is None:
+        return _admitted(cache.decode(raw_tx))
+    # Native admission defers overlays and irregular stored values.
+    registry_for_app(self).authorize(tx, raw_tx)
+    _validate_live(self, tx, raw_tx)
+    return _admitted(tx)
+
+
+def _admit(self, raw_tx):
+    account = raw_tx.startswith(ACCOUNT_PREFIXES)
+    if self.strict_accounts and not account:
         raise TransactionException("Hybrid authorization required")
     cache = admission_cache_for_chain(self.transaction_admission_cache, self.chain_id)
     storage = self.client.raw_driver.committed_storage()
     if cache is not None and storage is not None:
         try:
             if raw_tx.startswith(COMPACT_PREFIXES):
-                _check_compact(self, raw_tx, cache, storage)
-                return None
-            if not raw_tx.startswith(ACCOUNT_PREFIXES):
-                with self.profiler.scope("check_tx_native_admission"):
-                    validate_raw_tx_size(raw_tx, self.max_tx_bytes)
-                    tx = cache.check_live(
-                        raw_tx,
-                        *storage,
-                        max_chi=self.tx_fee_policy.max_tx_chi,
-                        min_chi=self.tx_fee_policy.minimum_chi(charged_bytes(raw_tx)),
-                        require_balance=self.tx_fee_policy.require_chi_balance,
-                    )
-                if tx is not None:
-                    # Native admission defers overlays and irregular stored values.
-                    registry_for_app(self).authorize(tx, raw_tx)
-                return tx
+                return _check_compact(self, raw_tx, cache, storage)
+            if not account:
+                return _check_legacy(self, raw_tx, cache, storage)
         except ValueError as error:
             raise TransactionException(str(error)) from error
     with self.profiler.scope("check_tx_static_admission"):
-        return decode_and_validate_transaction_static_bytes(
+        tx = decode_and_validate_transaction_static_bytes(
             raw_tx,
             chain_id=self.chain_id,
             max_raw_tx_bytes=self.max_tx_bytes,
             admission_cache=cache,
             account_registry=registry_for_app(self),
         )
+    _validate_live(self, tx, raw_tx)
+    return _admitted(tx)
 
 
 async def check_tx(self, raw_tx) -> ResponseCheckTx:
     try:
-        tx = _admit_or_decode(self, raw_tx)
-        if tx is not None:
-            _validate_live(self, tx, raw_tx)
-        return _admitted(self, raw_tx, tx)
+        return _admit(self, raw_tx)
     except LmdbStorageError as error:
         logger.warning("CheckTx could not read committed state")
         raise AdmissionUnavailable("Transaction admission temporarily unavailable") from error

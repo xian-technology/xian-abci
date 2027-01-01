@@ -595,6 +595,51 @@ def transfer(to: str, amount: int):
         response = check_executing_parent(self.app, spend, storage)
         self.assertEqual((response.code, response.sender, response.nonce), (0, self.sender, 7))
 
+    async def test_compact_admission_does_not_require_room_in_the_cache(self):
+        from xian_vm_core import TransactionAdmissionCache
+
+        from xian.methods.check_tx import check_executing_parent
+
+        self.driver.set(POLICY_KEY, {"version": 2, "transition_chi": 1000})
+        self.driver.set(RECORD_PREFIX + self.sender, self.current.to_dict())
+        self.driver.commit()
+        spend = self.compact_spend(7)
+        self.app.transaction_admission_cache = TransactionAdmissionCache(
+            self.app.chain_id, max_entries=1, max_bytes=len(spend), check_transfer_amount=False
+        )
+        storage = self.driver.committed_storage()
+        for response in (
+            await self.app.check_tx(spend),
+            check_executing_parent(self.app, spend, storage),
+        ):
+            self.assertEqual((response.code, response.sender, response.nonce), (0, self.sender, 7))
+        self.assertEqual(self.app.transaction_admission_cache.stats()["entries"], 0)
+        self.app.nonce_storage.set_nonce(self.sender, 7)
+        self.driver.commit()
+        self.assertNotEqual((await self.app.check_tx(spend, recheck=True)).code, 0)
+        self.assertNotEqual(check_executing_parent(self.app, spend, storage).code, 0)
+
+    async def test_repeated_spends_follow_committed_policy_and_same_epoch_key_replacement(self):
+        self.driver.set(POLICY_KEY, {"version": 2, "transition_chi": 1000})
+        self.driver.set(RECORD_PREFIX + self.sender, self.current.to_dict())
+        self.driver.commit()
+        spends = [self.compact_spend(nonce) for nonce in (4, 5)]
+        proposal = RequestProcessProposal(txs=spends)
+        for raw in spends:
+            self.assertEqual((await self.app.check_tx(raw)).code, 0)
+        self.assertEqual((await self.app._process_proposal(proposal)).status, 1)
+
+        replacement, _, _ = record(self.current.epoch)
+        self.driver.set(RECORD_PREFIX + self.sender, replacement.to_dict())
+        self.driver.commit()
+        self.assertEqual((await self.app._process_proposal(proposal)).status, 2)
+        self.driver.set(RECORD_PREFIX + self.sender, self.current.to_dict())
+        self.driver.set(
+            POLICY_KEY, {"version": 1, "transition_chi": 1000, "enrollment_open": False}
+        )
+        self.driver.commit()
+        self.assertEqual((await self.app._process_proposal(proposal)).status, 2)
+
     async def test_strict_nonce_jump_applies_to_cached_spends_and_recovery(self):
         self.driver.set(POLICY_KEY, {"version": 2, "transition_chi": 1000})
         self.driver.set(RECORD_PREFIX + self.sender, self.current.to_dict())

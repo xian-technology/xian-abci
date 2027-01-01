@@ -242,6 +242,12 @@ def _committed_record(stored):
     return hybrid.AccountRecord.from_dict(decode(stored))
 
 
+@lru_cache(maxsize=1)
+def _committed_policy(stored):
+    # Every CheckTx reads current bytes. Only their immutable parse is shared.
+    return RegistryPolicy.parse(decode(stored))
+
+
 class AccountRegistry:
     """One proposal, finalized block or CheckTx view, pinned to committed state."""
 
@@ -259,19 +265,18 @@ class AccountRegistry:
 
     @cached_property
     def policy(self):
-        return (
-            None
-            if self._stored_policy is None
-            else RegistryPolicy.parse(decode(self._stored_policy))
-        )
+        return None if self._stored_policy is None else _committed_policy(self._stored_policy)
 
     def committed_authority(self, sender):
         """The exact record and policy bytes read when authorizing this sender."""
-        return self._record(sender), self._stored_policy
+        record, _ = self._record(sender)
+        return record, self._stored_policy
 
     def _record(self, sender):
         if sender not in self._records:
-            self._records[sender] = self.environment.get((RECORD_PREFIX + sender).encode())
+            # A proposal may contain many spends by the same sender.
+            record = self.environment.get((RECORD_PREFIX + sender).encode())
+            self._records[sender] = record, sha256(record or b"").digest()
         return self._records[sender]
 
     def _listed(self, sender):
@@ -296,13 +301,13 @@ class AccountRegistry:
         if "tx_format" not in tx["metadata"]:
             return  # The native legacy decoder verified the signature.
         with _account_refusals():
-            self._verify_current(tx, self._record(tx["payload"]["sender"]), raw)
+            self._verify_current(tx, raw)
 
     def _check_rules(self, tx, raw):
         sender = tx["payload"]["sender"]
         if sender in self._transitioned:
             raise ValueError("account key change requires the next committed block")
-        current = self._record(sender)
+        current, _ = self._record(sender)
         if "tx_format" not in tx["metadata"]:
             self._require_classical(current)
             return
@@ -327,13 +332,14 @@ class AccountRegistry:
         if compact != (policy.version == 2 and not is_registry_transaction(tx)):
             raise ValueError("incorrect wire encoding for committed account policy")
 
-    def _verify_current(self, tx, current, raw):
+    def _verify_current(self, tx, raw):
+        current, digest = self._record(tx["payload"]["sender"])
         # Cache only a positive proof for the exact wire bytes, record and policy.
         # The block barrier, current authority, fee and nonce checks always run.
         if self._proofs is None or raw is None:
             self._verify_signatures(tx, current, raw)
             return
-        key = (sha256(raw).digest(), sha256(current or b"").digest(), self.policy)
+        key = (sha256(raw).digest(), digest, self.policy)
         if key in self._proofs:
             self._proofs.move_to_end(key)
             return
