@@ -1,6 +1,7 @@
 """Private writer compatibility with the generated protobuf encoder."""
 
 import asyncio
+import socket
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -28,7 +29,7 @@ def _full_response():
     return block
 
 
-async def _exchange(block, writer):
+async def _exchange(block, writer, sock=None):
     server = MalachiteApplicationServer(AsyncMock(), "unused")
     if isinstance(block, Exception):
         server.app.finalize_decided_block.side_effect = block
@@ -41,10 +42,43 @@ async def _exchange(block, writer):
     reader.feed_data(write_message(wire.Request(finalize_block=wire.FinalizeBlock())))
     reader.feed_data(write_message(wire.Request(info={})))
     reader.feed_eof()
+    writer.get_extra_info.side_effect = {"socket": sock}.get
     writer.wait_closed = AsyncMock()
     with patch.object(server, "_request_stop"):
         await server._handler(reader, writer)
     return server.app
+
+
+@pytest.mark.parametrize("initial", [4096, 512 * 1024])
+def test_consensus_reply_buffer_grows_only_when_small(initial):
+    sock, peer = socket.socketpair()
+    with sock, peer:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, initial)
+        before = sock.getsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF)
+        # Account for the platform's socket limits and buffer accounting.
+        peer.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 256 * 1024)
+        target = peer.getsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF)
+        writer = MagicMock(drain=AsyncMock())
+        asyncio.run(_exchange(_full_response(), writer, sock))
+        after = sock.getsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF)
+        assert after == (target if before < 256 * 1024 else before)
+
+
+def test_consensus_reply_buffer_at_target_is_left_alone():
+    sock = MagicMock()
+    sock.getsockopt.return_value = 256 * 1024
+    asyncio.run(_exchange(_full_response(), MagicMock(drain=AsyncMock()), sock))
+    sock.setsockopt.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", ["getsockopt", "setsockopt"])
+def test_socket_option_failure_keeps_consensus_running(failure):
+    sock = MagicMock()
+    sock.getsockopt.return_value = 4096
+    getattr(sock, failure).side_effect = OSError("socket option unavailable")
+    writer = MagicMock(drain=AsyncMock())
+    app = asyncio.run(_exchange(_full_response(), writer, sock))
+    app.malachite_info.assert_awaited_once()
 
 
 @pytest.mark.parametrize(

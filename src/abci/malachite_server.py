@@ -3,6 +3,7 @@
 import asyncio
 import inspect
 import signal
+import socket
 from contextlib import suppress
 
 from google.protobuf.message import DecodeError
@@ -18,6 +19,7 @@ MAX_FRAME = 96 * 1024 * 1024
 MAX_READ_REQUEST = 11 * 1024 * 1024
 HANDSHAKE_TIMEOUT = 5
 READ_TIMEOUT = 10
+_CONSENSUS_SEND_BUFFER = 256 * 1024
 
 _CONSENSUS_METHODS = {
     "info": "malachite_info",
@@ -31,6 +33,16 @@ _CONSENSUS_METHODS = {
 }
 _ADMISSION_METHODS = {"check_tx": "_check_tx"}
 _READ_METHODS = {"info": "malachite_info", "query": "query"}
+
+
+def _tune_consensus_socket(writer: asyncio.StreamWriter) -> None:
+    """Reduce stalls on large replies without replacing a larger send buffer."""
+    sock = writer.get_extra_info("socket")
+    if sock is None:
+        return
+    with suppress(OSError):
+        if sock.getsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF) < _CONSENSUS_SEND_BUFFER:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, _CONSENSUS_SEND_BUFFER)
 
 
 async def _send(writer, response: wire.Response | ResponseFinalizeBlock):
@@ -120,6 +132,7 @@ class MalachiteApplicationServer:
                 await self._serve_admission(reader, writer, hello)
             else:
                 self._has_consensus = owns_consensus = True
+                _tune_consensus_socket(writer)
                 await _send(writer, wire.Response(open=hello))
                 await self._serve_stream(reader, writer, _CONSENSUS_METHODS, "consensus", MAX_FRAME)
         except (asyncio.IncompleteReadError, ConnectionError):
