@@ -106,14 +106,19 @@ class TestFinalizeBlock(unittest.IsolatedAsyncioTestCase):
 
         tx_events = response.tx_results[0].events
         self.assertEqual([event.type for event in tx_events], ["StateChange", "Transfer"])
-
-        transfer_event = tx_events[1]
-        attrs = {attr.key: attr.value for attr in transfer_event.attributes}
-        self.assertEqual(attrs["contract"], "currency")
-        self.assertEqual(attrs["signer"], "alice")
-        self.assertEqual(attrs["caller"], "alice")
-        self.assertEqual(attrs["to"], "bob")
-        self.assertEqual(attrs["amount"], "10")
+        self.assertEqual(
+            [[(a.key, a.value, a.index) for a in event.attributes] for event in tx_events],
+            [
+                [("currency_balances__alice", "99", False)],
+                [
+                    ("contract", "currency", True),
+                    ("signer", "alice", True),
+                    ("caller", "alice", True),
+                    ("to", "bob", True),
+                    ("amount", "10", False),
+                ],
+            ],
+        )
 
     async def test_finalize_block_formats_decimal_event_values_plainly(self):
         tx_result = {

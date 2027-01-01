@@ -52,6 +52,25 @@ def test_only_size_excludes_node_added_fields_hash_keeps_historical_input():
     assert tx_hash_from_tx(transaction) != tx_hash_from_tx(WIRE)
 
 
+@pytest.mark.parametrize("nanos", [0, 1_800_000_000_123_456_789])
+def test_admitted_receipt_hashes_match_the_full_codec_without_changing_execution_inputs(nanos):
+    from xian.utils.tx import admitted_tx_hashes
+
+    block = {"hash": "ab" * 32, "nanos": nanos, "chain_id": "local", "height": 42}
+    account = {
+        "tx_format": "xian_account_v1",
+        "auth": {"signature": "ff" * 3401, "scheme": "hybrid"},
+    }
+    txs = [
+        {**deepcopy(WIRE), "b_meta": block},
+        {**deepcopy(WIRE), "metadata": account, "b_meta": block},
+    ]
+    txs[1]["payload"]["kwargs"]["label"] = "𐀀\n\\"
+    original = deepcopy(txs)
+    assert admitted_tx_hashes(txs) == [tx_hash_from_tx(tx) for tx in original]
+    assert txs == original
+
+
 def test_typed_callers_and_bigint_normalization_keep_prior_canonical_encoding():
     transaction = {
         "metadata": {},

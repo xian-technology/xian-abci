@@ -111,8 +111,10 @@ startup. The individual and Python reference paths live in tests only.
 
 The [private transport](../src/abci/README.md) keeps the wire format of
 a single finalization reply. The VM releases compact success values after
-encoding their receipts. The application adds each receipt to the final
-protobuf once, retaining the state changes needed by evidence policy.
+encoding their receipts. For admitted V2 documents, the application encodes
+the shared block metadata once and hashes each complete document as sorted
+ASCII JSON. It builds events in the final protobuf, retaining the state
+changes needed by evidence policy.
 The writer sends the envelope and nested messages in bounded chunks.
 Malachite can borrow receipt data from the received frame while decoding.
 The full decision still goes into the journal. During checkpoint import,

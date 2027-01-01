@@ -96,7 +96,7 @@ def _receipt(chain, function):
     return json.loads(_receipt_bytes(chain, function))
 
 
-def _receipt_bytes(chain, function, *, receipt_details=True):
+def _receipt_bytes(chain, function, *, receipt_details=True, admitted_wire=False):
     _, processor = chain
     tx = {
         "payload": {
@@ -121,6 +121,7 @@ def _receipt_bytes(chain, function, *, receipt_details=True):
         [transaction_bytes(tx)],
         fee_policy=TxFeePolicy.paid_metered(),
         receipt_details=receipt_details,
+        admitted_wire=admitted_wire,
     )
     if receipt_details:
         assert response["receipt"] == encode_abci_json(response["tx_result"])
@@ -179,6 +180,39 @@ def test_native_receipt_projection_modes_match_python(chain, function):
     expected = _receipt_bytes(chain, function)
     client.raw_driver.rollback()
     assert _receipt_bytes(chain, function, receipt_details=False) == expected
+    client.raw_driver.rollback()
+    assert _receipt_bytes(chain, function, receipt_details=False, admitted_wire=True) == expected
+
+
+def test_typed_and_admitted_transfers_return_identical_receipts(chain):
+    client, processor = chain
+    kwargs = {"to": "b" * 64, "amount": {"__fixed__": "1.25"}}
+    tx = {
+        "payload": {
+            "chain_id": "xian-local",
+            "chi_supplied": 500,
+            "contract": "currency",
+            "function": "transfer",
+            "kwargs": kwargs,
+            "nonce": 0,
+            "sender": ALICE,
+        },
+        "metadata": {"signature": "f" * 128},
+        "b_meta": {
+            "height": 1,
+            "nanos": 1_790_000_000_000_000_000,
+            "hash": "0" * 64,
+            "chain_id": "xian-local",
+        },
+    }
+    raw = transaction_bytes(tx)
+    policy = TxFeePolicy.paid_metered()
+    (admitted,) = processor.process_block([tx], [raw], fee_policy=policy, admitted_wire=True)
+    assert admitted["tx_result"]["status"] == 0
+    client.raw_driver.rollback()
+    kwargs["amount"] = ContractingDecimal("1.25")
+    (typed,) = processor.process_block([tx], [raw], fee_policy=policy)
+    assert typed["receipt"] == admitted["receipt"]
 
 
 @pytest.mark.parametrize("function", ["members", "fail"])

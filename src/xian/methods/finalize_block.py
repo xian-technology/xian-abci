@@ -95,71 +95,24 @@ def _maybe_run_validator_epoch_rebalance(self, *, height: int):
     return tx_result, len(tx_result.get("state", [])) > 0
 
 
-def _state_change_event(tx_result):
-    state_changes = []
-    for state in tx_result["state"]:
-        state_key = state["key"].translate(STATE_CHANGE_TRANSLATION_TABLE)
-        state_value = str(state["value"])
-        state_changes.append(EventAttribute(key=state_key, value=state_value))
-    if not state_changes:
-        return None
-    return Event(type="StateChange", attributes=state_changes)
-
-
-def _contract_event_attributes(contract_event):
-    attrs = [
-        EventAttribute(
-            key="contract",
-            value=str(contract_event.get("contract", "")),
-            index=True,
-        ),
-        EventAttribute(
-            key="signer",
-            value=str(contract_event.get("signer", "")),
-            index=True,
-        ),
-        EventAttribute(
-            key="caller",
-            value=str(contract_event.get("caller", "")),
-            index=True,
-        ),
-    ]
-    for key, value in contract_event.get("data_indexed", {}).items():
-        attrs.append(
-            EventAttribute(
-                key=str(key),
-                value=event_attribute_text(value),
-                index=True,
-            )
-        )
-    for key, value in contract_event.get("data", {}).items():
-        attrs.append(
-            EventAttribute(
-                key=str(key),
-                value=event_attribute_text(value),
-                index=False,
-            )
-        )
-    return attrs
-
-
-def _build_tx_events(tx_result):
+def _append_tx_events(events, tx_result):
+    """Populate the receipt's protobuf arena directly, preserving attribute order."""
     if tx_result["status"] != 0:
-        return []
+        return
 
-    tx_events = []
-    state_event = _state_change_event(tx_result)
-    if state_event is not None:
-        tx_events.append(state_event)
+    if tx_result["state"]:
+        attrs = events.add(type="StateChange").attributes
+        for state in tx_result["state"]:
+            key = state["key"].translate(STATE_CHANGE_TRANSLATION_TABLE)
+            attrs.add(key=key, value=str(state["value"]))
 
-    for contract_event in tx_result.get("events", []):
-        tx_events.append(
-            Event(
-                type=str(contract_event.get("event", "ContractEvent")),
-                attributes=_contract_event_attributes(contract_event),
-            )
-        )
-    return tx_events
+    for event in tx_result.get("events", []):
+        attrs = events.add(type=str(event.get("event", "ContractEvent"))).attributes
+        for key in ("contract", "signer", "caller"):
+            attrs.add(key=key, value=str(event.get(key, "")), index=True)
+        for field, indexed in (("data_indexed", True), ("data", False)):
+            for key, value in event.get(field, {}).items():
+                attrs.add(key=str(key), value=event_attribute_text(value), index=indexed)
 
 
 def _initialize_block(self, req):
@@ -282,6 +235,7 @@ def _execute_block_transactions(
                 fee_policy=self.tx_fee_policy,
                 receipt_details=False,
                 admission_cache=self.transaction_admission_cache,
+                admitted_wire=True,
             )
         processed_iter = iter(processed_results)
         for block_tx_index, entry in enumerate(decoded_entries):
@@ -363,12 +317,8 @@ def _assemble_tx_results(
                     )
                 ).trace("Encoded finalized transaction receipt")
 
-            response.tx_results.add(
-                code=tx_result["status"],
-                data=parsed_tx_result,
-                gas_used=0,
-                events=_build_tx_events(tx_result),
-            )
+            result = response.tx_results.add(code=tx_result["status"], data=parsed_tx_result)
+            _append_tx_events(result.events, tx_result)
 
     return response
 

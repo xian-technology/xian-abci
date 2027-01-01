@@ -8,7 +8,7 @@ from xian.execution_policy import EXECUTION_POLICY_KEY
 from xian.fee_policy import CHI_MINIMUMS_KEY, TxFeePolicy
 from xian.perf import NoopPerfTracker
 from xian.utils.encoding import normalize_contract_result
-from xian.utils.tx import transaction_bytes, tx_hash_from_tx
+from xian.utils.tx import admitted_tx_hashes, transaction_bytes, tx_hash_from_tx
 
 
 def _format_receipt_failure(status, result, exception):
@@ -56,6 +56,7 @@ class TxProcessor:
         fee_policy: TxFeePolicy,
         receipt_details: bool = True,
         admission_cache=None,
+        admitted_wire: bool = False,
     ) -> list[dict]:
         """Transaction responses for a block's transactions, in order.
 
@@ -65,7 +66,9 @@ class TxProcessor:
         from its bytes and gives every one a receipt. Only a host fault
         raises (the node halts). The fee policy decides metering, fees and
         fee rewards. An admission cache can supply immutable wire documents
-        only. Policy and block context always come from this call.
+        only. Policy and block context always come from this call. Only
+        FinalizeBlock passes admitted wire documents with shared block
+        metadata. Direct callers may supply typed values that need encoding.
         """
         if not txs:
             return []
@@ -73,7 +76,11 @@ class TxProcessor:
         with self.profiler.scope("tx_process_total", block_scoped=True):
             with self.profiler.scope("tx_native_prepare", block_scoped=True):
                 executor = self._block_executor(txs, raw_txs, fee_policy, admission_cache)
-                hashes = [tx_hash_from_tx(tx) for tx in txs]
+                hashes = (
+                    admitted_tx_hashes(txs)
+                    if admitted_wire
+                    else [tx_hash_from_tx(tx) for tx in txs]
+                )
             receipts = self._run_receipts(executor, hashes, details)
             with self.profiler.scope("tx_receipt_conversion", block_scoped=True):
                 responses = []

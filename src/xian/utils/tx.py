@@ -4,7 +4,7 @@ from copy import deepcopy
 
 import xian_vm_core
 from xian_runtime_types.decimal import ContractingDecimal, fix_precision
-from xian_runtime_types.encoding import encode_wire
+from xian_runtime_types.encoding import encode_wire, normalize_wire_numbers
 
 from xian.account_registry import ACCOUNT_PREFIXES
 from xian.exceptions import TransactionException
@@ -28,6 +28,20 @@ def tx_hash_from_tx(tx):
     encoded_tx = encode_wire(tx_dict, vm_profile=VM_EXECUTION_MODE).encode("utf-8")
     h.update(encoded_tx)
     return h.hexdigest()
+
+
+def admitted_tx_hashes(txs: list[dict]) -> list[str]:
+    """Hash a nonempty decided batch with the same ASCII JSON as tx_hash_from_tx.
+
+    Native admission already checked the V2 wire values. Only the shared block
+    metadata needs encoding, notably the large integer tag on nanoseconds.
+    Keep the executor's original integer metadata intact.
+    """
+    meta = normalize_wire_numbers(txs[0]["b_meta"])
+    encode = json.JSONEncoder(sort_keys=True, separators=(",", ":")).encode
+    return [
+        hashlib.sha3_256(encode({**tx, "b_meta": meta}).encode("ascii")).hexdigest() for tx in txs
+    ]
 
 
 def transaction_bytes(tx: dict) -> bytes:
