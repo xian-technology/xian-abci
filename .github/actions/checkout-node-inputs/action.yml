@@ -14,19 +14,19 @@ runs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
         repository: xian-technology/xian-configs
-        ref: 541285e392e6e85238e2cc45f048a81e679f9415
+        ref: 40ddfd24a8d13e966866b5c179ea433078a5acf1
         path: xian-configs
 
     - name: Check out xian-contracts
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
         repository: xian-technology/xian-contracts
-        ref: ac73f397cc06dc2b3667bbef195c3f5e6df7f18e
+        ref: 28461f28dd9c4f9331d63315bbab83819ae9edfc
         path: xian-contracts
 
     - name: Check out xian-stack
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
         repository: xian-technology/xian-stack
-        ref: 58751f796a2e48294206ab1a9feb20f1c5691e85
+        ref: 7be3dd2fe9d353f9bf5720bb853e4d51cc065190
         path: xian-stack
