@@ -6,6 +6,10 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 ## Unreleased
 
+### Added
+
+- Overlap verification of adjacent private payments in the Unix replay host. Set `XIAN_MATRICT_VERIFY_PROCESSES=1` to run serially.
+
 ### Breaking
 
 - Match VM admission revision 8 for binary deposits and withdrawals. Simulation charges the submitted bytes. Both node hosts serve V4 pool inclusion paths with `/proof=1`.

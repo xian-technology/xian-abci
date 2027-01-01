@@ -3,6 +3,7 @@ use std::path::Path;
 use xian_vm_core::protocols::PROTOCOL_STOP_EXIT_CODE;
 
 fn main() -> Result<()> {
+    xian_vm_core::validator::enable_payment_worker();
     let result = run();
     // A height this build cannot run ends every command the same way, so
     // supervisors and operators can tell an upgrade stop from a failure.
@@ -20,6 +21,10 @@ fn main() -> Result<()> {
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match args.as_slice() {
+        [command] if command == "--private-payment-worker" => {
+            xian_vm_core::validator::run_payment_worker()?;
+            Ok(())
+        }
         [command] if command == "--version" => {
             print!("{}", xian_replay::version());
             Ok(())

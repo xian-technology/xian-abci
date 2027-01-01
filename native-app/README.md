@@ -276,3 +276,19 @@ failure consumes the admitted nonce and follows the usual metering rules.
 Storage and internal execution errors stop replay.
 
 Do not infer launch support from an archive match.
+
+## Private payment verification
+
+The Unix replay host can verify one upcoming payment in an isolated copy
+of its own executable while verifying the current one. Keep the executable
+and installation directory protected. A helper receives only the public
+network scope, payment record and resolved ring through a private stream.
+No worker service or extra port is required. Set
+`XIAN_MATRICT_VERIFY_PROCESSES=1` before launch for serial execution.
+The default and `2` permit one helper. Other values select serial execution.
+
+The parent charges and executes in block order. It reads state again,
+checks the chain, pool, record and full ring against the outstanding job,
+and enforces serial and output uniqueness at execution. A rejected job,
+mismatch or worker failure causes local verification. This optimization
+changes neither the chi schedule nor block limits.

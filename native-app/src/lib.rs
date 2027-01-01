@@ -334,7 +334,7 @@ fn execute_batch(
     services: &mut system::System<'_>,
 ) -> Result<Vec<wire::ExecTxResult>> {
     let mut tx_results = Vec::with_capacity(batch.len());
-    for entry in batch {
+    for (index, entry) in batch.iter().enumerate() {
         let entry = match entry {
             Ok(entry) => entry,
             Err(message) => {
@@ -342,8 +342,12 @@ fn execute_batch(
                 continue;
             }
         };
+        let next = batch
+            .get(index + 1)
+            .and_then(|row| row.as_ref().ok())
+            .map(|row| &row.tx);
         let outcome = executor
-            .execute(&entry.tx)
+            .execute_with_next(&entry.tx, next)
             .map_err(|Stop::Fault(message)| anyhow::Error::msg(message))?;
         services.observe(&outcome)?;
         tx_results.push(receipt::paid(&entry.document, meta, &outcome)?);
