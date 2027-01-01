@@ -13,6 +13,11 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 ### Fixed
 
+- Dashboard search opens scalar state keys directly and requests each
+  contract once. State lookups distinguish query errors from missing keys
+  and keep the latest result when requests finish out of order.
+- Dashboard queries preserve boolean values, empty strings and exact
+  decimals. An RPC failure while loading indexed data now reports an error.
 - Sender history on the dashboard and in both SDKs now matches the entire
   account name. An address such as `sys/treasury` could show transactions
   from `sys`, and addresses containing a zero byte could fail to load.

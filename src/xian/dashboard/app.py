@@ -327,6 +327,8 @@ def _decode_abci_value(b64: str, *, info: str | None = None) -> str | int | dict
         raw = _decode_b64(b64)
         if info in ("str", "decimal"):
             return raw
+        if info == "bool" and raw in ("True", "False"):
+            return raw == "True"
         try:
             value = json.loads(raw)
         except json.JSONDecodeError:
@@ -451,11 +453,19 @@ async def _proxy(
         return web.json_response({"error": str(exc)}, status=500)
 
 
+def _query_value(response: dict) -> str | int | dict | list | None:
+    value = response.get("value")
+    info = response.get("info")
+    if value is None or (value == "AA==" and not info):
+        return None
+    return _decode_abci_value(value, info=info)
+
+
 async def _abci_query(
     session: aiohttp.ClientSession,
     rpc_url: str,
     query_path: str,
-) -> str | dict | list | None:
+) -> str | int | dict | list | None:
     """Run an ABCI query and return the decoded value."""
     result = await _raw_rpc(
         session,
@@ -463,13 +473,14 @@ async def _abci_query(
         "abci_query",
         {"path": json.dumps(f"/{query_path}")},
     )
+    if error := result.get("error"):
+        if isinstance(error, dict):
+            error = error.get("data") or error.get("message") or "RPC request failed"
+        raise RuntimeError(error)
     response = result.get("response", {})
     if int(response.get("code", 0)) != 0:
         raise RuntimeError(response.get("log") or "ABCI query failed")
-    val = response.get("value")
-    if not val:
-        return None
-    return _decode_abci_value(val)
+    return _query_value(response)
 
 
 async def _indexed_abci_query(session: aiohttp.ClientSession, rpc_url: str, path: str):
@@ -1595,14 +1606,8 @@ async def handle_abci_query(
         )
 
         response = result.get("response", {})
-        value = response.get("value")
-        info = response.get("info")
-        if value == "AA==" and not info:
-            response["value"] = None
-        elif isinstance(value, str):
-            decoded = _decode_abci_value(value, info=info)
-            if decoded is not None:
-                response["value"] = decoded
+        if "value" in response:
+            response["value"] = _query_value(response)
 
         if response.get("key"):
             try:

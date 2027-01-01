@@ -440,6 +440,7 @@ let latestValidatorDashboardSnapshot = null;
 let lastRefreshAt = null;
 let explorerView = "blocks";
 let explorerDetailSeq = 0;
+let stateQuerySeq = 0;
 let explorerContractCursors = [null];
 let explorerContractsNext = null;
 let explorerContractsSeq = 0;
@@ -1033,8 +1034,12 @@ function showDetail(html, opts){
 }
 
 /* The node answers with an error object, the dashboard server with a text. */
+function errorText(error){
+  return typeof error === "object" ? (error.data||error.message||JSON.stringify(error)) : error;
+}
+
 function showError(error){
-  const text = typeof error === "object" ? (error.data||error.message||JSON.stringify(error)) : error;
+  const text = errorText(error);
   showDetail('<div class="card"><div class="card-body" style="color:var(--red)">Error: '+escHtml(text)+'</div></div>');
 }
 
@@ -2462,6 +2467,30 @@ async function viewContract(name){
 }
 
 /* ── search ── */
+async function readState(key){
+  const result = await api("abci_query/get/"+encodeURIComponent(key));
+  if(result.error) return {error:errorText(result.error)};
+  const response = result.response || result;
+  if(Number(response.code || 0) !== 0) return {error:response.log || "ABCI query failed"};
+  const value = response.value;
+  if(value == null) return {};
+  return {text:typeof value === "object" ? JSON.stringify(value,null,2) : String(value)};
+}
+
+async function viewState(key){
+  const data = await loadExplorerDetail("state "+key, () => readState(key));
+  if(!data) return;
+  if(data.error) return showError(data.error);
+  if(data.text === undefined){
+    showDetail('<div class="card"><div class="card-body" style="color:var(--text3)">No state found for: '+escHtml(key)+'</div></div>');
+    return;
+  }
+  showDetail(breadcrumb([{label:"State: "+key}]) + `<div class="card">
+    <div class="card-header">State: ${escHtml(key)}</div>
+    <div class="card-body"><div class="json-block">${escHtml(data.text)}</div></div>
+  </div>`);
+}
+
 async function doSearch(){
   const q = $("search-input").value.trim();
   if(!q) return;
@@ -2474,7 +2503,8 @@ async function doSearch(){
 
   /* 64-char hex → try tx hash */
   if(/^[a-fA-F0-9]{64}$/.test(q)){
-    const tx = await api("tx/"+q);
+    const tx = await loadExplorerDetail("transaction "+q, () => api("tx/"+q));
+    if(!tx) return;
     if(!tx.error && tx.hash){
       navigateTo("tx", q);
       return;
@@ -2485,43 +2515,15 @@ async function doSearch(){
 
   /* contract name (simple identifier without dots or colons) */
   if(/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(q)){
-    const contract = await api("contract/"+encodeURIComponent(q));
-    if(!contract.error && contract.name){
-      navigateTo("contract", q);
-      return;
-    }
-  }
-
-  /* state key (contains a dot) → ABCI query */
-  if(q.includes(".")){
-    /* check if it looks like a contract name first (no colon) */
-    if(!q.includes(":")){
-      const contract = await api("contract/"+encodeURIComponent(q));
-      if(!contract.error && contract.name){
-        navigateTo("contract", q);
-        return;
-      }
-    }
-
-    const res = await api("abci_query/get/"+encodeURIComponent(q));
-    const resp = res.response||res;
-    const val = resp.value;
-    if(val !== null && val !== undefined){
-      let h = breadcrumb([{label:"State: "+q}]);
-      h += `<div class="card">
-        <div class="card-header">State: ${escHtml(q)}</div>
-        <div class="card-body"><div class="json-block">${escHtml(typeof val==="object"?JSON.stringify(val,null,2):String(val))}</div></div>
-      </div>`;
-      showDetail(h);
-    } else {
-      showDetail('<div class="card"><div class="card-body" style="color:var(--text3)">No state found for: '+escHtml(q)+'</div></div>');
-      $("explorer-list").style.display = "none";
-    }
+    navigateTo("contract", q);
     return;
   }
 
+  /* state key (contains a dot) → ABCI query */
+  if(q.includes(".")) return viewState(q);
+
+  explorerDetailSeq++;
   showDetail('<div class="card"><div class="card-body" style="color:var(--text3)">Enter a block height, 64-char tx hash, contract name, or state key (e.g. currency.balances:address).</div></div>');
-  $("explorer-list").style.display = "none";
 }
 
 $("search-btn").addEventListener("click", doSearch);
@@ -2540,18 +2542,12 @@ $("address-input").addEventListener("keydown", e=>{ if(e.key==="Enter") openAddr
 $("state-btn").addEventListener("click", async ()=>{
   const key = $("state-input").value.trim();
   if(!key) return;
+  const seq = ++stateQuerySeq;
   $("state-result").style.display = "block";
   $("state-result").textContent = "Loading...";
-  const res = await api("abci_query/get/"+encodeURIComponent(key));
-  const resp = res.response||res;
-  const val = resp.value;
-  if(val !== null && val !== undefined){
-    $("state-result").textContent = typeof val==="object"?JSON.stringify(val,null,2):String(val);
-  } else if(res.error){
-    $("state-result").textContent = "Error: "+res.error;
-  } else {
-    $("state-result").textContent = "null (key not found)";
-  }
+  const data = await readState(key);
+  if(seq !== stateQuerySeq) return;
+  $("state-result").textContent = data.error ? "Error: "+data.error : data.text ?? "null (key not found)";
 });
 $("state-input").addEventListener("keydown", e=>{ if(e.key==="Enter") $("state-btn").click(); });
 

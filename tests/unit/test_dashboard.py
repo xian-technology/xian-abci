@@ -552,6 +552,7 @@ class DashboardRouteTests(unittest.IsolatedAsyncioTestCase):
             app={"session": object()}, match_info={"path": "get/con_settings.value"}
         )
         cases = [("str", text.encode(), text) for text in ("true", "123", "null", "[]", "", "\0")]
+        cases += [("bool", b"True", True), ("bool", b"False", False), ("bool", b"true", True)]
         cases.extend(
             [("", None, None), ("", b"\x00", None), ("dict", b'{"ready":true}', {"ready": True})]
         )
@@ -1282,6 +1283,22 @@ class DashboardRouteTests(unittest.IsolatedAsyncioTestCase):
             response = await handle_addresses(request)
         self.assertEqual(response.status, 500)
         self.assertEqual(json.loads(response.text)["error"], "Indexer query failed")
+
+    async def test_explorer_distinguishes_rpc_failure_from_an_unindexed_node(self) -> None:
+        failure = {"code": -32603, "message": "Internal error"}
+        for error, expected in (
+            (failure | {"data": "node backend request failed"}, "node backend request failed"),
+            (failure, "Internal error"),
+            ({"code": -32603}, "RPC request failed"),
+            ("Timeout", "Timeout"),
+        ):
+            with (
+                self.subTest(error=error),
+                patch("xian.dashboard.app._raw_rpc", return_value={"error": error}),
+            ):
+                response = await handle_addresses(self.node_request())
+                self.assertEqual(response.status, 500)
+                self.assertEqual(json.loads(response.text)["error"], expected)
 
     async def test_handle_validator_dashboard_combines_validator_queries(
         self,

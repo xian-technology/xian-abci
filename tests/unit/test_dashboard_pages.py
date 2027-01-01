@@ -70,6 +70,22 @@ class CursorBoundaryTests(unittest.TestCase):
 
 
 class DashboardPageTests(unittest.IsolatedAsyncioTestCase):
+    async def test_dashboard_queries_keep_exact_scalar_types(self):
+        for info, raw, expected in (
+            ("str", "null", "null"),
+            ("str", "", ""),
+            ("decimal", "1.0000000000000000003", "1.0000000000000000003"),
+            ("bool", "False", False),
+            ("", "\0", None),
+        ):
+            value = base64.b64encode(raw.encode()).decode()
+            result = {"response": {"code": 0, "info": info, "value": value}}
+            with (
+                self.subTest(info=info, raw=raw),
+                patch("xian.dashboard.app._raw_rpc", AsyncMock(return_value=result)),
+            ):
+                self.assertEqual(await _abci_query(object(), "rpc", "get/con_tea.x"), expected)
+
     async def test_dashboard_does_not_turn_a_failed_query_into_an_empty_list(self):
         upstream = {"response": {"code": 1, "log": "Use the bounded cursor route."}}
         with patch("xian.dashboard.app._raw_rpc", AsyncMock(return_value=upstream)):

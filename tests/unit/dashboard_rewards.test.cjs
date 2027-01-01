@@ -303,19 +303,103 @@ test('shows the indexed genesis entry without a transaction link in address hist
     assert.doesNotMatch(html, /href="\/explorer\/tx\/GENESIS"/);
 });
 
+test('search reads a scalar state key directly instead of opening a contract with that name', async () => {
+    const calls = [];
+    const { element } = openExplorer('contract/con_tea', path => {
+        calls.push(path);
+        if (path.startsWith('/api/contract/')) return { name: path.split('/').pop() };
+        return { response: { code: 0, info: 'int', value: 0 } };
+    });
+    await nextTurn();
+    calls.length = 0;
+    element('search-input').value = 'con_tea.total';
+    await element('search-btn').listeners.get('click')();
+    await nextTurn();
+    assert.deepEqual(calls, ['/api/abci_query/get/con_tea.total']);
+    const detail = element('explorer-detail').innerHTML;
+    assert.match(detail, /<span>State: con_tea.total<\/span>/);
+    assert.match(detail, />0</);
+});
+
+test('both state controls distinguish RPC and ABCI failures from missing state', async () => {
+    for (const [result, message] of [
+        [{ response: { code: 1, log: 'State unavailable' } }, /State unavailable/],
+        [{ response: { code: 1 } }, /ABCI query failed/],
+        [{ error: { code: -32603, message: 'RPC failed' } }, /Error: RPC failed/],
+        [{ response: { code: 0, value: null } }, /No state found|key not found/],
+        [{ response: { code: 0, value: { enabled: false } } }, /enabled.*false/],
+        [{ value: 'ready' }, /ready/],
+    ]) {
+        const { element } = openExplorer('contract/con_tea', () => result);
+        await nextTurn();
+        for (const name of ['search', 'state']) {
+            element(name + '-input').value = 'con_tea.balances:bob';
+            await element(name + '-btn').listeners.get('click')();
+            const output = name === 'state' ? element('state-result').textContent
+                : element('explorer-detail').innerHTML;
+            assert.match(output, message);
+        }
+    }
+});
+
+test('a late transaction lookup cannot navigate away from another search', async () => {
+    const slow = Promise.withResolvers();
+    const { element, location } = openExplorer('contract/con_tea', path =>
+        path === '/api/tx/' + recipient ? slow.promise : { response: { value: 'latest value' } });
+    await nextTurn();
+    element('search-input').value = recipient;
+    const first = element('search-btn').listeners.get('click')();
+    assert.match(element('explorer-detail').innerHTML, /Loading transaction/);
+    element('search-input').value = 'con_tea.total';
+    await element('search-btn').listeners.get('click')();
+    slow.resolve({ hash: recipient });
+    await first;
+    assert.equal(location.pathname, '/explorer/contract/con_tea');
+    assert.match(element('explorer-detail').innerHTML, /latest value/);
+});
+
+test('late state replies cannot replace newer results in either control', async () => {
+    for (const name of ['search', 'state']) {
+        const slow = Promise.withResolvers();
+        const { element } = openExplorer('contract/con_tea', path =>
+            path.endsWith('first') ? slow.promise : { response: { value: 'latest value' } });
+        await nextTurn();
+        element(name + '-input').value = 'con_tea.balances:first';
+        const first = element(name + '-btn').listeners.get('click')();
+        if (name === 'search') assert.match(element('explorer-detail').innerHTML, /Loading state con_tea.balances:first/);
+        element(name + '-input').value = 'con_tea.balances:second';
+        await element(name + '-btn').listeners.get('click')();
+        slow.resolve({ response: { value: 'stale value' } });
+        await first;
+        const output = name === 'state' ? element('state-result').textContent
+            : element('explorer-detail').innerHTML;
+        assert.match(output, /latest value/);
+    }
+});
+
 test('switches explorer categories when search opens an address, contract, or transaction', async () => {
+    let contractReads = 0;
     const { element, location } = openExplorer('', pathname => {
         if (pathname === '/api/status') return { sync_info: { latest_block_height: '12' } };
         if (pathname === '/api/blockchain') return { block_metas: [] };
         if (pathname === '/api/tx/' + recipient) return { error: 'transaction not found' };
         if (pathname === '/api/address/' + recipient) return { available: true };
-        if (pathname === '/api/contract/con_tea') return { name: 'con_tea' };
+        if (pathname === '/api/tx/' + 'e'.repeat(64)) return {};
+        if (pathname === '/api/address/' + 'e'.repeat(64)) return { available: false };
+        if (pathname === '/api/contract/con_tea') {
+            contractReads++;
+            return { name: 'con_tea' };
+        }
+        if (pathname === '/api/block/2') return { block_id: {}, block: { header: { height: '2' } } };
+        if (pathname === '/api/block_results/2') return { height: '2' };
         if (pathname === '/api/tx/' + validator) return { hash: validator, tx_result: {} };
         throw new Error('Unexpected request ' + pathname);
     });
     await nextTurn();
     for (const [query, route, selected] of [
+        ['2', 'block/2', 'blocks'],
         [recipient, 'address/' + recipient, 'addresses'],
+        ['e'.repeat(64), 'address/' + 'e'.repeat(64), 'addresses'],
         ['con_tea', 'contract/con_tea', 'contracts'],
         [validator, 'tx/' + validator, 'blocks'],
     ]) {
@@ -326,6 +410,7 @@ test('switches explorer categories when search opens an address, contract, or tr
         const categories = ['blocks', 'contracts', 'addresses', 'events'];
         assert.deepEqual(categories.filter(name => element(name)['aria-pressed'] === 'true'), [selected]);
     }
+    assert.equal(contractReads, 1);
 });
 
 async function overview(data) {
