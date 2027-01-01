@@ -11,7 +11,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-use crate::matrict::{FLAG, ID};
+use crate::matrict::{FLAG, ID, PRIVATE_FEES};
 use crate::store::{Marker, Store};
 use crate::system;
 use crate::wire::{
@@ -78,6 +78,7 @@ struct InitialState {
 struct Profile {
     flag: serde_json::Value,
     pool_id: serde_json::Value,
+    private_fees: serde_json::Value,
     strict_accounts: bool,
     /// The declared schedule exactly as written; key order is significant.
     schedule: Option<Box<serde_json::value::RawValue>>,
@@ -112,6 +113,7 @@ fn profile<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Profile, D::Err
                         profile.strict_accounts = value(&entry)?["version"] == 2
                     }
                     FLAG => profile.flag = value(&entry)?,
+                    PRIVATE_FEES => profile.private_fees = value(&entry)?,
                     ID => profile.pool_id = value(&entry)?,
                     EXECUTION_POLICY_KEY => profile.schedule = Some(entry.value),
                     _ => {}
@@ -142,7 +144,11 @@ impl Genesis {
     // from an explicit false, including after the genesis root has advanced.
     pub fn check_identity(&self, view: &StateView) -> Result<()> {
         let profile = &self.abci_genesis.profile;
-        for (key, value) in [(FLAG, &profile.flag), (ID, &profile.pool_id)] {
+        for (key, value) in [
+            (FLAG, &profile.flag),
+            (ID, &profile.pool_id),
+            (PRIVATE_FEES, &profile.private_fees),
+        ] {
             ensure!(
                 system::get(view, key)? == policy::decoded(value)?,
                 "committed native XIAN pool identity differs from genesis"

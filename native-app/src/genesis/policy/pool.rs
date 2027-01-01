@@ -69,6 +69,7 @@ fn empty(entries: &Entries) -> Result<()> {
             ensure!(
                 COUNTERS.contains(&name)
                     || METADATA.contains(&name)
+                    || (*key == crate::matrict::PRIVATE_FEES && value.as_bool() == Some(true))
                     || (name == "__owner__" && value.is_null()),
                 "native XIAN genesis pool must start empty and unowned"
             );

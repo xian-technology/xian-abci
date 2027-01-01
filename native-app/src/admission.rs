@@ -16,6 +16,7 @@ use xian_vm_core::validator::{
 
 mod authority;
 pub(crate) mod policy;
+mod private_fee;
 mod queue;
 pub(crate) use authority::{LEGACY_PREFIX, validate_record};
 pub(crate) use policy::policy;
@@ -100,9 +101,13 @@ struct Accepted {
 
 impl Accepted {
     fn prepare(self, raw: &[u8], meta: &BlockMeta) -> Result<Admitted> {
-        let tx = match self.transition_chi {
-            Some(chi) => prepared_transition(raw, meta, chi),
-            None => prepared_cached_tx(raw, &self.document, meta),
+        let tx = if raw.starts_with(private_fee::PREFIX) {
+            xian_vm_core::validator::prepared_private_fee(raw, meta)
+        } else {
+            match self.transition_chi {
+                Some(chi) => prepared_transition(raw, meta, chi),
+                None => prepared_cached_tx(raw, &self.document, meta),
+            }
         }
         .context("could not prepare admitted transaction")?
         .with_minimum(self.minimum)
@@ -162,6 +167,7 @@ pub(crate) struct Batch<'a> {
     chain_id: &'a str,
     limits: Limits,
     latest: HashMap<String, Progress>,
+    private_claims: std::collections::HashSet<String>,
     chi: u128,
 }
 
@@ -179,6 +185,7 @@ impl<'a> Batch<'a> {
             chain_id,
             limits: Limits::read(view)?,
             latest: HashMap::new(),
+            private_claims: Default::default(),
             chi: 0,
         })
     }
@@ -242,6 +249,18 @@ impl<'a> Batch<'a> {
     }
 
     fn check(&mut self, raw: &[u8]) -> Result<Accepted, Failure> {
+        if raw.starts_with(private_fee::PREFIX) {
+            let (document, claims) = self.private_frame(raw)?;
+            let minimum = self.limits.minimums.required(raw.len());
+            let nonce = self.include(&document["payload"], sender(&document)?, minimum, false)?;
+            self.private_claims.extend(claims);
+            return Ok(Accepted {
+                document,
+                transition_chi: None,
+                minimum,
+                nonce,
+            });
+        }
         let (document, wire) = decode(raw, self.chain_id)?;
         let transition_chi = self.authorize(&document, &wire)?;
         let payload = &document["payload"];

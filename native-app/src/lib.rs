@@ -361,6 +361,9 @@ fn stage_nonces(view: &StateView, batch: Vec<admission::Entry>) -> Result<()> {
         .lock()
         .map_err(|_| anyhow::anyhow!("poisoned overlay"))?;
     for entry in batch.into_iter().flatten() {
+        if entry.document["metadata"].get("private_fee_v1").is_some() {
+            continue;
+        }
         let key = nonce_key(entry.tx.sender());
         let value = encode_stored_value(&VmValue::Int(entry.nonce.into()))
             .map_err(|error| anyhow::anyhow!("{error}"))?;

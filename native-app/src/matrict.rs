@@ -2,6 +2,7 @@
 use anyhow::{Result, bail};
 use xian_vm_core::VmValue;
 
+pub(crate) const PRIVATE_FEES: &str = "con_native_shielded_pool.private_fees_v1";
 pub(crate) const FLAG: &str = "__runtime_features.matrict";
 pub(crate) const ID: &str = "__matrict_pool_id";
 pub(crate) const POOL: &str = "con_native_shielded_pool";

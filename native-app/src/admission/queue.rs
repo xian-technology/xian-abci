@@ -36,6 +36,12 @@ impl Batch<'_> {
     }
 
     fn live(&self, raw: &[u8], strict: bool) -> Result<(String, u64), Failure> {
+        if raw.starts_with(super::private_fee::PREFIX) {
+            let (document, _) = self.private_frame(raw)?;
+            let sender = sender(&document)?;
+            self.eligibility(&document["payload"], sender, raw.len())?;
+            return Ok((sender.into(), 0));
+        }
         if strict && !account_wire(raw) {
             return Err(Failure::Invalid("Hybrid authorization required".into()));
         }
@@ -133,6 +139,18 @@ impl Batch<'_> {
         gap: Gap,
         order: &mut ProposalOrder<Vec<u8>>,
     ) -> Result<bool, Failure> {
+        if raw.starts_with(super::private_fee::PREFIX) {
+            let (doc, claims) = self.private_frame(&raw)?;
+            let total = self.budget(&doc["payload"], self.limits.minimums.required(raw.len()))?;
+            if !order.try_include(sender(&doc)?, 0, false, gap, raw, |s| {
+                committed_nonce(self.view, s)
+            })? {
+                return Ok(false);
+            }
+            self.private_claims.extend(claims);
+            self.chi = total;
+            return Ok(true);
+        }
         let (document, wire) = decode(&raw, self.chain_id)?;
         let compact = wire.compact();
         let payload = &document["payload"];

@@ -292,3 +292,23 @@ checks the chain, pool, record and full ring against the outstanding job,
 and enforces serial and output uniqueness at execution. A rejected job,
 mismatch or worker failure causes local verification. This optimization
 changes neither the chi schedule nor block limits.
+
+## Experimental fees from private XIAN
+
+Only enable this for a fresh local test chain with the matching VM and
+wallet builds. Pass `private_fees=True` to the Python genesis builder with
+the paid native MatRiCT pool, a unique pool ID and strict ML-DSA account
+policy. The rooted pool key `con_native_shielded_pool.private_fees_v1`
+is absent by default. Keep the genesis and execution policies consistent
+across all nodes and on restart.
+
+Standalone `XPF1` frames consume 45,000 chi for a withdrawal or 90,000
+for a transfer. The signed fee must equal that charge at the live rate
+in whole atoms. A public account nonce is never consumed. Serial conflicts,
+price changes and invalid outputs prevent settlement. Fees, rewards, change
+and any public payout settle together on success.
+
+The first check includes one or two proof verifications. Budget admission
+capacity accordingly. Reusing verified public proofs still requires matching
+ledger entries, valid owner signatures and current state checks. Keep this
+feature off public networks pending independent security and load review.

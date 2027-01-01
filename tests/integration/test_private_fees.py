@@ -293,3 +293,103 @@ def test_warm_verification_is_never_an_admission_decision(app):
             _admit(app, raw)
         driver.rollback()
         assert _admit(app, raw) == slot
+
+
+@pytest.mark.skipif(not os.environ.get("XIAN_REPLAY_BIN"), reason="requires matching replay binary")
+def test_independent_native_replay(tmp_path):
+    import asyncio
+
+    from native_matrict_helpers import pool_genesis, signed
+    from test_native_accounts import history
+
+    if not os.environ.get("XIAN_FEE_CORPUS"):
+        pytest.skip("generate the sibling JS private fee fixture")
+    corpus = Path(os.environ["XIAN_FEE_CORPUS"])
+    initial, keys = pool_genesis(private_fees=True, chain_id=CHAIN, pool_id="a1" * 32)
+
+    async def run():
+        async with history(tmp_path, initial) as chain:
+            count = len(list(corpus.glob("*.deposit")))
+            txs = [
+                signed(
+                    keys,
+                    0,
+                    "currency",
+                    "approve",
+                    {"to": POOL, "amount": count * 500},
+                    chain_id=CHAIN,
+                )
+            ]
+            txs.extend(
+                signed(
+                    keys,
+                    i + 1,
+                    POOL,
+                    "deposit",
+                    {"record": (corpus / f"{i}.deposit").read_text()},
+                    chain_id=CHAIN,
+                    chi=10000,
+                )
+                for i in range(count)
+            )
+            for i in range(0, len(txs), 100):
+                await chain.block(txs[i : i + 100])
+            pay = (corpus / "0.private").read_bytes()
+            withdrawal = (corpus / "1.private").read_bytes()
+            await chain.block([pay, withdrawal], rejected=[[pay, pay], [pay[:-1]]])
+            await chain.block([], rejected=[[pay], [withdrawal]])
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("op", ["transfer", "withdraw"])
+def test_wallet_engine_binary_output(app, op):
+    raw = app.raw("engine-" + op)
+    assert _admit(app, raw).code == 0
+    (tx,) = execute(app, decide(app, [raw]))
+    writes = changes(tx)
+    assert writes[POOL + ".serial_count"] == (4 if op == "transfer" else 2)
+    if op == "withdraw":
+        assert writes[DESTINATION] == 200
+
+
+def test_private_authorizations_cannot_be_rewrapped_as_public_spends(app):
+    # Feed the post-admission processor a regular, otherwise valid account
+    # call containing each detached body. The pool must reject note signatures.
+    frame = app.raw("0.private")
+    for record, template in [
+        (frame[12:97253], "0.public"),
+        (frame[97253:], "1.public"),
+        (app.raw("1.private")[12:], "1.public"),
+    ]:
+        original = app.raw(template)
+        (normal,) = decide(app, [original])
+        assert original[3406:3411] == record[:5]
+        substituted = original[:3406] + record + original[3406 + len(record) :]
+        normal["tx_bytes"] = substituted
+        (response,) = execute(app, [normal])
+        tx = response["tx_result"]
+        assert tx["status"] == 1 and "authorization" in str(tx["result"]).lower()
+        assert not any(
+            row["key"].startswith(POOL + ".") or row["key"] == BALANCE for row in tx["state"]
+        )
+        app.client.raw_driver.rollback()
+        with pytest.raises(TransactionException):
+            _admit(app, b"XPF1" + frame[4:12] + original[3406 : 3406 + len(record)])
+
+
+def test_private_fee_respects_budgets_and_ordered_reprices(app):
+    raw = app.raw("0.private")
+    app.tx_fee_policy = TxFeePolicy.paid_metered(max_tx_chi=89999)
+    with pytest.raises(TransactionException):
+        _admit(app, raw)
+    app.tx_fee_policy = TxFeePolicy.free_metered()
+    with pytest.raises(TransactionException):
+        _admit(app, raw)
+    app.tx_fee_policy = TxFeePolicy.paid_metered(max_tx_chi=90000, max_block_chi=90000)
+    assert _admit(app, raw).code == 0
+    accepted, excess = decide(app, [raw, app.raw("1.private")])
+    assert "error" in excess
+    app.client.raw_driver.set("chi_cost.S:value", 250)
+    (result,) = execute(app, [accepted])
+    assert result["tx_result"]["status"] == 1 and result["tx_result"]["state"] == []
