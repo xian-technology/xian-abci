@@ -12,6 +12,7 @@ from typing import TypeVar
 from contracting.local import ContractingClient
 from loguru import logger
 from xian_accounts import hybrid
+from xian_runtime_types.decimal import ContractingDecimal
 from xian_runtime_types.encoding import decode_wire_numbers, loads_wire_json
 from xian_runtime_types.set_codec import RESERVED_TAGS
 from xian_runtime_types.time import Datetime
@@ -25,7 +26,14 @@ from xian.execution_engine import (
     vm_call_context,
 )
 from xian.execution_policy import EXECUTION_POLICY_KEY, CommittedReader, next_protocol
-from xian.fee_policy import CHI_MINIMUMS_KEY, ChiMinimums
+from xian.fee_policy import (
+    CHI_MINIMUMS_KEY,
+    CHI_RATE_KEY,
+    FEE_POLICY_KEY,
+    ChiMinimums,
+    TxFeePolicy,
+    validated_chi_rate,
+)
 from xian.methods._stake_time import SYSTEM_STAKE_TIME_SENDER, anchor_batch_due
 from xian.methods._time_checkpoints import SYSTEM_CHECKPOINT_SENDER, checkpoint_batch_due
 from xian.node_defaults import RUNTIME_DEFAULTS
@@ -192,7 +200,28 @@ def _next_block(committed: dict) -> dict:
     return committed if height is None else {**committed, "height": height + 1}
 
 
-def _simulation_result(payload: dict, *, status: int, writes, events, chi_used, result) -> dict:
+def _simulation_fees(reader: CommittedReader, chi: int, charge_fees: bool) -> dict:
+    """Quote the completed estimate on its own pinned parent, including failed calls."""
+    state = reader.value_from_disk(FEE_POLICY_KEY)
+    if state is None:
+        # Standalone simulations can run without a chain. Never guess a fee mode.
+        return {}
+    policy = TxFeePolicy.from_state(state)
+    if charge_fees != policy.charge_fees:
+        raise ValueError("simulation fee mode differs from the committed policy")
+    rate = validated_chi_rate(reader.value_from_disk(CHI_RATE_KEY))
+    cost = ContractingDecimal(chi) / ContractingDecimal(rate) if charge_fees else 0
+    return {
+        "tx_fee_mode": policy.mode,
+        "max_tx_chi": policy.max_tx_chi,
+        "chi_rate": str(rate),
+        "estimated_fee": str(cost),
+    }
+
+
+def _simulation_result(
+    payload: dict, *, status: int, writes, events, chi_used, result, fees
+) -> dict:
     """The ``simulate_tx`` response of a finished simulation."""
     response = {
         "payload": payload,
@@ -201,6 +230,7 @@ def _simulation_result(payload: dict, *, status: int, writes, events, chi_used, 
         "events": events,
         "chi_used": chi_used,
         "result": normalize_contract_result(result),
+        **fees,
     }
     return normalize_for_abci_json(format_dictionary(response))
 
@@ -338,7 +368,8 @@ class TransactionSimulator:
         if storage is None:
             environment, _overlay = driver.committed_storage()
             storage = environment.snapshot()
-        protocol = next_protocol(CommittedReader(storage))
+        reader = CommittedReader(storage)
+        protocol = next_protocol(reader)
         # A signed transaction sorts JSON keys recursively. Contracts can
         # observe that order when iterating over a dictionary argument.
         kwargs = decode_wire_numbers(format_dictionary(payload.get("kwargs", {})))
@@ -370,7 +401,8 @@ class TransactionSimulator:
         )
         # The response reports the chi to supply (above the run's own chi
         # only when no nearby supply uses exactly itself).
-        return self._rust_result(payload, replace(run, chi_used=chi_supplied))
+        fees = _simulation_fees(reader, chi_supplied, self.charge_fees)
+        return self._rust_result(payload, replace(run, chi_used=chi_supplied), fees=fees)
 
     @staticmethod
     def _run_clocks(storage, pending, environment, protocol) -> None:
@@ -446,7 +478,7 @@ class TransactionSimulator:
         )
 
     @staticmethod
-    def _rust_result(payload: dict, run: TxRun) -> dict:
+    def _rust_result(payload: dict, run: TxRun, *, fees: dict | None = None) -> dict:
         return _simulation_result(
             payload,
             status=run.status_code,
@@ -454,6 +486,7 @@ class TransactionSimulator:
             events=run.events,
             chi_used=run.chi_used,
             result=run.result,
+            fees=fees or {},
         )
 
     @staticmethod

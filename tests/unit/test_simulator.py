@@ -9,10 +9,9 @@ from types import SimpleNamespace
 
 import pytest
 from contracting.local import ContractingClient
+from schedule_support import genesis_schedule
 from xian_runtime_types.decimal import ContractingDecimal
 from xian_vm_core import TxRun
-
-from schedule_support import genesis_schedule
 
 from xian.execution_engine import build_vm_runtime
 from xian.execution_policy import EXECUTION_POLICY_KEY
@@ -22,6 +21,7 @@ from xian.simulator import (
     QuerySimulationService,
     TransactionSimulator,
     _estimated_transaction_size,
+    _simulation_fees,
     estimate_chi_supply,
 )
 from xian.utils.block import write_latest_block
@@ -237,6 +237,24 @@ def seed(value: int = 3):
 def ping():
     return v.get()
 """
+
+
+def test_simulation_cannot_guess_a_policy_or_quote_a_stale_mode():
+    parent = {}
+    reader = SimpleNamespace(value_from_disk=parent.get)
+    assert _simulation_fees(reader, 100, False) == {}
+    parent["__fee_policy"] = TxFeePolicy.paid_metered().to_state()
+    with pytest.raises(ValueError, match="committed policy"):
+        _simulation_fees(reader, 100, False)
+    with pytest.raises(ValueError, match="chi rate"):
+        _simulation_fees(reader, 100, True)
+    parent["chi_cost.S:value"] = 10**61 - 1
+    assert _simulation_fees(reader, 100, True) == {
+        "chi_rate": str(10**61 - 1),
+        "tx_fee_mode": "paid_metered",
+        "max_tx_chi": 200_000,
+        "estimated_fee": "0",
+    }
 
 
 def test_a_free_policy_simulation_writes_no_fee(chain):

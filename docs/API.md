@@ -122,6 +122,22 @@ Its chi budget is the chain's per-transaction cap `max_tx_chi` from
 default. A committed fee-policy change applies to later simulations. A dry run therefore
 never reports success for more chi than CheckTx admits.
 
+Each completed simulation, including a failed contract call, reports the
+following fields from the same committed state.
+
+| Field | Meaning |
+| --- | --- |
+| `tx_fee_mode` | `free_metered` or `paid_metered` |
+| `max_tx_chi` | Positive integer chain cap, even when the operator limits simulations further |
+| `chi_rate` | Positive integer chi per XIAN as a decimal string |
+| `estimated_fee` | Plain decimal string in XIAN for the reported `chi_used`. Free calls report `"0"`. Paid calls divide by `chi_rate` and truncate to 30 fractional digits. |
+
+For a paid transaction the sender must cover the entire signed chi budget,
+including any margin. Round that requirement up to 30 fractional digits
+when reserving a balance. The actual charge depends on execution and unused
+chi. A request that never runs, such as a timeout, can lack these fields.
+Their absence or a zero estimate cannot establish that the chain is free.
+
 A simulation runs in the node process with the code a block runs (the Rust
 `xian_vm_core.execute_tx`), over a fork of the pending state taken when the
 query arrives; the fork is dropped afterwards. It runs on a worker thread

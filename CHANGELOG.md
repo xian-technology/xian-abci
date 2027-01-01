@@ -14,6 +14,8 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 ### Added
 
+- Python and Rust simulations now quote the estimated execution fee in XIAN,
+  the fee mode, the chi rate and the chain’s per-transaction chi cap.
 - Validators and replicas can set `retention.max_history_gb` to prune old
   block and receipt history by size while preserving required history.
 

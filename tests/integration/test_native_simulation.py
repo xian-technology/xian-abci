@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from decimal import ROUND_DOWN, Decimal, localcontext
 
 import pytest
 from abci_methods.test_account_registry import record
@@ -50,13 +51,32 @@ async def simulate(chain, payload):
     return json.loads(by_data.value)
 
 
+def assert_fee(quote, mode, rate):
+    assert quote["tx_fee_mode"] == mode
+    assert quote["chi_rate"] == str(rate)
+    assert quote["max_tx_chi"] == 10_000
+    with localcontext() as ctx:
+        ctx.prec = 100
+        cost = Decimal(quote["chi_used"]) / rate if mode == "paid_metered" else Decimal(0)
+        fee = cost.quantize(Decimal("1e-30"), rounding=ROUND_DOWN)
+        assert quote["estimated_fee"] == format(fee.normalize(), "f")
+
+
 @pytest.mark.parametrize("mode", ["paid_metered", "free_metered"])
 def test_simulation_estimate_funds_real_payment_without_earlier_writes(tmp_path, mode):
     async def run():
-        async with history(tmp_path, metered_genesis(mode)) as chain:
+        initial = metered_genesis(mode)
+        rate = 997  # Repeating fractional fee for a paid transfer.
+        state = initial["abci_genesis"]
+        for entry in state["genesis"]:
+            if entry["key"] == "chi_cost.S:value":
+                entry["value"] = rate
+        initial["app_hash"] = state["hash"] = compute_exported_state_root(state).hex()
+        async with history(tmp_path, initial) as chain:
             payload = dict(payment(), nonce=9)
             prior = await chain.query(f"/get/{BALANCE}")
             quote = await simulate(chain, {"payload": dict(payload, chi_supplied=1)})
+            assert_fee(quote, mode, rate)
             assert quote["payload"] == payload
             assert quote["status"] == 0
             assert quote["events"][0]["event"] == "Transfer"
@@ -73,6 +93,7 @@ def test_simulation_estimate_funds_real_payment_without_earlier_writes(tmp_path,
             assert writes[BALANCE] == {"__fixed__": "2"}
             assert (await chain.query(f"/get/{BALANCE}")).value == b"1"
             failed = await simulate(chain, payment(-1))
+            assert_fee(failed, mode, rate)
             assert failed["status"] == 1 and failed["events"] == []
             assert "Cannot send negative balances" in failed["result"]
             assert bool(failed["state"]) == (mode == "paid_metered")
@@ -115,16 +136,24 @@ def test_simulation_compact_spend_with_explicit_nonce(tmp_path):
 def test_simulation_uses_committed_code_and_fee_schedule(tmp_path):
     async def run():
         patches = inventory(6000)
+        patches[0]["changes"].append({"key": "chi_cost.S:value", "value": 700})
         async with history(tmp_path, patch_genesis(), patches=patches) as chain:
             await prepare(chain, patches)
             call = dict(sender=FOUNDER_ID, contract="con_cutover", function="update")
             before = await simulate(chain, call)
+            assert before["tx_fee_mode"] == "paid_metered"
+            assert before["max_tx_chi"] == 200_000
+            assert before["chi_rate"] != "700"
             assert {"key": "con_cutover.current", "value": 11} in before["state"]
             await chain.finalize([])
             assert await simulate(chain, call) == before
             await chain.commit()
             after = await simulate(chain, call)
             assert after["chi_used"] == 5000
+            assert after["tx_fee_mode"] == "free_metered"
+            assert after["max_tx_chi"] == 6000
+            assert after["chi_rate"] == "700"
+            assert after["estimated_fee"] == "0"
             assert after["state"] == [{"key": "con_cutover.current", "value": 77}]
             assert not (await chain.query("/get/con_cutover.current")).value
 
@@ -193,6 +222,7 @@ def test_simulation_distinguishes_query_and_payload_failures(tmp_path):
                 error = json.loads(response.value)
                 assert error["status"] == 1 and error["chi_used"] == 0
                 assert error["payload"] is None and error["state"] == []
+                assert {"tx_fee_mode", "chi_rate", "estimated_fee", "max_tx_chi"}.isdisjoint(error)
             bad_hex = await chain.query(f"{ROUTE}/not-hex")
             assert json.loads(bad_hex.value)["status"] == 1
             accepted = await chain.query(ROUTE, raw.ljust(131072))

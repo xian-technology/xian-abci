@@ -16,8 +16,8 @@ use std::sync::Arc;
 use xian_vm_core::{
     lmdb_env::ReadSnapshot,
     validator::{
-        BlockMeta, BlockPolicy, Estimate, QueryCall, StateView, TxOutcome, event_value, nonce_key,
-        record_key,
+        BlockMeta, BlockPolicy, CHI_RATE_KEY, Estimate, QueryCall, StateView, TxOutcome,
+        event_value, execution_fee, nonce_key, record_key, valid_chi_rate,
     },
 };
 
@@ -167,7 +167,7 @@ fn simulate(
         envelope,
     };
     let (chi, outcome) = estimate(|supply| trial.run(supply))?;
-    Ok(response(input, chi, outcome))
+    response(&trial, chi, outcome)
 }
 
 fn next_nonce(view: &StateView, sender: &str) -> Result<u64, String> {
@@ -239,7 +239,18 @@ fn refine<T>(
     Ok((supply, outcome))
 }
 
-fn response(input: &Input, chi: u64, outcome: TxOutcome) -> V {
+fn response(trial: &Trial<'_>, chi: u64, outcome: TxOutcome) -> Result<V, String> {
+    let rate = trial
+        .view
+        .get(CHI_RATE_KEY)?
+        .and_then(valid_chi_rate)
+        .ok_or("invalid chi rate")?;
+    let (mode, cost) = if trial.policy.charge_fees {
+        let fee = execution_fee(chi, &rate).ok_or("invalid simulation fee")?;
+        ("paid_metered", fee.to_string())
+    } else {
+        ("free_metered", "0".into())
+    };
     let result = if outcome.exception.is_some() || json(&outcome.result).is_err() {
         text(receipt::text::failure(&outcome))
     } else {
@@ -251,14 +262,18 @@ fn response(input: &Input, chi: u64, outcome: TxOutcome) -> V {
         .map(|(key, value)| dict([("key", text(key)), ("value", value)]))
         .collect();
     let events = outcome.events.iter().map(event_value).collect();
-    dict([
-        ("payload", input.payload.clone()),
+    Ok(dict([
+        ("payload", trial.input.payload.clone()),
         ("status", int(outcome.status)),
         ("state", V::List(writes)),
         ("events", V::List(events)),
         ("chi_used", int(chi)),
+        ("tx_fee_mode", text(mode)),
+        ("max_tx_chi", int(trial.limits.tx)),
+        ("chi_rate", text(rate.to_string())),
+        ("estimated_fee", text(cost)),
         ("result", result),
-    ])
+    ]))
 }
 
 #[cfg(test)]

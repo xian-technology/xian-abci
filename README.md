@@ -93,6 +93,12 @@ If the Python application cannot read committed state, the node reports a
 temporary request failure. Retry with the same signed bytes. A pending
 transaction keeps its nonce until it expires, commits or fails a later check.
 
+### Estimating transaction fees
+
+A [completed simulation](https://github.com/xian-technology/xian-abci/blob/main/docs/API.md#simulation)
+includes the fee in XIAN and the committed fee policy. Check the mode before
+reserving funds. Free metered chains still require a chi budget.
+
 ### Matching VM build
 
 This node requires `xvm-host-api-3`. At startup the application checks the
