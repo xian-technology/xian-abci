@@ -12,7 +12,7 @@ from xian.matrict import POOL
 from xian.utils.encoding import canonical_json_text
 
 
-def pool_genesis(*, private_fees=False, chain_id=CHAIN, pool_id=POOL_ID):
+def pool_genesis(*, private_fees=False, single_proof_fees=False, chain_id=CHAIN, pool_id=POOL_ID):
     keys = record()
     validator = {
         "account_public_key": VALIDATOR_ID,
@@ -28,6 +28,7 @@ def pool_genesis(*, private_fees=False, chain_id=CHAIN, pool_id=POOL_ID):
         runtime_features={"zk": False, "matrict": True},
         matrict_pool_id=pool_id,
         private_fees=private_fees,
+        single_proof_fees=single_proof_fees,
         account_policy={"version": 2, "transition_chi": 4096},
         account_records={FOUNDER_ID: keys[0].to_dict(), VALIDATOR_ID: record()[0].to_dict()},
     )

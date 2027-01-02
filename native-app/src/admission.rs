@@ -101,7 +101,7 @@ struct Accepted {
 
 impl Accepted {
     fn prepare(self, raw: &[u8], meta: &BlockMeta) -> Result<Admitted> {
-        let tx = if raw.starts_with(private_fee::PREFIX) {
+        let tx = if private_fee::matches(raw) {
             xian_vm_core::validator::prepared_private_fee(raw, meta)
         } else {
             match self.transition_chi {
@@ -249,7 +249,7 @@ impl<'a> Batch<'a> {
     }
 
     fn check(&mut self, raw: &[u8]) -> Result<Accepted, Failure> {
-        if raw.starts_with(private_fee::PREFIX) {
+        if private_fee::matches(raw) {
             let (document, claims) = self.private_frame(raw)?;
             let minimum = self.limits.minimums.required(raw.len());
             let nonce = self.include(&document["payload"], sender(&document)?, minimum, false)?;

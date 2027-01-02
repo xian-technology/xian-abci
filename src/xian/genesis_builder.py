@@ -267,6 +267,7 @@ def deploy_bundle_contracts(
     runtime_features: dict[str, Any] | None = None,
     matrict_pool_id: str | None = None,
     private_fees: bool = False,
+    single_proof_fees: bool = False,
     submission_time: Datetime | None = None,
     fee_policy: dict[str, Any] | None = None,
     account_policy: dict[str, Any] | None = None,
@@ -278,10 +279,12 @@ def deploy_bundle_contracts(
     on top before ``finalize_genesis_block`` hashes and signs the result.
     """
     resolved_runtime_features = normalize_runtime_features(runtime_features)
-    from xian.matrict import ID, PRIVATE_FEES
+    from xian.matrict import ID, PRIVATE_FEES, SINGLE_PROOF_FEES
     from xian.runtime_features import require_runtime_feature_support
 
     require_runtime_feature_support(resolved_runtime_features)
+    if type(single_proof_fees) is not bool or (single_proof_fees and private_fees is not True):
+        raise ValueError("single-proof fees require private fees")
     if type(private_fees) is not bool or (
         private_fees and not resolved_runtime_features.get("matrict")
     ):
@@ -296,6 +299,8 @@ def deploy_bundle_contracts(
         driver.set(ID, matrict_pool_id)
         if private_fees:
             driver.set(PRIVATE_FEES, True)
+        if single_proof_fees:
+            driver.set(SINGLE_PROOF_FEES, True)
     elif matrict_pool_id is not None:
         raise ValueError("disabled native XIAN pool cannot accept a pool ID")
     resolved_fee_policy = fee_policy_state(fee_policy)
@@ -502,6 +507,7 @@ def _build_genesis_block(
     runtime_features: dict[str, Any] | None = None,
     matrict_pool_id: str | None = None,
     private_fees: bool = False,
+    single_proof_fees: bool = False,
     fee_policy: dict[str, Any] | None = None,
     account_policy: dict[str, Any] | None = None,
     account_records: dict[str, dict] | None = None,
@@ -523,6 +529,7 @@ def _build_genesis_block(
             runtime_features=runtime_features,
             matrict_pool_id=matrict_pool_id,
             private_fees=private_fees,
+            single_proof_fees=single_proof_fees,
             fee_policy=fee_policy,
             submission_time=submission_time,
             account_policy=account_policy,
@@ -547,6 +554,7 @@ def build_genesis_block(
     runtime_features: dict[str, Any] | None = None,
     matrict_pool_id: str | None = None,
     private_fees: bool = False,
+    single_proof_fees: bool = False,
     fee_policy: dict[str, Any] | None = None,
     account_policy: dict[str, Any] | None = None,
     account_records: dict[str, dict] | None = None,
@@ -564,6 +572,7 @@ def build_genesis_block(
             runtime_features=runtime_features,
             matrict_pool_id=matrict_pool_id,
             private_fees=private_fees,
+            single_proof_fees=single_proof_fees,
             fee_policy=fee_policy,
             account_policy=account_policy,
             account_records=account_records,
@@ -580,6 +589,7 @@ def build_genesis_block(
             runtime_features=runtime_features,
             matrict_pool_id=matrict_pool_id,
             private_fees=private_fees,
+            single_proof_fees=single_proof_fees,
             fee_policy=fee_policy,
             account_policy=account_policy,
             account_records=account_records,
@@ -705,6 +715,7 @@ def build_single_validator_genesis(
     runtime_features: dict[str, Any] | None = None,
     matrict_pool_id: str | None = None,
     private_fees: bool = False,
+    single_proof_fees: bool = False,
     fee_policy: dict[str, Any] | None = None,
     account_policy: dict[str, Any] | None = None,
     account_records: dict[str, dict] | None = None,
@@ -729,6 +740,7 @@ def build_single_validator_genesis(
         runtime_features=runtime_features,
         matrict_pool_id=matrict_pool_id,
         private_fees=private_fees,
+        single_proof_fees=single_proof_fees,
         fee_policy=fee_policy,
         account_policy=account_policy,
         account_records=account_records,
@@ -810,6 +822,7 @@ def build_local_network_genesis(
     runtime_features: dict[str, Any] | None = None,
     matrict_pool_id: str | None = None,
     private_fees: bool = False,
+    single_proof_fees: bool = False,
     fee_policy: dict[str, Any] | None = None,
     account_policy: dict[str, Any] | None = None,
     account_records: dict[str, dict] | None = None,
@@ -868,6 +881,7 @@ def build_local_network_genesis(
         runtime_features=runtime_features,
         matrict_pool_id=matrict_pool_id,
         private_fees=private_fees,
+        single_proof_fees=single_proof_fees,
         fee_policy=fee_policy,
         account_policy=account_policy,
         account_records=account_records,
@@ -890,6 +904,7 @@ def build_bundle_network_genesis(
     runtime_features: dict[str, Any] | None = None,
     matrict_pool_id: str | None = None,
     private_fees: bool = False,
+    single_proof_fees: bool = False,
     fee_policy: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if genesis_time is None:
@@ -904,6 +919,7 @@ def build_bundle_network_genesis(
         runtime_features=runtime_features,
         matrict_pool_id=matrict_pool_id,
         private_fees=private_fees,
+        single_proof_fees=single_proof_fees,
         fee_policy=fee_policy,
         genesis_time=resolved_genesis_time,
     )

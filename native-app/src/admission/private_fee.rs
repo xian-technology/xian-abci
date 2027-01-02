@@ -3,7 +3,9 @@ use serde_json::{Value, json};
 use sha3::{Digest, Sha3_256};
 use xian_vm_core::validator::{Stop, private_fee_admission};
 
-pub(super) const PREFIX: &[u8] = b"XPF1";
+pub(super) fn matches(raw: &[u8]) -> bool {
+    raw.starts_with(b"XPF1") || raw.starts_with(b"XPF2")
+}
 
 impl Batch<'_> {
     pub(super) fn private_frame(&self, raw: &[u8]) -> Result<(Value, Vec<String>), Failure> {

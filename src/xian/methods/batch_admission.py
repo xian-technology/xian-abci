@@ -33,7 +33,7 @@ class BatchAdmission:
 
     def decode(self, raw, remaining):
         self._candidate = None
-        if raw.startswith(private_fee.PREFIX):
+        if raw.startswith(private_fee.PREFIXES):
             tx, claims = private_fee.check(self._app, raw, max_bytes=self._max_bytes)
             if not self._claims.isdisjoint(claims):
                 raise TransactionException("Conflicting private fee spends")

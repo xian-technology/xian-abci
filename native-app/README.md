@@ -308,6 +308,14 @@ in whole atoms. A public account nonce is never consumed. Serial conflicts,
 price changes and invalid outputs prevent settlement. Fees, rewards, change
 and any public payout settle together on success.
 
+To allow the experimental XPF2 single-proof payment, also pass
+`single_proof_fees=True` to the genesis builder. The independent
+`con_native_shielded_pool.single_proof_fees_v2` marker requires the first
+capability. Both are pinned on restart. The 97,253-byte frame consumes
+45,000 chi and debits exactly the fee from escrow without a public payout.
+It requires a matching wallet and the experimental verifier. Existing
+XPF1 genesis files do not grant this capability.
+
 The first check includes one or two proof verifications. Budget admission
 capacity accordingly. Reusing verified public proofs still requires matching
 ledger entries, valid owner signatures and current state checks. Keep this

@@ -36,7 +36,7 @@ impl Batch<'_> {
     }
 
     fn live(&self, raw: &[u8], strict: bool) -> Result<(String, u64), Failure> {
-        if raw.starts_with(super::private_fee::PREFIX) {
+        if super::private_fee::matches(raw) {
             let (document, _) = self.private_frame(raw)?;
             let sender = sender(&document)?;
             self.eligibility(&document["payload"], sender, raw.len())?;
@@ -139,7 +139,7 @@ impl Batch<'_> {
         gap: Gap,
         order: &mut ProposalOrder<Vec<u8>>,
     ) -> Result<bool, Failure> {
-        if raw.starts_with(super::private_fee::PREFIX) {
+        if super::private_fee::matches(&raw) {
             let (doc, claims) = self.private_frame(&raw)?;
             let total = self.budget(&doc["payload"], self.limits.minimums.required(raw.len()))?;
             if !order.try_include(sender(&doc)?, 0, false, gap, raw, |s| {

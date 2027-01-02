@@ -300,7 +300,7 @@ def _raw_tx_bytes(value: str) -> bytes | None:
 
 def _decode_tx_bytes(raw: bytes, chain_id: str | None) -> dict | None:
     try:
-        if raw.startswith(private_fee.PREFIX):
+        if raw.startswith(private_fee.PREFIXES):
             return private_fee.describe(raw, chain_id)
         if raw.startswith(COMPACT_PREFIXES):
             if not isinstance(chain_id, str):
@@ -1379,7 +1379,7 @@ async def _decode_rpc_tx(session: aiohttp.ClientSession, rpc: str, encoded: str)
         return None
     chain_id = (
         await _rpc_chain_id(session, rpc)
-        if raw.startswith((*COMPACT_PREFIXES, private_fee.PREFIX))
+        if raw.startswith((*COMPACT_PREFIXES, *private_fee.PREFIXES))
         else None
     )
     return _decode_tx_bytes(raw, chain_id)

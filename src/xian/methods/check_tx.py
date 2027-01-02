@@ -149,7 +149,7 @@ def _check_legacy(self, raw_tx, cache, storage):
 
 
 def _admit(self, raw_tx):
-    if raw_tx.startswith(private_fee.PREFIX):
+    if raw_tx.startswith(private_fee.PREFIXES):
         tx, _ = private_fee.check(self, raw_tx, max_bytes=self.max_tx_bytes)
         return _admitted(tx)
     account = raw_tx.startswith(ACCOUNT_PREFIXES)

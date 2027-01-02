@@ -23,6 +23,7 @@ from xian.nonce import NonceStorage
 from xian.perf import NoopPerfTracker
 from xian.processor import TxProcessor
 
+SINGLE = POOL + ".single_proof_fees_v2"
 CHAIN = "wire-lab"
 BALANCE = "currency.balances:" + POOL
 DESTINATION = "currency.balances:" + "cd" * 32
@@ -43,6 +44,7 @@ def seed(driver, corpus):
     driver.set("rewards.S:value", [ContractingDecimal(v) for v in ("0.5", "0.1", "0.2", "0.2")])
     driver.set(FLAG, True)
     driver.set(PRIVATE_FEES, True)
+    driver.set(SINGLE, True)
     driver.set(ID, "a1" * 32)
     count = len(history["notes"])
     driver.set(BALANCE, count * 250)
@@ -194,13 +196,63 @@ def test_private_fees_genesis_opt_in():
     for enabled in (False, True):
         initial, _ = pool_genesis(private_fees=enabled)
         validate_genesis_execution_policy(initial)
+        assert all(r["key"] != SINGLE for r in initial["abci_genesis"]["genesis"])
         rows = initial["abci_genesis"]["genesis"]
         assert [row["value"] for row in rows if row["key"] == PRIVATE_FEES] == (
             [True] if enabled else []
         )
 
 
-def test_committed_ledger_and_restart(tmp_path):
+def test_single_activation():
+    from native_matrict_helpers import pool_genesis
+
+    from xian.execution_policy import validate_genesis_execution_policy
+
+    with pytest.raises(ValueError):
+        pool_genesis(single_proof_fees=True)
+    initial, _ = pool_genesis(private_fees=True, single_proof_fees=True)
+    validate_genesis_execution_policy(initial)
+    rows = initial["abci_genesis"]["genesis"]
+    assert [r["value"] for r in rows if r["key"] == SINGLE] == [True]
+
+
+@pytest.mark.parametrize("tx_id", [0, 2])
+def test_single_settlement(app, tx_id):
+    raw = app.raw(f"{tx_id}.single")
+    assert len(raw) == 97253
+    assert _admit(app, raw).sender.startswith("private-fee/")
+    entries = decide(app, [raw, app.raw(f"{tx_id}.private"), raw])
+    assert "error" in entries[1] and "error" in entries[2]
+    result, conflict = execute(app, [entries[0], entries[0]])
+    assert conflict["tx_result"]["status"] == 1 and not conflict["tx_result"]["state"]
+    writes = changes(result)
+    assert result["tx_result"]["chi_used"] == 45000
+    assert writes[BALANCE] == app.length * 250 - 90
+    assert writes[POOL + ".escrow_atoms"] == (app.length * 250 - 90) * 100_000_000
+    assert writes[POOL + ".note_count"] == app.length + 2
+    assert writes[POOL + ".serial_count"] == 2
+    assert writes["currency.balances:foundation"] == 18
+    assert writes["currency.balances:validator"] == 63
+    assert DESTINATION not in writes
+
+
+def test_single_authority_and_activation(app):
+    raw = app.raw("0.single")
+    _admit(app, raw)
+    for i in [3, 4, 12, 16, 76, 512, 530, 9900, 35000, 97252]:
+        with pytest.raises(TransactionException):
+            _admit(app, raw[:i] + bytes([raw[i] ^ 1]) + raw[i + 1 :])
+    driver = app.client.raw_driver
+    for field in [PRIVATE_FEES, SINGLE]:
+        driver.set(field, False)
+        with pytest.raises(TransactionException):
+            _admit(app, raw)
+        driver.rollback()
+    assert _admit(app, raw).code == 0
+
+
+@pytest.mark.parametrize("kind", ["private", "single"])
+def test_committed_ledger_and_restart(tmp_path, kind):
     import asyncio
 
     from abci_node import AbciNode, node_constants
@@ -211,7 +263,9 @@ def test_committed_ledger_and_restart(tmp_path):
     if not os.environ.get("XIAN_FEE_CORPUS"):
         pytest.skip("set XIAN_FEE_CORPUS to the generated SDK corpus")
     corpus = Path(os.environ["XIAN_FEE_CORPUS"])
-    initial, keys = pool_genesis(private_fees=True, chain_id=CHAIN, pool_id="a1" * 32)
+    initial, keys = pool_genesis(
+        private_fees=True, single_proof_fees=True, chain_id=CHAIN, pool_id="a1" * 32
+    )
     constants = node_constants(tmp_path, initial)
     count = len(list(corpus.glob("*.deposit")))
     assert count >= 100
@@ -221,7 +275,7 @@ def test_committed_ledger_and_restart(tmp_path):
 
     async def run():
         node = await AbciNode(constants).start()
-        raw = (corpus / "0.private").read_bytes()
+        raw = (corpus / ("0." + kind)).read_bytes()
         exit_tx = (corpus / "1.private").read_bytes()
         try:
             await node.init_chain()
@@ -262,10 +316,10 @@ def test_committed_ledger_and_restart(tmp_path):
         node = await AbciNode(constants).start()
         try:
             driver = node.app.client.raw_driver
-            assert driver.get(POOL + ".serial_count") == 6
-            assert driver.get(POOL + ".note_count") == count * 2 + 4
+            assert driver.get(POOL + ".serial_count") == (6 if kind == "private" else 4)
+            assert driver.get(POOL + ".note_count") == count * 2 + (4 if kind == "private" else 3)
             assert driver.get(DESTINATION) == 200
-            assert driver.get(BALANCE) == count * 500 - 470
+            assert driver.get(BALANCE) == count * 500 - (470 if kind == "private" else 380)
             assert (await node.app.check_tx(raw)).code != 0
             assert (await node.app.check_tx(exit_tx)).code != 0
         finally:
@@ -274,9 +328,10 @@ def test_committed_ledger_and_restart(tmp_path):
     asyncio.run(run())
 
 
-def test_warm_verification_is_never_an_admission_decision(app):
+@pytest.mark.parametrize("kind", ["private", "single"])
+def test_warm_verification_is_never_an_admission_decision(app, kind):
     driver = app.client.raw_driver
-    raw = app.raw("0.private")
+    raw = app.raw("0." + kind)
     slot = _admit(app, raw)
     first = int.from_bytes(raw[65:69], "little")
     key = f"{POOL}.notes:{first}"
@@ -305,7 +360,9 @@ def test_independent_native_replay(tmp_path):
     if not os.environ.get("XIAN_FEE_CORPUS"):
         pytest.skip("generate the sibling JS private fee fixture")
     corpus = Path(os.environ["XIAN_FEE_CORPUS"])
-    initial, keys = pool_genesis(private_fees=True, chain_id=CHAIN, pool_id="a1" * 32)
+    initial, keys = pool_genesis(
+        private_fees=True, single_proof_fees=True, chain_id=CHAIN, pool_id="a1" * 32
+    )
 
     async def run():
         async with history(tmp_path, initial) as chain:
@@ -336,13 +393,25 @@ def test_independent_native_replay(tmp_path):
                 await chain.block(txs[i : i + 100])
             pay = (corpus / "0.private").read_bytes()
             withdrawal = (corpus / "1.private").read_bytes()
-            await chain.block([pay, withdrawal], rejected=[[pay, pay], [pay[:-1]]])
-            await chain.block([], rejected=[[pay], [withdrawal]])
+            single = (corpus / "2.single").read_bytes()
+            same_notes = (corpus / "2.private").read_bytes()
+            await chain.block(
+                [pay, withdrawal, single],
+                rejected=[
+                    [pay, pay],
+                    [pay[:-1]],
+                    [single, single],
+                    [same_notes, single],
+                    [single, same_notes],
+                    [single[:-1]],
+                ],
+            )
+            await chain.block([], rejected=[[pay], [withdrawal], [single], [same_notes]])
 
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("op", ["transfer", "withdraw"])
+@pytest.mark.parametrize("op", ["transfer", "withdraw", "single"])
 def test_wallet_engine_binary_output(app, op):
     raw = app.raw("engine-" + op)
     assert _admit(app, raw).code == 0
@@ -361,6 +430,7 @@ def test_private_authorizations_cannot_be_rewrapped_as_public_spends(app):
         (frame[12:97253], "0.public"),
         (frame[97253:], "1.public"),
         (app.raw("1.private")[12:], "1.public"),
+        (app.raw("0.single")[12:], "0.public"),
     ]:
         original = app.raw(template)
         (normal,) = decide(app, [original])
@@ -378,15 +448,16 @@ def test_private_authorizations_cannot_be_rewrapped_as_public_spends(app):
             _admit(app, b"XPF1" + frame[4:12] + original[3406 : 3406 + len(record)])
 
 
-def test_private_fee_respects_budgets_and_ordered_reprices(app):
-    raw = app.raw("0.private")
-    app.tx_fee_policy = TxFeePolicy.paid_metered(max_tx_chi=89999)
+@pytest.mark.parametrize(("kind", "chi"), [("private", 90000), ("single", 45000)])
+def test_private_fee_respects_budgets_and_ordered_reprices(app, kind, chi):
+    raw = app.raw("0." + kind)
+    app.tx_fee_policy = TxFeePolicy.paid_metered(max_tx_chi=chi - 1)
     with pytest.raises(TransactionException):
         _admit(app, raw)
     app.tx_fee_policy = TxFeePolicy.free_metered()
     with pytest.raises(TransactionException):
         _admit(app, raw)
-    app.tx_fee_policy = TxFeePolicy.paid_metered(max_tx_chi=90000, max_block_chi=90000)
+    app.tx_fee_policy = TxFeePolicy.paid_metered(max_tx_chi=chi, max_block_chi=chi)
     assert _admit(app, raw).code == 0
     accepted, excess = decide(app, [raw, app.raw("1.private")])
     assert "error" in excess

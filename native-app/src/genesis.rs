@@ -11,7 +11,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-use crate::matrict::{FLAG, ID, PRIVATE_FEES};
+use crate::matrict::{FLAG, ID, PRIVATE_FEES, SINGLE_PROOF_FEES};
 use crate::store::{Marker, Store};
 use crate::system;
 use crate::wire::{
@@ -79,6 +79,7 @@ struct Profile {
     flag: serde_json::Value,
     pool_id: serde_json::Value,
     private_fees: serde_json::Value,
+    single_proof_fees: serde_json::Value,
     strict_accounts: bool,
     /// The declared schedule exactly as written; key order is significant.
     schedule: Option<Box<serde_json::value::RawValue>>,
@@ -113,6 +114,7 @@ fn profile<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Profile, D::Err
                         profile.strict_accounts = value(&entry)?["version"] == 2
                     }
                     FLAG => profile.flag = value(&entry)?,
+                    SINGLE_PROOF_FEES => profile.single_proof_fees = value(&entry)?,
                     PRIVATE_FEES => profile.private_fees = value(&entry)?,
                     ID => profile.pool_id = value(&entry)?,
                     EXECUTION_POLICY_KEY => profile.schedule = Some(entry.value),
@@ -148,6 +150,7 @@ impl Genesis {
             (FLAG, &profile.flag),
             (ID, &profile.pool_id),
             (PRIVATE_FEES, &profile.private_fees),
+            (SINGLE_PROOF_FEES, &profile.single_proof_fees),
         ] {
             ensure!(
                 system::get(view, key)? == policy::decoded(value)?,

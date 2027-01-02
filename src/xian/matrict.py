@@ -17,6 +17,7 @@ from xian.utils.block import get_committed_latest_block
 
 POOL = "con_native_shielded_pool"
 FLAG = "__runtime_features.matrict"
+SINGLE_PROOF_FEES = POOL + ".single_proof_fees_v2"
 PRIVATE_FEES = POOL + ".private_fees_v1"
 ID = Constants.MATRICT_POOL_ID_KEY
 SUITE = "xian-matrict-n50-v1"
@@ -25,6 +26,7 @@ SOURCE_HASH = "f92ab974221bff95d152f559791b0854d307bc82a6a157f994e7368e127f5bc0"
 
 POOL_METADATA = {
     "private_fees_v1",
+    "single_proof_fees_v2",
     "note_count",
     "serial_count",
     "escrow_atoms",
@@ -107,6 +109,10 @@ def validate_genesis(state, accounts, *, checkpoint=False):
         return None
     if PRIVATE_FEES in entries and entries[PRIVATE_FEES] is not True:
         raise ValueError("private fee capability must be true or absent")
+    if SINGLE_PROOF_FEES in entries and (
+        entries[SINGLE_PROOF_FEES] is not True or entries.get(PRIVATE_FEES) is not True
+    ):
+        raise ValueError("single-proof fees require an enabled private fee capability")
     pool_id = entries.get(ID)
     if (
         not isinstance(pool_id, str)
@@ -218,9 +224,11 @@ def persisted_profile(driver, genesis):
 def validate_checkpoint_identity(get, genesis):
     entries = genesis.get("abci_genesis", genesis).get("genesis", [])
     expected = {
-        row["key"]: row["value"] for row in entries if row["key"] in {FLAG, ID, PRIVATE_FEES}
+        row["key"]: row["value"]
+        for row in entries
+        if row["key"] in {FLAG, ID, PRIVATE_FEES, SINGLE_PROOF_FEES}
     }
-    for key in (FLAG, ID, PRIVATE_FEES):
+    for key in (FLAG, ID, PRIVATE_FEES, SINGLE_PROOF_FEES):
         actual = get(key)
         if type(actual) is not type(expected.get(key)) or actual != expected.get(key):
             raise ValueError("committed native XIAN pool identity differs from genesis")

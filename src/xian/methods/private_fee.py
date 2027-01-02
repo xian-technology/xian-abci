@@ -1,4 +1,4 @@
-"""Only the explicit XPF1 frame can enter the account-free path."""
+"""Only explicit private fee frames can enter the account-free path."""
 
 from hashlib import sha3_256
 
@@ -8,7 +8,7 @@ from xian.exceptions import TransactionException
 from xian.matrict import POOL
 from xian.utils.tx import validate_raw_tx_size
 
-PREFIX = b"XPF1"
+PREFIXES = (b"XPF1", b"XPF2")
 
 
 def check(app, raw, *, max_bytes=None):

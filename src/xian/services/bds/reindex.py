@@ -562,7 +562,7 @@ class BdsReindexer:
         tx_result["status"] = code
         tx_result["chi_used"] = _rpc_uint(tx_result["chi_used"], "chi_used")
         raw_tx = base64.b64decode(tx_b64, validate=True)
-        if raw_tx.startswith(private_fee.PREFIX):
+        if raw_tx.startswith(private_fee.PREFIXES):
             envelope = private_fee.describe(raw_tx, chain_id)
         elif raw_tx.startswith(COMPACT_PREFIXES):
             envelope = xian_vm_core.decode_account_candidate(raw_tx, chain_id)
