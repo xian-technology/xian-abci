@@ -16,6 +16,7 @@ Earlier releases are on [GitHub](https://github.com/xian-technology/xian-abci/re
 
 ### Added
 
+- Fresh experimental networks can enable fees from private balances at genesis. Single-proof payments require a second opt-in. Both settings default to off.
 - Overlap verification of adjacent private payments in the Unix replay host. Set `XIAN_MATRICT_VERIFY_PROCESSES=1` to run serially.
 
 ### Breaking
